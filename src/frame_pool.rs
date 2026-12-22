@@ -107,10 +107,7 @@ impl<'a> FramePool<'a> {
                         run_start = Some(index);
                     }
                 } else if let Some(start) = run_start.take() {
-                    allocator.free_contig(
-                        base + start as u64 * PAGE,
-                        index - start,
-                    )?;
+                    allocator.free_contig(base + start as u64 * PAGE, index - start)?;
                 }
             }
             if let Some(start) = run_start {
