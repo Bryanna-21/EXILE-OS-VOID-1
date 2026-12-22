@@ -305,7 +305,7 @@ mod tests {
     fn exhaustion_is_reported_without_corrupting_live_allocations() {
         let mut backing = Backing([0; 16 * 1024]);
         let mut heap = heap(&mut backing);
-        let layout = Layout::from_size_align(4096, 64).unwrap();
+        let layout = Layout::from_size_align(6000, 64).unwrap();
         let a = heap.allocate(layout).unwrap();
         let b = heap.allocate(layout).unwrap();
         assert!(heap.allocate(layout).is_none());
