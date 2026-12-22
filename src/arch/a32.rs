@@ -121,6 +121,13 @@ pub fn privilege() -> u64 {
     if v & 0x1f == 0x13 { 1 } else { 0 }
 }
 
+pub fn hardware_cpu_id() -> u64 {
+    let value: u32;
+    // SAFETY: MPIDR is a read-only architectural CPU identity register.
+    unsafe { asm!("mrc p15, 0, {0}, c0, c0, 5", out(reg) value, options(nomem, nostack)) };
+    (value & 0x00ff_ffff) as u64
+}
+
 pub fn protection_ok() -> bool {
     let v: u32;
     // SAFETY: read SCTLR.
