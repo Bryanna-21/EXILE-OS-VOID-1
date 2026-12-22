@@ -481,6 +481,7 @@ mod tests {
     #[test]
     fn malformed_regions_and_metadata_capacity_are_rejected() {
         let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut lease_store = FrameLeaseStore::new();
         assert_eq!(
             FramePool::new(
                 &mut bits,
