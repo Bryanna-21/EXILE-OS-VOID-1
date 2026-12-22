@@ -10,7 +10,7 @@ pub const Display = struct {
 
     pub fn init(self: *Display, framebuffer_words: usize) Error!void {
         if (self.mode.width == 0 or self.mode.height == 0 or self.mode.stride < self.mode.width) return error.InvalidMode;
-        const needed = @as(usize, self.mode.stride) * self.mode.height;
+        const needed = @as(usize, self.mode.stride) * @as(usize, self.mode.height);
         if (framebuffer_words < needed) return error.BufferTooSmall;
         self.initialized = true;
     }
