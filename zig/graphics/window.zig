@@ -55,10 +55,10 @@ pub const Manager = struct {
             const old_w = w.surface.width;
             const old_h = w.surface.height;
             _ = old_w; _ = old_h;
-            for (0..w.height) |row| {
+            for (0..@as(usize, w.height)) |row| {
                 const dy = @as(i64, w.y) + @as(i64, @intCast(row));
                 if (dy < 0 or dy >= @as(i64, target.height)) continue;
-                for (0..w.width) |col| {
+                for (0..@as(usize, w.width)) |col| {
                     const dx = @as(i64, w.x) + @as(i64, @intCast(col));
                     if (dx < 0 or dx >= @as(i64, target.width)) continue;
                     target.pixels[@as(usize, @intCast(dy)) * @as(usize, target.stride) + @as(usize, @intCast(dx))] =
