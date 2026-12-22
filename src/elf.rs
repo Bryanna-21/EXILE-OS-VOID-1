@@ -300,8 +300,10 @@ pub fn load_into(
         {
             return Err(ElfError::SegmentOutOfRange);
         }
-        let file_start = usize::try_from(segment.file.start).map_err(|_| ElfError::SegmentOutOfRange)?;
-        let file_end = usize::try_from(segment.file.end).map_err(|_| ElfError::SegmentOutOfRange)?;
+        let file_start =
+            usize::try_from(segment.file.start).map_err(|_| ElfError::SegmentOutOfRange)?;
+        let file_end =
+            usize::try_from(segment.file.end).map_err(|_| ElfError::SegmentOutOfRange)?;
         let memory_start = usize::try_from(segment.memory.start - destination_base)
             .map_err(|_| ElfError::SegmentOutOfRange)?;
         let memory_end = usize::try_from(segment.memory.end - destination_base)
