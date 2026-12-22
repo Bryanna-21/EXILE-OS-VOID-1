@@ -15,6 +15,11 @@ pub const SYS_GETPID: u64 = 10;
 pub const ERR: u64 = 0xffff_ffff_ffff_ffff;
 pub const MAX_WRITE: usize = 128;
 
+pub const IpcMessage = extern struct {
+    len: u32,
+    bytes: [64]u8,
+};
+
 pub const Error = error{
     InvalidLength,
     KernelRejected,
