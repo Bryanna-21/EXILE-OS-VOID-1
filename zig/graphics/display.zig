@@ -1,3 +1,4 @@
+const std = @import("std");
 const surface_mod = @import("surface.zig");
 pub const Error = error{ InvalidMode, BufferTooSmall, NotInitialized, BackendFailure };
 pub const Mode = struct { width: u32, height: u32, stride: u32, format: surface_mod.PixelFormat };
