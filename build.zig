@@ -86,8 +86,6 @@ pub fn build(b: *std.Build) void {
     const run_storage_tests = b.addRunArtifact(storage_tests);
     const storage_test_step = b.step("storage-tests", "Run host-side storage/VFS/configuration tests");
     storage_test_step.dependOn(&run_storage_tests.step);
-}
-
     const platform_tests = b.addTest(.{
         .root_source_file = b.path("zig/platform/tests.zig"),
         .target = b.graph.host,
@@ -96,3 +94,4 @@ pub fn build(b: *std.Build) void {
     const run_platform_tests = b.addRunArtifact(platform_tests);
     const platform_test_step = b.step("platform-tests", "Run U4-U6 hardware, graphics, display and input host tests");
     platform_test_step.dependOn(&run_platform_tests.step);
+}
