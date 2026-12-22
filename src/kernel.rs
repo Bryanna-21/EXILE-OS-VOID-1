@@ -8,7 +8,7 @@ use nebula_core::boot::{
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
-use nebula_core::frame_pool::{FrameLease, FramePool};
+use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
 use nebula_core::handles::HandleTable;
 use nebula_core::interrupt::{
     DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
@@ -62,6 +62,7 @@ pub enum Event {
 
 static mut SCHED: Scheduler = Scheduler::new();
 static mut FRAMES: Option<FramePool<'static>> = None;
+static mut FRAME_LEASE_STORE: FrameLeaseStore = FrameLeaseStore::new();
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut MANAGED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut RESERVED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
@@ -515,8 +516,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         let bits: &'static mut [u64] = &mut *(&raw mut BITMAP);
         let managed: &'static mut [u64] = &mut *(&raw mut MANAGED_BITMAP);
         let reserved: &'static mut [u64] = &mut *(&raw mut RESERVED_BITMAP);
+        let lease_store: &'static mut FrameLeaseStore = &mut *(&raw mut FRAME_LEASE_STORE);
         let usable = [(info.mem_base, info.mem_size)];
-        let Ok(mut fa) = FramePool::new(bits, managed, reserved, base, count, &usable) else {
+        let Ok(mut fa) =
+            FramePool::new(bits, managed, reserved, lease_store, base, count, &usable)
+        else {
             fatal("managed frame pool metadata or memory map invalid")
         };
         if dtb
