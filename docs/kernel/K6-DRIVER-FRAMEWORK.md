@@ -5,7 +5,7 @@
 - PL011 serial is used for kernel logging and Zig init output.
 - GICv2 and the architectural timer deliver the current scheduler tick.
 - VirtIO-MMIO block initialization and polling sector reads are exercised by the existing QEMU boot test.
-- The block module also contains a bounded single-request sector write path and the syscall ABI has a sector-write entry. Write persistence is not yet claimed as QEMU-validated.
+- The block module contains a bounded single-request sector write path and the syscall ABI has a sector-write entry. QEMU boot now writes a marker to sector 1, reads it back and verifies the marker on both architectures.
 
 ## Discovery-only paths
 
@@ -17,6 +17,6 @@ There is not yet a generic driver model with lifecycle, matching, resource owner
 
 ## Validation
 
-QEMU serial, GIC/timer and block-sector read tests are the current operational evidence. Block writes require a write/read-back regression. Network, GPU and input remain discovery-only and must not be advertised as operational.
+QEMU serial, GIC/timer, sector-0 read and sector-1 write/read-back tests passed on AArch64 and ARMv7-A in run `51146523442`. Network, GPU and input remain discovery-only and must not be advertised as operational.
 
 **Status:** Partially implemented; selected QEMU devices work, but K6 is not complete.
