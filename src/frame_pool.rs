@@ -283,7 +283,7 @@ impl<'a> FramePool<'a> {
                 if self.lease_store.active != 0
                     && self
                         .lease_store
-            .entries
+                        .entries
                         .iter()
                         .flatten()
                         .any(|entry| entry.address == address)
@@ -323,7 +323,7 @@ impl<'a> FramePool<'a> {
             if self.lease_store.active != 0
                 && self
                     .lease_store
-            .entries
+                    .entries
                     .iter()
                     .flatten()
                     .any(|entry| entry.address == address)
