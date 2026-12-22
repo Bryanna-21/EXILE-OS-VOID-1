@@ -157,6 +157,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         arch::NAME,
         arch::privilege()
     );
+    if arch::privilege() != 1 || !arch::required_features_ok() {
+        fatal("CPU is not in the required EL1/SVC execution environment or lacks required timer/MMU features");
+    }
     let dtb = dtb_ptr as u64;
     let Some(limit) = RAM_BASE.checked_add(arch::MAX_RAM) else {
         fatal("platform RAM range overflow");
