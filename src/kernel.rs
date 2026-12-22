@@ -352,7 +352,6 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
     })
 }
 
-
 /// Reclaim all private ELF pages belonging to a process slot. Caller holds the kernel lock.
 fn release_user_image_locked(slot: usize) {
     // SAFETY: page-table and frame ownership arrays are protected by IRQ masking.
@@ -387,12 +386,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
             }
             for segment in plan.iter() {
                 let page_start = segment.memory.start & !(PAGE - 1);
-                let page_end = segment
-                    .memory
-                    .end
-                    .checked_add(PAGE - 1)
-                    .ok_or(())?
-                    & !(PAGE - 1);
+                let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
                 let file_virtual_end = segment
                     .memory
                     .start
@@ -420,9 +414,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                         USER_ELF_PAGE_COUNT[slot] = count + 1;
                     }
                     // SAFETY: the allocator returned a unique identity-mapped physical page.
-                    unsafe {
-                        core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize)
-                    };
+                    unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
                     let copy_start = virtual_page.max(segment.memory.start);
                     let copy_end = (virtual_page + PAGE).min(file_virtual_end);
                     if copy_start < copy_end {
