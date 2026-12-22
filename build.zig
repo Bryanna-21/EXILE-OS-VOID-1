@@ -77,7 +77,7 @@ pub fn build(b: *std.Build) void {
     const run_user_tests = b.addRunArtifact(user_tests);
     const user_test_step = b.step("user-tests", "Run Zig userspace ABI and runtime tests");
     user_test_step.dependOn(&run_user_tests.step);
-    
+
     const storage_tests = b.addTest(.{
         .root_source_file = b.path("zig/storage/tests.zig"),
         .target = b.graph.host,
