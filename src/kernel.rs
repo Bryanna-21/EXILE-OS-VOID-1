@@ -9,8 +9,8 @@ use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
-use nebula_core::heap::KernelHeap;
 use nebula_core::handles::HandleTable;
+use nebula_core::heap::KernelHeap;
 use nebula_core::interrupt::{
     DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
 };
