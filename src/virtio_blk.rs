@@ -12,6 +12,7 @@ const AVAIL_NO_INTERRUPT: u16 = 1;
 const STATUS_ACKNOWLEDGE: u32 = 1;
 const STATUS_DRIVER: u32 = 2;
 const STATUS_DRIVER_OK: u32 = 4;
+const STATUS_FEATURES_OK: u32 = 8;
 const REG_MAGIC: usize = 0x000;
 const REG_VERSION: usize = 0x004;
 const REG_DEVICE_ID: usize = 0x008;
@@ -149,6 +150,14 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
     mmio_write(base, REG_GUEST_FEATURES, 0);
+    mmio_write(
+        base,
+        REG_STATUS,
+        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK,
+    );
+    if mmio_read(base, REG_STATUS) & STATUS_FEATURES_OK == 0 {
+        return Err(BlockError::UnsupportedVersion);
+    }
     mmio_write(base, REG_QUEUE_SEL, 0);
     let maximum = mmio_read(base, REG_QUEUE_NUM_MAX) as usize;
     if maximum < QUEUE_SIZE {
@@ -181,7 +190,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
     mmio_write(
         base,
         REG_STATUS,
-        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
+        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
     );
     let capacity = u64::from(mmio_read(base, REG_CONFIG))
         | (u64::from(mmio_read(base, REG_CONFIG + 4)) << 32);
