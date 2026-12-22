@@ -106,9 +106,7 @@ fn u64le(b: &[u8], o: usize) -> Result<u64, ElfError> {
 }
 
 fn checked_range(start: u64, size: u64) -> Result<RangeU64, ElfError> {
-    let end = start
-        .checked_add(size)
-        .ok_or(ElfError::SegmentOutOfRange)?;
+    let end = start.checked_add(size).ok_or(ElfError::SegmentOutOfRange)?;
     Ok(RangeU64 { start, end })
 }
 
