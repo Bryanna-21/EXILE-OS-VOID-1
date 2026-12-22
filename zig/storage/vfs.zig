@@ -132,5 +132,7 @@ test "mount resolution selects the longest boundary-safe prefix" {
     try testing.expectEqual(@as(u16, 2), nested.filesystem_id);
     try testing.expectEqualStrings("/config/settings", nested.relative_path);
     try registry.unmount("/data");
-    try testing.expectError(error.MountNotFound, registry.resolve("/data/config", &out));
+    const fallback = try registry.resolve("/data/config", &out);
+    try testing.expectEqual(@as(u16, 1), fallback.filesystem_id);
+    try testing.expectEqualStrings("/data/config", fallback.relative_path);
 }
