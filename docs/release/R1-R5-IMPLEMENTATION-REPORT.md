@@ -54,13 +54,13 @@ Existing MMU permission controls, W^X mappings, user pointer validation, bounded
 
 ## Latest verified revision
 
-Revision: `ee6254d50b53cb10e2d94b5427df1e10826bc854`
+Revision: `88903b9807d39bc12767d7f7b1c510890b3f21dd`
 
 All four hosted workflows passed on this exact commit:
-- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51059587126): Zig/Rust formatting and host tests.
-- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51059587119): Rust host tests, Clippy and formatting.
+- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51060275043): Zig/Rust formatting and host tests.
+- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51060275124): Rust host tests, Clippy and formatting.
 - [Zig userspace U1](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781244): AArch64 and ARMv7-A userspace/ABI checks passed on the preceding kernel-ABI-equivalent revision `4cb76a3c2b1d529cd852dbc3b71afedd0f609863`; the subsequent ELF copy-helper change did not alter the Zig ABI.
-- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51059586985): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
+- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51060275170): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
 
 ### QEMU evidence on both architectures
 
@@ -73,7 +73,8 @@ The hosted boot script ran QEMU `virt` with a blank VirtIO block backend, user-m
 - Keyboard and mouse transports identified as input device ID 18.
 - Parent process spawned a child, waited for its exit result and reaped it.
 - Parent and child exchanged bounded IPC messages.
-- Parent and child mapped the same user virtual page to distinct backing pages; the child could not observe the parent's data, and both mapping/unmapping paths passed.
+- Parent and child mapped the same user virtual page to distinct backing pages; the child could not observe the parent's data.
+- After MUNMAP, the child deliberately accessed the unmapped page and was fault-contained; the parent observed the expected FAULTED outcome while continuing normally.
 - `NEBULA-MOBILE SELFTEST: PASS`.
 
-This proves device-tree discovery and transport identification, not block I/O, packet transmission, display rendering, input-event delivery, or functional drivers. The process test proves scheduling/lifecycle for statically linked user-text entry points and one-page private data isolation, not ELF image loading or general multi-page address spaces.
+This proves device-tree discovery and transport identification, not block I/O, packet transmission, display rendering, input-event delivery, or functional drivers. The process test proves scheduling/lifecycle for statically linked user-text entry points, one-page private data isolation, and unmap fault containment, not ELF image loading or general multi-page address spaces.
