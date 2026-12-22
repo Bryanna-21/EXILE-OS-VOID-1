@@ -14,6 +14,9 @@ pairs = {
     "SYS_WRITE": 5,
     "SYS_SPAWN": 6,
     "SYS_WAIT": 7,
+    "SYS_SEND": 8,
+    "SYS_RECV": 9,
+    "SYS_GETPID": 10,
     "SYS_ABI_VERSION": 0,
 }
 for name, expected in pairs.items():
