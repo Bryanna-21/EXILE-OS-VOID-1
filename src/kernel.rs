@@ -846,6 +846,7 @@ pub fn map_shared_user_page(
                 return Err(());
             };
             if USER_ELF_PAGE_COUNT[target_slot] >= MAX_USER_IMAGE_PAGES
+                || USER_ELF_SEGMENT_COUNT[target_slot] >= MAX_USER_SEGMENTS
                 || PROCESS_IDS[source_slot] == 0
                 || PROCESS_IDS[target_slot] == 0
             {
@@ -861,13 +862,22 @@ pub fn map_shared_user_page(
                 USER_ELF_FRAMES[source_slot][index],
             )
         };
-        ensure_user_image_table_locked(target_slot, target_pid)?;
+        let had_table = unsafe { USER_PT_FRAMES[target_slot] != 0 };
         let shared = frames()
             .clone_lease(source_pid, target_pid, source_lease)
             .map_err(|_| ())?;
+        if ensure_user_image_table_locked(target_slot, target_pid).is_err() {
+            if frames().release_lease(target_pid, shared).is_err() {
+                fatal("failed to roll back shared-frame lease after table allocation failure");
+            }
+            return Err(());
+        }
         if arch::map_user_image_page(target_slot, target_address, physical, kind).is_err() {
             if frames().release_lease(target_pid, shared).is_err() {
                 fatal("failed to roll back shared-frame lease");
+            }
+            if !had_table {
+                release_user_image_locked(target_slot);
             }
             return Err(());
         }
@@ -877,6 +887,11 @@ pub fn map_shared_user_page(
             USER_ELF_VADDRS[target_slot][count] = target_address;
             USER_ELF_LEASES[target_slot][count] = shared.token;
             USER_ELF_PAGE_COUNT[target_slot] = count + 1;
+            let segment = USER_ELF_SEGMENT_COUNT[target_slot];
+            let flags = if kind == Kind::UserData { 2 } else { 4 };
+            USER_ELF_SEGMENTS[target_slot][segment] =
+                (target_address, target_address + PAGE, flags);
+            USER_ELF_SEGMENT_COUNT[target_slot] = segment + 1;
         }
         Ok(())
     })
@@ -904,7 +919,9 @@ pub fn unmap_user_page(slot: usize, virtual_address: u64) -> Result<(), ()> {
         if physical != lease.address {
             fatal("unmapped page does not match its ownership lease");
         }
-        frames().release_lease(owner, lease).map_err(|_| ())?;
+        if frames().release_lease(owner, lease).is_err() {
+            fatal("unmapped user page lease ownership is corrupt");
+        }
         unsafe {
             let count = USER_ELF_PAGE_COUNT[slot];
             for current in index..count - 1 {
@@ -934,7 +951,16 @@ pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Resul
         if !tracked {
             return Err(());
         }
-        arch::protect_user_image_page(slot, virtual_address, kind).map_err(|_| ())
+        arch::protect_user_image_page(slot, virtual_address, kind).map_err(|_| ())?;
+        unsafe {
+            for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
+                let (start, end, _) = USER_ELF_SEGMENTS[slot][index];
+                if start <= virtual_address && virtual_address < end {
+                    USER_ELF_SEGMENTS[slot][index].2 = if kind == Kind::UserData { 2 } else { 4 };
+                }
+            }
+        }
+        Ok(())
     })
 }
 
