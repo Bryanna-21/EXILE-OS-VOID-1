@@ -803,7 +803,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let sector_bytes = 512u64;
-        if !uaccess::range_ok(a1, sector_bytes, &writable_user_ranges(slot)) {
+        if !uaccess::range_ok_limit(a1, sector_bytes, &writable_user_ranges(slot), sector_bytes) {
             fr.set_ret(ERR);
             return f;
         }
