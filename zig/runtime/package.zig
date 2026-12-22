@@ -20,7 +20,7 @@ pub fn validate(bytes: []const u8) Error!Package {
     const payload_len: usize = read32(bytes, 12);
     if (manifest_len == 0 or manifest_len > 1024 or payload_len > 16 * 1024 * 1024) return error.InvalidLengths;
     const payload_start = header_size + manifest_len;
-    if (payload_start < header_size or payload_len != bytes.len -| payload_start) return error.InvalidLengths;
+    if (payload_start > bytes.len or payload_len != bytes.len - payload_start) return error.InvalidLengths;
     const manifest = manifest_mod.parse(bytes[header_size..payload_start]) catch return error.InvalidManifest;
     const payload = bytes[payload_start..];
     // Payload CRC is stored in a trailer so lengths remain independently checkable.
