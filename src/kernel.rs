@@ -544,7 +544,7 @@ fn process_id(slot: usize) -> u64 {
 
 /// Return Some(0) while a child is still running, its encoded exit result when reaped,
 /// and None when the PID is not a live child of this caller.
-fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
+pub fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
     locked(|| {
         // SAFETY: single CPU; the lock masks IRQs while the process table is inspected.
         unsafe {
