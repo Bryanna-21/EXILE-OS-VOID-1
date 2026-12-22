@@ -28,24 +28,23 @@ pub const Manager = struct {
     }
 
     pub fn startNext(self: *Manager, registry: *const devices.Registry) Error!?u8 {
-        for (&self.slots, 0..) |*maybe, index| {
-            if (index >= self.count) break;
-            const slot = &(maybe.* orelse continue);
-            if (slot.state != .registered) continue;
+        for (0..self.count) |index| {
+            const slot_value = self.slots[index] orelse continue;
+            if (slot_value.state != .registered) continue;
             var i: usize = 0;
             var ready = true;
             while (i < self.count) : (i += 1) {
-                if ((slot.deps & (@as(u32, 1) << @intCast(i))) != 0) {
+                if ((slot_value.deps & (@as(u32, 1) << @intCast(i))) != 0) {
                     if (self.slots[i].?.state != .running) ready = false;
                 }
             }
             if (!ready) continue;
-            if (slot.device_id) |id| {
+            if (slot_value.device_id) |id| {
                 const d = registry.get(id) catch return error.InvalidState;
                 if (d.state != .ready) return error.DependencyNotReady;
             }
-            slot.state = .starting;
-            slot.state = .running;
+            self.slots[index].?.state = .starting;
+            self.slots[index].?.state = .running;
             return @intCast(index);
         }
         return null;
