@@ -63,9 +63,6 @@ pub enum Event {
 
 static mut SCHED: Scheduler = Scheduler::new();
 static mut FRAMES: Option<FramePool<'static>> = None;
-#[repr(C, align(4096))]
-struct KernelHeapBacking([u8; 64 * 1024]);
-static mut KERNEL_HEAP_BACKING: KernelHeapBacking = KernelHeapBacking([0; 64 * 1024]);
 static mut KERNEL_HEAP: KernelHeap = KernelHeap::new();
 static mut FRAME_LEASE_STORE: FrameLeaseStore = FrameLeaseStore::new();
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
@@ -435,20 +432,6 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         arch::image_start(),
         arch::image_end()
     );
-    // The heap backing is static kernel-image memory, already covered by the
-    // established identity map. It is initialized only after MMU activation.
-    // SAFETY: boot is single-threaded; this region is exclusive and remains mapped.
-    unsafe {
-        let backing = &raw mut KERNEL_HEAP_BACKING;
-        let heap = &mut *(&raw mut KERNEL_HEAP);
-        if heap
-            .initialize((*backing).0.as_mut_ptr(), (*backing).0.len())
-            .is_err()
-        {
-            fatal("kernel heap initialization failed");
-        }
-    }
-    kprintln!("kernel heap: 64 KiB initialized (single-CPU serialized)");
     for device in info.virtio.iter().flatten() {
         match crate::virtio::probe(device.base, device.size) {
             Ok(found) => {
@@ -563,6 +546,24 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         }
         *(&raw mut FRAMES) = Some(fa);
     }
+    // Allocate the heap arena from managed RAM instead of placing it in .bss.
+    // This preserves the A32 boot-image size limit while keeping the arena identity mapped.
+    const KERNEL_HEAP_FRAMES: usize = 16; // 64 KiB
+    let heap_backing = with_frames(|pool| pool.alloc_contig(KERNEL_HEAP_FRAMES))
+        .unwrap_or_else(|| fatal("kernel heap backing allocation failed"));
+    let heap_backing = usize::try_from(heap_backing)
+        .unwrap_or_else(|_| fatal("kernel heap backing address is not representable"));
+    // SAFETY: the frame pool owns these 16 contiguous frames; the identity map covers RAM.
+    unsafe {
+        let heap = &mut *(&raw mut KERNEL_HEAP);
+        if heap
+            .initialize(heap_backing as *mut u8, KERNEL_HEAP_FRAMES * PAGE as usize)
+            .is_err()
+        {
+            fatal("kernel heap initialization failed");
+        }
+    }
+    kprintln!("kernel heap: 64 KiB initialized from managed frames (single-CPU serialized)");
     let free = with_frames(|f| f.free_frames());
     kprintln!("frames: {} free ({} MiB)", free, (free as u64 * PAGE) >> 20);
 
