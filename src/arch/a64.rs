@@ -12,6 +12,7 @@ global_asm!(include_str!("a64_user.S"));
 pub const NAME: &str = "AArch64";
 pub const FRAME_BYTES: usize = 288;
 pub const MAX_RAM: u64 = 1 << 30;
+pub const MMU_BLOCK_SIZE: u64 = 2 << 20;
 const PAGE: u64 = 4096;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
 const USER_IMAGE_PAGES: usize = 256;
