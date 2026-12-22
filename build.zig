@@ -87,7 +87,7 @@ pub fn build(b: *std.Build) void {
     const storage_test_step = b.step("storage-tests", "Run host-side storage/VFS/configuration tests");
     storage_test_step.dependOn(&run_storage_tests.step);
     const platform_tests = b.addTest(.{
-        .root_source_file = b.path("zig/platform/tests.zig"),
+        .root_source_file = b.path("zig/platform_tests.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
     });
