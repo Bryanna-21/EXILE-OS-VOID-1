@@ -813,7 +813,11 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             // SAFETY: the full 512-byte destination was validated against this process's
             // writable mappings above; the temporary sector buffer is kernel-owned.
             unsafe {
-                core::ptr::copy_nonoverlapping(sector.as_ptr(), a1 as usize as *mut u8, sector.len());
+                core::ptr::copy_nonoverlapping(
+                    sector.as_ptr(),
+                    a1 as usize as *mut u8,
+                    sector.len(),
+                );
             }
             fr.set_ret(sector_bytes);
         } else {
