@@ -7,7 +7,7 @@ pub enum FdtError {
     BadMagic,
     BadHeader,
     BadMemoryReg,
-    BadGicReg,
+    BadGicReg(u32, u32, usize),
     BadPropertyName,
     Truncated,
     BadToken,
@@ -303,12 +303,12 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         }
                         (Top::Intc, b"reg") => {
                             if let GicKind::V2 { .. } | GicKind::None = gic {
-                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadGicReg)?;
+                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadGicReg(addr_cells, size_cells, data.len()))?;
                                 let (_, n2) =
                                     cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                        .ok_or(FdtError::BadGicReg)?;
+                                        .ok_or(FdtError::BadGicReg(addr_cells, size_cells, data.len()))?;
                                 let rest = data.get(n + n2..).ok_or(FdtError::Truncated)?;
-                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadGicReg)?;
+                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadGicReg(addr_cells, size_cells, data.len()))?;
                                 gic = GicKind::V2 { dist: d, cpu: c };
                             }
                         }
