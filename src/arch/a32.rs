@@ -357,6 +357,43 @@ pub fn translate_user_image_address(slot: usize, virtual_address: u64) -> Option
     .ok()
 }
 
+/// Validate every page and PL0 permission for a user buffer in the active process space.
+pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool) -> bool {
+    if slot == 0 || slot >= MAX_THREADS || length == 0 {
+        return false;
+    }
+    let Some(end) = address.checked_add(length) else {
+        return false;
+    };
+    let mut page = address & !(PAGE - 1);
+    let last = (end - 1) & !(PAGE - 1);
+    loop {
+        let descriptor = if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
+            .contains(&page)
+        {
+            let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
+            // SAFETY: the kernel serializes address-space mutation and copy validation.
+            unsafe { (*(&raw const USER_L2S))[slot].0[index] }
+        } else if (RAM_BASE..RAM_BASE + MIB).contains(&page) {
+            let index = ((page - RAM_BASE) / PAGE) as usize;
+            // SAFETY: the kernel serializes address-space mutation and copy validation.
+            unsafe { (*(&raw const L2S))[slot].0[index] }
+        } else {
+            return false;
+        };
+        if !pt32::permits(descriptor, write) {
+            return false;
+        }
+        if page == last {
+            return true;
+        }
+        let Some(next) = page.checked_add(PAGE) else {
+            return false;
+        };
+        page = next;
+    }
+}
+
 /// Remove one user ELF mapping before its backing frame can be reclaimed.
 pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &'static str> {
     if slot == 0
