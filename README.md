@@ -7,7 +7,7 @@ Nebula Mobile is an experimental operating-system kernel and Zig userspace found
 ## Current kernel capabilities
 
 - Rust `no_std` kernel boot for AArch64 and ARMv7-A.
-- Flattened device-tree parsing for RAM, CPU, PSCI and GIC topology.
+- Flattened device-tree parsing for RAM, CPU, PSCI, GIC, PL011 and VirtIO-MMIO topology.
 - MMU enablement, physical frame allocator, kernel/user permission separation and W^X checks.
 - GICv2 interrupt controller, generic timer and PL011 serial on the QEMU `virt` baseline.
 - Fixed-capacity priority scheduler, EL0/PL0 transitions, per-task user stacks and fault containment.
