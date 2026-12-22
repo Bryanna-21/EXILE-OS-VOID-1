@@ -28,7 +28,7 @@ jobs:
           version: 0.13.0
 
       - name: Install Rust toolchain components
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rust-src, llvm-tools-preview
 
