@@ -47,6 +47,7 @@ pub struct FramePool<'a> {
     frames: usize,
     leases: [Option<LeaseEntry>; MAX_FRAME_LEASES],
     lease_generations: [u32; MAX_FRAME_LEASES],
+    active_leases: usize,
 }
 
 impl<'a> FramePool<'a> {
@@ -113,6 +114,7 @@ impl<'a> FramePool<'a> {
             frames,
             leases: [None; MAX_FRAME_LEASES],
             lease_generations: [1; MAX_FRAME_LEASES],
+            active_leases: 0,
         })
     }
 
@@ -167,6 +169,7 @@ impl<'a> FramePool<'a> {
             address,
             owner,
         });
+        self.active_leases += 1;
         Some(FrameLease { token, address })
     }
 
@@ -209,6 +212,7 @@ impl<'a> FramePool<'a> {
             return Err(PoolError::WrongOwner);
         }
         self.leases[slot] = None;
+        self.active_leases -= 1;
         self.lease_generations[slot] = self.lease_generations[slot].wrapping_add(1).max(1);
         if !self
             .leases
@@ -250,11 +254,12 @@ impl<'a> FramePool<'a> {
         for index in first..last {
             if Self::bit(self.managed, index) {
                 let address = self.base + index as u64 * PAGE;
-                if self
-                    .leases
-                    .iter()
-                    .flatten()
-                    .any(|entry| entry.address == address)
+                if self.active_leases != 0
+                    && self
+                        .leases
+                        .iter()
+                        .flatten()
+                        .any(|entry| entry.address == address)
                 {
                     return Err(PoolError::Owned);
                 }
@@ -288,11 +293,12 @@ impl<'a> FramePool<'a> {
                 return Err(PoolError::Reserved);
             }
             let address = self.base + index as u64 * PAGE;
-            if self
-                .leases
-                .iter()
-                .flatten()
-                .any(|entry| entry.address == address)
+            if self.active_leases != 0
+                && self
+                    .leases
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.address == address)
             {
                 return Err(PoolError::Owned);
             }
