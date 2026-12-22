@@ -66,7 +66,11 @@ impl HandleTable {
         object_type: ObjectType,
         rights: Rights,
     ) -> Result<u64, HandleError> {
-        let slot = self.entries.iter().position(Option::is_none).ok_or(HandleError::Full)?;
+        let slot = self
+            .entries
+            .iter()
+            .position(Option::is_none)
+            .ok_or(HandleError::Full)?;
         let handle = Self::encode(slot, self.generations[slot]);
         self.entries[slot] = Some(Entry {
             handle,
@@ -158,7 +162,11 @@ impl HandleTable {
     }
 
     pub fn count_owner(&self, owner_pid: u64) -> usize {
-        self.entries.iter().flatten().filter(|e| e.owner_pid == owner_pid).count()
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|e| e.owner_pid == owner_pid)
+            .count()
     }
 }
 
@@ -182,10 +190,7 @@ mod tests {
         );
         let moved = table.transfer(7, 8, h, RIGHT_READ).unwrap();
         assert_eq!(table.authorize(7, h, RIGHT_READ), Err(HandleError::Stale));
-        assert_eq!(
-            table.authorize(8, moved, RIGHT_READ).unwrap().object_id,
-            99
-        );
+        assert_eq!(table.authorize(8, moved, RIGHT_READ).unwrap().object_id, 99);
         assert_eq!(table.revoke_all(8), 1);
         assert_eq!(
             table.authorize(8, moved, RIGHT_READ),
