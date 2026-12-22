@@ -345,10 +345,7 @@ fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
         unsafe {
             let parent_pid = PROCESS_IDS[parent_slot];
             for child in 1..MAX_THREADS {
-                if PROCESS_IDS[child] != pid
-                    || PARENT_IDS[child] != parent_pid
-                    || !IS_USER[child]
-                {
+                if PROCESS_IDS[child] != pid || PARENT_IDS[child] != parent_pid || !IS_USER[child] {
                     continue;
                 }
                 match sched().threads[child].state {
