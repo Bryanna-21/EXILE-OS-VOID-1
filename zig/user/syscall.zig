@@ -39,6 +39,20 @@ pub fn invoke(number: u64, arg0: u64, arg1: u64) u64 {
     }
 }
 
+pub fn abiVersion() u64 {
+    return invoke(abi.SYS_ABI_VERSION, 0, 0);
+}
+
+pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
+    return abi.decode(invoke(abi.SYS_SPAWN, @intCast(entry), @intCast(arg)));
+}
+
+/// Poll a child process. Null means it is still running; a value is its encoded exit status.
+pub fn wait(pid: u64) abi.Error!?u64 {
+    const result = try abi.decode(invoke(abi.SYS_WAIT, pid, 0));
+    return if (result == 0) null else result;
+}
+
 pub fn yield() void {
     _ = invoke(abi.SYS_YIELD, 0, 0);
 }
