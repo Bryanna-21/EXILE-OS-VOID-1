@@ -202,15 +202,13 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                         Ok(capacity) => {
                             let mut sector = [0u8; 512];
                             const MARKER: &[u8] = b"NEBULA-VIRTIO-BLOCK-OK";
-                            if crate::virtio_blk::read_sector(0, &mut sector).is_ok()
-                                && &sector[..MARKER.len()] == MARKER
-                            {
-                                kprintln!(
+                            match crate::virtio_blk::read_sector(0, &mut sector) {
+                                Ok(()) if &sector[..MARKER.len()] == MARKER => kprintln!(
                                     "virtio-blk: sector 0 read OK capacity={} sectors",
                                     capacity
-                                );
-                            } else {
-                                kprintln!("virtio-blk: sector 0 marker check failed");
+                                ),
+                                Ok(()) => kprintln!("virtio-blk: sector 0 data marker mismatch"),
+                                Err(error) => kprintln!("virtio-blk: sector 0 read failed: {:?}", error),
                             }
                         }
                         Err(error) => {
