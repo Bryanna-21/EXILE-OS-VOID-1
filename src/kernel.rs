@@ -187,10 +187,7 @@ pub fn unregister_irq(id: u32) -> Result<(), IrqError> {
 }
 
 /// Queue bounded work for execution outside the IRQ handler.
-pub fn defer_work(
-    handler: DeferredHandler,
-    argument: u64,
-) -> Result<(), WorkQueueError> {
+pub fn defer_work(handler: DeferredHandler, argument: u64) -> Result<(), WorkQueueError> {
     locked(|| deferred_work().enqueue(handler, argument))
 }
 
@@ -467,7 +464,8 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                     Ok(()) => {
                                         match crate::virtio_blk::read_sector(1, &mut verify) {
                                             Ok(())
-                                                if &verify[..WRITE_MARKER.len()] == WRITE_MARKER =>
+                                                if &verify[..WRITE_MARKER.len()]
+                                                    == WRITE_MARKER =>
                                             {
                                                 kprintln!("virtio-blk: sector 1 write/readback OK");
                                             }
@@ -475,13 +473,14 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                                 "virtio-blk: sector 1 write/readback mismatch"
                                             ),
                                             Err(error) => kprintln!(
-                                                "virtio-blk: sector 1 readback failed: {:?}", error
+                                                "virtio-blk: sector 1 readback failed: {:?}",
+                                                error
                                             ),
                                         }
                                     }
-                                    Err(error) => kprintln!(
-                                        "virtio-blk: sector 1 write failed: {:?}", error
-                                    ),
+                                    Err(error) => {
+                                        kprintln!("virtio-blk: sector 1 write failed: {:?}", error)
+                                    }
                                 }
                             }
                         }
