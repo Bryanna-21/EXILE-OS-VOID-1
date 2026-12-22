@@ -8,6 +8,53 @@ use nebula_core::sched::MAX_THREADS;
 
 global_asm!(include_str!("a64_boot.S"));
 global_asm!(include_str!("a64_user.S"));
+global_asm!(
+    r#"
+    .section .text.uaccess, "ax"
+    .balign 16
+    .global __uaccess_copy_from_start
+    .global __uaccess_copy_from_fixup
+    .global __uaccess_copy_from_end
+__uaccess_copy_from_start:
+    mov x3, xzr
+.Luaccess_from_loop:
+    cmp x3, x2
+    b.hs .Luaccess_from_done
+    ldrb w4, [x1, x3]
+    strb w4, [x0, x3]
+    add x3, x3, #1
+    b .Luaccess_from_loop
+.Luaccess_from_done:
+    mov x0, x3
+    ret
+__uaccess_copy_from_fixup:
+    mov x0, x3
+    ret
+__uaccess_copy_from_end:
+
+    .balign 16
+    .global __uaccess_copy_to_start
+    .global __uaccess_copy_to_fixup
+    .global __uaccess_copy_to_end
+__uaccess_copy_to_start:
+    mov x3, xzr
+.Luaccess_to_loop:
+    cmp x3, x2
+    b.hs .Luaccess_to_done
+    ldrb w4, [x1, x3]
+    strb w4, [x0, x3]
+    add x3, x3, #1
+    b .Luaccess_to_loop
+.Luaccess_to_done:
+    mov x0, x3
+    ret
+__uaccess_copy_to_fixup:
+    mov x0, x3
+    ret
+__uaccess_copy_to_end:
+    .previous
+    "#,
+);
 
 pub const NAME: &str = "AArch64";
 pub const FRAME_BYTES: usize = 288;
@@ -62,6 +109,53 @@ impl Frame {
     }
 }
 
+unsafe extern "C" {
+    fn __uaccess_copy_from_start(dst: *mut u8, src: *const u8, len: usize) -> usize;
+    fn __uaccess_copy_to_start(dst: *mut u8, src: *const u8, len: usize) -> usize;
+    static __uaccess_copy_from_end: u8;
+    static __uaccess_copy_from_fixup: u8;
+    static __uaccess_copy_to_end: u8;
+    static __uaccess_copy_to_fixup: u8;
+}
+
+/// Copy at EL1 while allowing the synchronous abort handler to recover only faults
+/// whose ELR lies inside these routines. Returns the successfully copied prefix length.
+///
+/// # Safety
+/// The kernel destination/source pointer must be valid for len bytes.
+pub unsafe fn copy_from_user(dst: *mut u8, src: *const u8, len: usize) -> usize {
+    // SAFETY: the assembly routine uses only caller-clobbered registers and has a
+    // dedicated exception fixup that returns the prefix count.
+    unsafe { __uaccess_copy_from_start(dst, src, len) }
+}
+
+/// Copy into user memory with the same prefix-count and fault-fixup contract.
+///
+/// # Safety
+/// The kernel source pointer must be valid for len bytes.
+pub unsafe fn copy_to_user(dst: *mut u8, src: *const u8, len: usize) -> usize {
+    // SAFETY: see copy_from_user.
+    unsafe { __uaccess_copy_to_start(dst, src, len) }
+}
+
+/// Redirect an unexpected EL1 data abort from a copy loop to its local fixup.
+unsafe fn recover_uaccess_fault(frame: &mut Frame) -> bool {
+    let pc = frame.elr as usize;
+    let from_start = __uaccess_copy_from_start as usize;
+    let from_end = core::ptr::addr_of!(__uaccess_copy_from_end) as usize;
+    let to_start = __uaccess_copy_to_start as usize;
+    let to_end = core::ptr::addr_of!(__uaccess_copy_to_end) as usize;
+    if (from_start..from_end).contains(&pc) {
+        frame.elr = core::ptr::addr_of!(__uaccess_copy_from_fixup) as u64;
+        true
+    } else if (to_start..to_end).contains(&pc) {
+        frame.elr = core::ptr::addr_of!(__uaccess_copy_to_fixup) as u64;
+        true
+    } else {
+        false
+    }
+}
+
 pub fn classify(slot: usize) -> (Event, bool) {
     let from_user = slot >= 8;
     let ev = match slot {
@@ -84,6 +178,14 @@ pub fn classify(slot: usize) -> (Event, bool) {
 #[unsafe(no_mangle)]
 pub extern "C" fn trap_entry(f: *mut Frame, slot: usize) -> *mut Frame {
     let (ev, from_user) = classify(slot);
+    // Unexpected faults in the two tiny copy loops are contained and reported as
+    // a short copy. All other kernel faults retain the normal fatal-kernel path.
+    if !from_user && matches!(&ev, Event::Fault(_)) {
+        // SAFETY: f points to the exception frame saved by the vector stub.
+        if unsafe { recover_uaccess_fault(&mut *f) } {
+            return f;
+        }
+    }
     crate::kernel::on_trap(f, ev, from_user)
 }
 
