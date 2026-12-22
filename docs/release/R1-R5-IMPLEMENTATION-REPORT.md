@@ -22,11 +22,12 @@ Implemented before this mission:
 
 Added on this branch:
 - Allocation-free ELF32/ELF64 ET_EXEC program-header validator with architecture, bounds, alignment, overlap, entry-point and W^X checks.
+- Allocation-free PT_LOAD copy helper that copies file bytes and zeroes BSS into a caller-owned contiguous memory window.
 - Version query syscall and process identifiers.
 - Parent-owned spawn/wait syscalls for entries already linked into the kernel's user-text section.
 - Bounded parent/child IPC queues and send/receive syscalls.
 
-**Not implemented yet:** loading ELF segments into new address spaces, dynamic page mapping, arbitrary independent executable images, general thread API, handle tables, general wait/reparent semantics, capability enforcement, and a complete versioned syscall surface.
+**Not implemented yet:** wiring the PT_LOAD copy helper to kernel-owned frames and page-table mappings, loading ELF segments into new address spaces, dynamic page mapping, arbitrary independent executable images, general thread API, handle tables, general wait/reparent semantics, capability enforcement, and a complete versioned syscall surface.
 
 ## R2 — Hardware
 
@@ -53,13 +54,13 @@ Existing MMU permission controls, W^X mappings, user pointer validation, bounded
 
 ## Latest verified revision
 
-Revision: `4cb76a3c2b1d529cd852dbc3b71afedd0f609863`
+Revision: `dad06d2912d6df274904c2a6545d770cef666562`
 
 All four hosted workflows passed on this exact commit:
-- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781174): Zig/Rust formatting and host tests.
-- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781319): Rust host tests, Clippy and formatting.
-- [Zig userspace U1](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781244): AArch64 and ARMv7-A userspace/ABI build checks.
-- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781342): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
+- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531550): Zig/Rust formatting and host tests.
+- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531504): Rust host tests, Clippy and formatting.
+- [Zig userspace U1](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531487): AArch64 and ARMv7-A userspace/ABI build checks.
+- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531487): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
 
 ### QEMU evidence on both architectures
 
