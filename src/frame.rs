@@ -49,6 +49,33 @@ impl<'a> FrameAlloc<'a> {
         Ok(a)
     }
 
+    /// Construct an allocator with every frame initially reserved.
+    pub fn new_reserved(
+        bits: &'a mut [u64],
+        base: u64,
+        frames: usize,
+    ) -> Result<Self, FrameError> {
+        if !base.is_multiple_of(PAGE) {
+            return Err(FrameError::Unaligned);
+        }
+        if bits
+            .len()
+            .checked_mul(64)
+            .ok_or(FrameError::BitmapTooSmall)?
+            < frames
+        {
+            return Err(FrameError::BitmapTooSmall);
+        }
+        bits.fill(u64::MAX);
+        Ok(Self {
+            bits,
+            base,
+            frames,
+            free: 0,
+            hint: 0,
+        })
+    }
+
     fn get(&self, i: usize) -> bool {
         self.bits[i / 64] >> (i % 64) & 1 == 1
     }
