@@ -3,8 +3,8 @@
 //! This module produces a checked load plan. It does not map pages or start a process;
 //! those operations remain kernel responsibilities and are deliberately separate.
 pub const MAX_SEGMENTS: usize = 16;
-pub const USER_MIN: u64 = 0x1_0000;
-pub const USER_MAX: u64 = 0x4000_0000;
+pub const USER_MIN: u64 = 0x4000_0000;
+pub const USER_MAX: u64 = 0x8000_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElfError {
@@ -193,7 +193,7 @@ mod tests {
         b[16..18].copy_from_slice(&2u16.to_le_bytes());
         b[18..20].copy_from_slice(&183u16.to_le_bytes());
         b[20..24].copy_from_slice(&1u32.to_le_bytes());
-        b[24..32].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        b[24..32].copy_from_slice(&0x4001_0000u64.to_le_bytes());
         b[32..40].copy_from_slice(&64u64.to_le_bytes());
         b[52..54].copy_from_slice(&64u16.to_le_bytes());
         b[54..56].copy_from_slice(&56u16.to_le_bytes());
@@ -213,7 +213,7 @@ mod tests {
     fn accepts_static_aarch64_load_image() {
         let b = a64_fixture();
         let plan = validate(&b, Machine::Aarch64).unwrap();
-        assert_eq!(plan.entry, 0x1_0000);
+        assert_eq!(plan.entry, 0x4001_0000);
         assert_eq!(plan.segment_count, 1);
         assert_eq!(plan.iter().next().unwrap().memory.len(), 8);
     }
@@ -223,7 +223,7 @@ mod tests {
         let b = a64_fixture();
         assert_eq!(validate(&b, Machine::Arm), Err(ElfError::WrongMachine));
         let mut bad = b;
-        bad[24..32].copy_from_slice(&0x2_0000u64.to_le_bytes());
+        bad[24..32].copy_from_slice(&0x4002_0000u64.to_le_bytes());
         assert_eq!(validate(&bad, Machine::Aarch64), Err(ElfError::EntryNotExecutable));
     }
 
@@ -240,7 +240,7 @@ mod tests {
         b[72..80].copy_from_slice(&0xffffu64.to_le_bytes());
         assert_eq!(validate(&b, Machine::Aarch64), Err(ElfError::SegmentOutOfRange));
         let mut b = a64_fixture();
-        b[80..88].copy_from_slice(&0x3fff_fffcu64.to_le_bytes());
+        b[80..88].copy_from_slice(&0x7fff_fffcu64.to_le_bytes());
         assert_eq!(validate(&b, Machine::Aarch64), Err(ElfError::SegmentOutOfRange));
     }
 
