@@ -65,6 +65,12 @@ pub fn readBlockSector(sector: u64, output: *[abi.BLOCK_SECTOR_BYTES]u8) abi.Err
     if (result != abi.BLOCK_SECTOR_BYTES) return error.KernelRejected;
 }
 
+/// Write one 512-byte sector through the kernel-owned VirtIO block queue.
+pub fn writeBlockSector(sector: u64, input: *const [abi.BLOCK_SECTOR_BYTES]u8) abi.Error!void {
+    const result = try abi.decode(invoke(abi.SYS_BLOCK_WRITE_SECTOR, sector, @intCast(@intFromPtr(input))));
+    if (result != abi.BLOCK_SECTOR_BYTES) return error.KernelRejected;
+}
+
 pub fn munmap() abi.Error!void {
     _ = try abi.decode(invoke(abi.SYS_MUNMAP, 0, 0));
 }
