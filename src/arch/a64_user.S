@@ -20,6 +20,33 @@ u_hello:
     mov     x0, #1
 1:  SYS     3
     b       .
+.global u_spawn_wait
+u_spawn_wait:
+    adr     x0, u_child
+    mov     x1, #41
+    SYS     6
+    cbz     x0, 2f
+    mov     x19, x0
+1:  mov     x0, x19
+    SYS     7
+    cbz     x0, 1b
+    lsr     x9, x0, #32
+    cmp     x9, #1
+    b.ne    2f
+    mov     w10, #42
+    cmp     w0, w10
+    b.ne    2f
+    mov     x0, #0
+    SYS     3
+    b       .
+2:  mov     x0, #1
+    SYS     3
+    b       .
+u_child:
+    add     x0, x0, #1
+    SYS     3
+    b       .
+
 .global u_read_kernel
 u_read_kernel:          // x0 = kernel address
     ldr     x1, [x0]
