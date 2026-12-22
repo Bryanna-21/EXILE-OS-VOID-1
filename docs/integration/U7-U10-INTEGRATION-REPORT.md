@@ -4,6 +4,7 @@
 
 - Base: merged U4–U6 mainline, merge commit `b7c0983c63cbba3400c1eb27bd8b58b9556745ae`.
 - Working branch: `zig/u7-u10-networking-apps-integration`.
+- Formatted source commit: `5026ed8304c40203479187f67aa8ad9d2c9b38c8`.
 - Architecture: Rust remains the privileged kernel; Zig implements userspace foundations; AArch64 primary and ARMv7-A compatibility.
 
 ## Implemented in this branch
@@ -13,6 +14,7 @@
 - U9: launcher metadata catalog, in-memory settings store, VFS backend adapter, terminal parser, optional system monitor provider and network manager facade.
 - U10: explicit topological boot dependency plan and documentation of image prerequisites.
 - CI: network/runtime/app/integration host-test build steps added to the Zig userspace workflow; AArch64 and ARMv7-A freestanding U1 ELF checks remain in place.
+- Zig sources were formatted with the pinned Zig 0.13.0 formatter in a hosted GitHub Actions runner. The temporary formatter workflow was removed after use.
 
 ## Verified versus not verified
 
