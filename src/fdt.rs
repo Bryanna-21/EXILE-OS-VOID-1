@@ -172,13 +172,18 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let off_struct = be32(blob, 8).ok_or(FdtError::BadHeader)? as usize;
     let off_strings = be32(blob, 12).ok_or(FdtError::BadHeader)? as usize;
     let sz_strings = be32(blob, 32).ok_or(FdtError::BadHeader)? as usize;
-    let sz_struct = be32(blob, 36).ok_or(FdtError::BadHeader)? as usize;
+    let declared_sz_struct = be32(blob, 36).ok_or(FdtError::BadHeader)? as usize;
     let off_reserve = be32(blob, 16).ok_or(FdtError::BadHeader)? as usize;
     let version = be32(blob, 20).ok_or(FdtError::BadHeader)?;
     let last_compatible = be32(blob, 24).ok_or(FdtError::BadHeader)?;
     if !(16..=17).contains(&version) || last_compatible > version || last_compatible > 17 {
         return Err(FdtError::BadVersion);
     }
+    let sz_struct = if version >= 17 {
+        declared_sz_struct
+    } else {
+        off_strings.checked_sub(off_struct).ok_or(FdtError::BadHeader)?
+    };
     let st_end = off_struct.checked_add(sz_struct).ok_or(FdtError::BadHeader)?;
     let sr_end = off_strings.checked_add(sz_strings).ok_or(FdtError::BadHeader)?;
     if off_struct < 40 || off_strings < 40 || off_reserve < 40
