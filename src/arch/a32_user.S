@@ -159,9 +159,9 @@ u_mmap_parent:
     bne     2f
     cmp     r1, #0
     beq     1b
-2:  cmp     r1, #1
+2:  cmp     r1, #2
     bne     8f
-    cmp     r0, #0
+    cmp     r0, #3
     bne     8f
     ldrb    r6, [r5]
     cmp     r6, #90
