@@ -249,6 +249,10 @@ impl<'a> FramePool<'a> {
                 if self.leases.iter().flatten().any(|entry| entry.address == address) {
                     return Err(PoolError::Owned);
                 }
+            }
+        }
+        for index in first..last {
+            if Self::bit(self.managed, index) {
                 Self::set_bit(self.reserved, index, true);
             }
         }
