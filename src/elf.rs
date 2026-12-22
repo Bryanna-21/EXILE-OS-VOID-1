@@ -151,7 +151,10 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
         } else {
             (u32le(bytes, p)?, u32le(bytes, p + 24)?, u32le(bytes, p + 4)? as u64, u32le(bytes, p + 8)? as u64, u32le(bytes, p + 16)? as u64, u32le(bytes, p + 20)? as u64, u32le(bytes, p + 28)? as u64)
         };
-        if kind == 2 || kind == 3 || kind == 7 || kind == 0x6474_e551 {\n            return Err(ElfError::BadProgramHeader);\n        }\n        if kind != 1 { continue; } // Ignore non-load metadata headers.
+        if kind == 2 || kind == 3 || kind == 7 || kind == 0x6474_e551 {
+            return Err(ElfError::BadProgramHeader);
+        }
+        if kind != 1 { continue; } // Ignore non-load metadata headers.
         if filesz > memsz || memsz == 0 {
             return Err(ElfError::BadProgramHeader);
         }
