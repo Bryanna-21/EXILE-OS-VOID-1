@@ -50,11 +50,7 @@ impl<'a> FrameAlloc<'a> {
     }
 
     /// Construct an allocator with every frame initially reserved.
-    pub fn new_reserved(
-        bits: &'a mut [u64],
-        base: u64,
-        frames: usize,
-    ) -> Result<Self, FrameError> {
+    pub fn new_reserved(bits: &'a mut [u64], base: u64, frames: usize) -> Result<Self, FrameError> {
         if !base.is_multiple_of(PAGE) {
             return Err(FrameError::Unaligned);
         }
