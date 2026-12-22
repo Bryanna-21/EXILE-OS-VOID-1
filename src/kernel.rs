@@ -10,6 +10,8 @@ use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::FramePool;
 use nebula_core::handles::HandleTable;
+use nebula_core::interrupt::{DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler};
+use nebula_core::time::{DeadlineQueue, TimeError, Timekeeper, TimerId};
 use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler, State as ThreadState};
@@ -87,6 +89,10 @@ struct UserIpcMessage {
 }
 static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
+static mut IRQ_TABLE: InterruptTable = InterruptTable::new();
+static mut DEFERRED_WORK: DeferredWorkQueue = DeferredWorkQueue::new();
+static mut TIMEKEEPER: Option<Timekeeper> = None;
+static mut DEADLINES: DeadlineQueue = DeadlineQueue::new();
 static mut PSCI: PsciConduit = PsciConduit::Absent;
 static mut TICK_RELOAD: u64 = 0;
 pub static EXPECT_FAULT: AtomicBool = AtomicBool::new(false);
@@ -121,6 +127,87 @@ fn process_table() -> &'static mut ProcessTable {
 fn handle_table() -> &'static mut HandleTable {
     // SAFETY: all access is serialized by the single-CPU kernel lock or trap context.
     unsafe { &mut *(&raw mut HANDLE_TABLE) }
+}
+
+fn irq_table() -> &'static mut InterruptTable {
+    // SAFETY: registration is IRQ-serialized; dispatch runs with IRQs masked.
+    unsafe { &mut *(&raw mut IRQ_TABLE) }
+}
+
+fn deferred_work() -> &'static mut DeferredWorkQueue {
+    // SAFETY: queue operations are serialized by the single-CPU kernel lock.
+    unsafe { &mut *(&raw mut DEFERRED_WORK) }
+}
+
+fn timekeeper() -> &'static mut Timekeeper {
+    // SAFETY: initialized once before IRQs are enabled; subsequent access is serialized.
+    unsafe { (*(&raw mut TIMEKEEPER)).as_mut().expect("timekeeper initialized") }
+}
+
+fn deadlines() -> &'static mut DeadlineQueue {
+    // SAFETY: queue operations are serialized by the single-CPU kernel lock.
+    unsafe { &mut *(&raw mut DEADLINES) }
+}
+
+/// Register and enable a shared GIC interrupt. Handlers must be bounded and nonblocking.
+pub fn register_irq(id: u32, handler: IrqHandler) -> Result<(), IrqError> {
+    locked(|| {
+        irq_table().register(id, handler)?;
+        let gic = unsafe { (*(&raw const GIC)).as_ref() };
+        let Some(gic) = gic else {
+            let _ = irq_table().unregister(id);
+            return Err(IrqError::NotRegistered);
+        };
+        if gic.enable_irq(id).is_err() {
+            let _ = irq_table().unregister(id);
+            return Err(IrqError::InvalidId);
+        }
+        irq_table().set_enabled(id, true)
+    })
+}
+
+/// Disable and unregister a previously registered shared interrupt.
+pub fn unregister_irq(id: u32) -> Result<(), IrqError> {
+    locked(|| {
+        let gic = unsafe { (*(&raw const GIC)).as_ref() };
+        let Some(gic) = gic else {
+            return Err(IrqError::NotRegistered);
+        };
+        gic.disable_irq(id).map_err(|_| IrqError::InvalidId)?;
+        irq_table().unregister(id)
+    })
+}
+
+/// Queue bounded work for execution outside the IRQ handler.
+pub fn defer_work(handler: DeferredHandler, argument: u64) -> Result<(), ()> {
+    locked(|| deferred_work().enqueue(handler, argument))
+}
+
+/// Run at most budget queued callbacks without holding the kernel IRQ lock.
+pub fn run_deferred_work(budget: usize) -> usize {
+    let mut completed = 0;
+    while completed < budget {
+        let item = locked(|| deferred_work().pop());
+        let Some((handler, argument)) = item else {
+            break;
+        };
+        handler(argument);
+        completed += 1;
+    }
+    completed
+}
+
+/// Return monotonic nanoseconds since kernel timekeeping initialization.
+pub fn monotonic_ns() -> u64 {
+    locked(|| timekeeper().update(arch::counter()))
+}
+
+pub fn schedule_deadline(at_ns: u64, tag: u64) -> Result<TimerId, TimeError> {
+    locked(|| deadlines().schedule_at(at_ns, tag))
+}
+
+pub fn cancel_deadline(id: TimerId) -> Result<u64, TimeError> {
+    locked(|| deadlines().cancel(id))
 }
 
 fn frames() -> &'static mut FramePool<'static> {
@@ -429,9 +516,12 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if freq < HZ {
         fatal("timer frequency not set by firmware");
     }
+    let clock = Timekeeper::new(freq, arch::counter())
+        .unwrap_or_else(|_| fatal("invalid architectural timer frequency"));
     // SAFETY: single-threaded boot.
     unsafe {
         *(&raw mut GIC) = Some(gic);
+        *(&raw mut TIMEKEEPER) = Some(clock);
         TICK_RELOAD = freq / HZ;
     }
     kprintln!(
@@ -449,6 +539,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     arch::enable_irqs();
     loop {
         arch::wfi(); // thread 0 is the idle thread
+        run_deferred_work(4);
     }
 }
 
@@ -767,9 +858,11 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
             if id == TIMER_PPI {
                 arch::timer_arm(tick_reload());
                 gic.eoi(id);
+                let _ = timekeeper().update(arch::counter());
                 sched().advance_time();
                 return reschedule(f);
             }
+            let _ = irq_table().dispatch(id);
             gic.eoi(id);
             f
         }
