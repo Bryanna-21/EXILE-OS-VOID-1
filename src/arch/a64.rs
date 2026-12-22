@@ -141,9 +141,9 @@ pub unsafe fn copy_to_user(dst: *mut u8, src: *const u8, len: usize) -> usize {
 /// Redirect an unexpected EL1 data abort from a copy loop to its local fixup.
 unsafe fn recover_uaccess_fault(frame: &mut Frame) -> bool {
     let pc = frame.elr as usize;
-    let from_start = __uaccess_copy_from_start as usize;
+    let from_start = __uaccess_copy_from_start as *const () as usize;
     let from_end = core::ptr::addr_of!(__uaccess_copy_from_end) as usize;
-    let to_start = __uaccess_copy_to_start as usize;
+    let to_start = __uaccess_copy_to_start as *const () as usize;
     let to_end = core::ptr::addr_of!(__uaccess_copy_to_end) as usize;
     if (from_start..from_end).contains(&pc) {
         frame.elr = core::ptr::addr_of!(__uaccess_copy_from_fixup) as u64;
