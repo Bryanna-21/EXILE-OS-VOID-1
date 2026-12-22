@@ -3,12 +3,15 @@ use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
+use nebula_core::elf::{self, Machine, LoadPlan};
 use nebula_core::frame::{FrameAlloc, PAGE};
 use nebula_core::sched::{MAX_THREADS, Scheduler};
 use nebula_core::uaccess;
 
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
+const MAX_USER_IMAGE_PAGES: usize = 256;
+const EMBEDDED_INIT_ELF: &[u8] = include_bytes!(env!("NEBULA_INIT_ELF_PATH"));
 const BITMAP_WORDS: usize = (arch::MAX_RAM / PAGE / 64) as usize;
 
 pub const SYS_YIELD: u64 = 1;
@@ -50,6 +53,9 @@ static mut KSTACKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut USER_ELF_FRAMES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
+    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
+static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut NEXT_PROCESS_ID: u64 = 1;
 static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
@@ -304,6 +310,7 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
         // SAFETY: IRQs are masked. A reused slot's old thread is Dead and no longer on its
         // stack, and the new stack is fresh identity-mapped memory.
         unsafe {
+            release_user_image_locked(id);
             let old = KSTACKS[id];
             if old != 0 && frames().free_contig(old, STACK_FRAMES).is_err() {
                 fatal("kernel stack bookkeeping is corrupt");
@@ -339,6 +346,125 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
         }
         Some(id)
     })
+}
+
+
+/// Reclaim all private ELF pages belonging to a process slot. Caller holds the kernel lock.
+fn release_user_image_locked(slot: usize) {
+    // SAFETY: page-table and frame ownership arrays are protected by IRQ masking.
+    unsafe {
+        let count = USER_ELF_PAGE_COUNT[slot];
+        if count == 0 {
+            return;
+        }
+        if arch::clear_user_image(slot).is_err() {
+            fatal("could not clear user ELF mappings");
+        }
+        for index in 0..count {
+            let frame = USER_ELF_FRAMES[slot][index];
+            if frames().free_contig(frame, 1).is_err() {
+                fatal("user ELF frame ownership is corrupt");
+            }
+            USER_ELF_FRAMES[slot][index] = 0;
+        }
+        USER_ELF_PAGE_COUNT[slot] = 0;
+    }
+}
+
+/// Map and populate validated PT_LOAD segments in a process-private 1 MiB window.
+fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(), ()> {
+    locked(|| {
+        // SAFETY: all process image ownership is serialized by the kernel lock.
+        unsafe {
+            if USER_ELF_PAGE_COUNT[slot] != 0 {
+                return Err(());
+            }
+        }
+        for segment in plan.iter() {
+            let page_start = segment.memory.start & !(PAGE - 1);
+            let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
+            let file_virtual_end = segment.memory.start.checked_add(segment.file.len()).ok_or(())?;
+            let kind = if segment.flags & 1 != 0 {
+                crate::pt::Kind::UserText
+            } else if segment.flags & 2 != 0 {
+                crate::pt::Kind::UserData
+            } else {
+                crate::pt::Kind::UserRodata
+            };
+            let mut virtual_page = page_start;
+            while virtual_page < page_end {
+                // SAFETY: all page allocations and ownership updates are serialized.
+                let frame = frames().alloc().ok_or(())?;
+                unsafe {
+                    let count = USER_ELF_PAGE_COUNT[slot];
+                    if count >= MAX_USER_IMAGE_PAGES {
+                        let _ = frames().free_contig(frame, 1);
+                        release_user_image_locked(slot);
+                        return Err(());
+                    }
+                    USER_ELF_FRAMES[slot][count] = frame;
+                    USER_ELF_PAGE_COUNT[slot] = count + 1;
+                }
+                // SAFETY: the allocator returned a unique identity-mapped physical page.
+                unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
+                let copy_start = virtual_page.max(segment.memory.start);
+                let copy_end = (virtual_page + PAGE).min(file_virtual_end);
+                if copy_start < copy_end {
+                    let source_start = segment.file.start.checked_add(copy_start - segment.memory.start).ok_or(())?;
+                    let source_end = source_start.checked_add(copy_end - copy_start).ok_or(())?;
+                    let src = bytes.get(source_start as usize..source_end as usize).ok_or(())?;
+                    let destination_offset = (copy_start - virtual_page) as usize;
+                    // SAFETY: the destination is within the freshly allocated page.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            src.as_ptr(),
+                            (frame as usize as *mut u8).add(destination_offset),
+                            src.len(),
+                        );
+                    }
+                }
+                if arch::map_user_image_page(slot, virtual_page, frame, kind).is_err() {
+                    unsafe { release_user_image_locked(slot) };
+                    return Err(());
+                }
+                virtual_page += PAGE;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Create a new isolated user process from a validated, statically linked ELF image.
+pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
+    let machine = if cfg!(target_arch = "aarch64") {
+        Machine::Aarch64
+    } else {
+        Machine::Arm
+    };
+    let plan = elf::validate(bytes, machine).ok()?;
+    let slot = spawn(plan.entry as usize, 0, prio, true)?;
+    if load_user_elf_pages(slot, bytes, &plan).is_err() {
+        locked(|| {
+            release_user_image_locked(slot);
+            sched().threads[slot].state = nebula_core::sched::State::Dead;
+            // SAFETY: the failed process was never scheduled and is still owned here.
+            unsafe {
+                PROCESS_IDS[slot] = 0;
+                PARENT_IDS[slot] = 0;
+            }
+        });
+        return None;
+    }
+    Some(slot)
+}
+
+/// Spawn the build-integrated Zig init executable. Returns its process identifier.
+pub fn spawn_embedded_init() -> Option<u64> {
+    if EMBEDDED_INIT_ELF.is_empty() {
+        return None;
+    }
+    let slot = spawn_user_elf(EMBEDDED_INIT_ELF, 7)?;
+    Some(process_id(slot))
 }
 
 // ---- traps ---------------------------------------------------------------------------
@@ -387,6 +513,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 if USER_DATA_MAPPED[id].swap(false, SeqCst) {
                     let _ = arch::map_user_data(id, false);
                 }
+                locked(|| release_user_image_locked(id));
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
                 sched().exit_current_zombie();
                 return reschedule(f);
@@ -424,6 +551,7 @@ fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
                 match sched().threads[child].state {
                     nebula_core::sched::State::Zombie => {
                         let result = OUTCOME[child].load(SeqCst);
+                        release_user_image_locked(child);
                         sched().threads[child].state = nebula_core::sched::State::Dead;
                         PROCESS_IDS[child] = 0;
                         PARENT_IDS[child] = 0;
@@ -453,6 +581,7 @@ pub fn reap_user_for_test(id: usize) -> bool {
             if sched().threads[id].state != nebula_core::sched::State::Zombie {
                 return false;
             }
+            release_user_image_locked(id);
             sched().threads[id].state = nebula_core::sched::State::Dead;
             PROCESS_IDS[id] = 0;
             PARENT_IDS[id] = 0;
@@ -675,6 +804,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 if USER_DATA_MAPPED[s.current].swap(false, SeqCst) {
                     let _ = arch::map_user_data(s.current, false);
                 }
+                locked(|| release_user_image_locked(s.current));
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
                 s.exit_current_zombie();
             } else {
