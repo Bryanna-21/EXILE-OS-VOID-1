@@ -9,19 +9,19 @@ const abi = @import("abi.zig");
 pub fn invoke(number: u64, arg0: u64, arg1: u64) u64 {
     if (comptime builtin.cpu.arch == .aarch64) {
         return asm volatile ("svc #0"
-            : [result] "={x0}" (-> u64)
+            : [result] "={x0}" (-> u64),
             : [number] "{x8}" (number),
               [arg0] "0" (arg0),
-              [arg1] "{x1}" (arg1)
+              [arg1] "{x1}" (arg1),
             : "memory"
         );
     } else if (comptime builtin.cpu.arch == .arm) {
         const result = asm volatile ("svc #0"
             : [lo] "={r0}" (-> u32),
-              [hi] "={r1}" (-> u32)
+              [hi] "={r1}" (-> u32),
             : [number] "{r7}" (@as(u32, @truncate(number))),
               [arg0] "0" (@as(u32, @truncate(arg0))),
-              [arg1] "1" (@as(u32, @truncate(arg1)))
+              [arg1] "1" (@as(u32, @truncate(arg1))),
             : "memory"
         );
         return (@as(u64, result.hi) << 32) | result.lo;
