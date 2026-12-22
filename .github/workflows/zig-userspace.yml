@@ -11,6 +11,7 @@ on:
       - 'zig/graphics/**'
       - 'zig/input/**'
       - 'zig/platform/**'
+      - 'zig/platform_tests.zig'
       - 'src/kernel.rs'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
