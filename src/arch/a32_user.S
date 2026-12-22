@@ -25,6 +25,34 @@ u_hello:
     movne   r0, #1
     SYS     3
     b       .
+.global u_spawn_wait
+u_spawn_wait:
+    adr     r0, u_child
+    mov     r1, #41
+    SYS     6
+    cmp     r0, #0
+    beq     2f
+    mov     r4, r0
+1:  mov     r0, r4
+    SYS     7
+    cmp     r0, #0
+    bne     3f
+    b       1b
+3:  cmp     r1, #1
+    bne     2f
+    cmp     r0, #42
+    bne     2f
+    mov     r0, #0
+    SYS     3
+    b       .
+2:  mov     r0, #1
+    SYS     3
+    b       .
+u_child:
+    add     r0, r0, #1
+    SYS     3
+    b       .
+
 .global u_read_kernel
 u_read_kernel:
     ldr     r1, [r0]
