@@ -278,7 +278,8 @@ pub fn map_user_image_page(
     physical_address: u64,
     kind: Kind,
 ) -> Result<(), &'static str> {
-    if slot == 0 || slot >= MAX_THREADS
+    if slot == 0
+        || slot >= MAX_THREADS
         || virtual_address < USER_IMAGE_BASE
         || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
         || !virtual_address.is_multiple_of(PAGE)
