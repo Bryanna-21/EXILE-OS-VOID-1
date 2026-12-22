@@ -313,9 +313,11 @@ fn memory_handoff_keeps_reserved_regions_out_of_usable_ram() {
     map.push(0x4000_0000, 0x1000_0000, RegionKind::UsableRam).unwrap();
     map.push(0x4100_0000, 0x1000, RegionKind::ReservedRam).unwrap();
     let reserved = AddressRange::from_base_size(0x4100_0000, 0x1000).unwrap();
+    let safe_ram = AddressRange::from_base_size(0x4000_0000, 0x1000).unwrap();
     let ram = AddressRange::from_base_size(0x4000_0000, 0x1000_0000).unwrap();
     assert!(!map.is_usable(reserved));
-    assert!(map.is_usable(ram));
+    assert!(map.is_usable(safe_ram));
+    assert!(!map.is_usable(ram));
     assert!(map.push(u64::MAX - 3, 8, RegionKind::Mmio).is_err());
 }
 
