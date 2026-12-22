@@ -18,6 +18,11 @@ pub enum IrqError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkQueueError {
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DispatchResult {
     Handled,
     Unhandled,
@@ -125,9 +130,13 @@ impl DeferredWorkQueue {
         }
     }
 
-    pub fn enqueue(&mut self, handler: DeferredHandler, argument: u64) -> Result<(), ()> {
+    pub fn enqueue(
+        &mut self,
+        handler: DeferredHandler,
+        argument: u64,
+    ) -> Result<(), WorkQueueError> {
         if self.len == DEFERRED_CAPACITY {
-            return Err(());
+            return Err(WorkQueueError::Full);
         }
         let tail = (self.head + self.len) % DEFERRED_CAPACITY;
         self.entries[tail] = Some(WorkItem { handler, argument });
