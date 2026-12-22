@@ -23,12 +23,35 @@ fn fdt_real_qemu_gicv2_128m() {
     );
     assert_ne!(i.psci, PsciConduit::Absent);
     assert_eq!(i.uart_base, Some(0x0900_0000));
+    assert!(
+        i.mmio_regions
+            .iter()
+            .flatten()
+            .any(|r| r.base == 0x0800_0000)
+    );
+    assert!(
+        i.mmio_regions
+            .iter()
+            .flatten()
+            .any(|r| r.base == 0x0801_0000)
+    );
+    assert!(
+        i.mmio_regions
+            .iter()
+            .flatten()
+            .any(|r| r.base == 0x0900_0000)
+    );
 }
 
 #[test]
 fn fdt_real_qemu_1g_4cpu() {
     let i = fdt::parse(B).unwrap();
     assert_eq!((i.mem_size, i.cpus), (1 << 30, 4));
+    assert_eq!(i.cpu_id_count, 4);
+    assert_eq!(
+        i.cpu_hardware_ids[..4],
+        [Some(0), Some(1), Some(2), Some(3)]
+    );
     assert_eq!(i.uart_base, Some(0x0900_0000));
 }
 
@@ -268,4 +291,337 @@ fn uaccess_rejects_out_of_range_overflow_and_oversize() {
     assert!(!range_ok(0x1000, 0, &a));
     assert!(!range_ok(0x1000, MAX_WRITE + 1, &a));
     assert!(!range_ok(u64::MAX - 3, 16, &a));
+}
+
+#[test]
+fn boot_contracts_accept_only_documented_exception_levels() {
+    use nebula_core::boot::{Architecture, BootHandoff, ExceptionLevel};
+    let a64 = BootHandoff {
+        architecture: Architecture::Aarch64,
+        entry_level: ExceptionLevel::El2,
+        dtb_address: 0x4000_8000,
+        dtb_size: 4096,
+    };
+    assert_eq!(a64.validate_level(), Ok(()));
+    let a32 = BootHandoff {
+        architecture: Architecture::Armv7A,
+        entry_level: ExceptionLevel::Hyp,
+        dtb_address: 0x4000_8000,
+        dtb_size: 4096,
+    };
+    assert_eq!(a32.validate_level(), Ok(()));
+    let bad = BootHandoff {
+        entry_level: ExceptionLevel::User,
+        ..a64
+    };
+    assert!(bad.validate_level().is_err());
+}
+
+#[test]
+fn boot_dtb_pointer_checks_alignment_range_size_and_image_overlap() {
+    use nebula_core::boot::{AddressRange, Architecture, BootError, BootHandoff, ExceptionLevel};
+    let handoff = BootHandoff {
+        architecture: Architecture::Aarch64,
+        entry_level: ExceptionLevel::El1,
+        dtb_address: 0x4000_8000,
+        dtb_size: 4096,
+    };
+    let ram = AddressRange::from_base_size(0x4000_0000, 0x1000_0000).unwrap();
+    let image = AddressRange::from_base_size(0x4008_0000, 0x20_0000).unwrap();
+    assert!(handoff.validate_dtb(ram, image).is_ok());
+    assert_eq!(
+        BootHandoff {
+            dtb_address: 0x4000_8004,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::MisalignedDtb)
+    );
+    assert_eq!(
+        BootHandoff {
+            dtb_address: 0x4fff_f000,
+            dtb_size: 8192,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::DtbOutsideRam)
+    );
+    assert_eq!(
+        BootHandoff {
+            dtb_size: 0,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::DtbTooLarge)
+    );
+    assert_eq!(
+        BootHandoff {
+            dtb_address: 0x4008_1000,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::DtbOverlapsImage)
+    );
+    assert_eq!(
+        BootHandoff {
+            dtb_address: u64::MAX - 7,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::AddressOverflow)
+    );
+}
+
+#[test]
+fn memory_handoff_keeps_reserved_regions_out_of_usable_ram() {
+    use nebula_core::boot::{AddressRange, MemoryHandoff, RegionKind};
+    let mut map = MemoryHandoff::new();
+    map.push(0x4000_0000, 0x1000_0000, RegionKind::UsableRam)
+        .unwrap();
+    map.push(0x4100_0000, 0x1000, RegionKind::ReservedRam)
+        .unwrap();
+    let reserved = AddressRange::from_base_size(0x4100_0000, 0x1000).unwrap();
+    let safe_ram = AddressRange::from_base_size(0x4000_0000, 0x1000).unwrap();
+    let ram = AddressRange::from_base_size(0x4000_0000, 0x1000_0000).unwrap();
+    assert!(!map.is_usable(reserved));
+    assert!(map.is_usable(safe_ram));
+    assert!(!map.is_usable(ram));
+    assert!(map.push(u64::MAX - 3, 8, RegionKind::Mmio).is_err());
+}
+
+#[test]
+fn percpu_topology_keeps_secondary_cpus_offline() {
+    use nebula_core::boot::PerCpu;
+    let boot = PerCpu::boot(0);
+    let secondary = PerCpu::secondary(1, 1);
+    assert!(boot.online && boot.boot_cpu);
+    assert!(!secondary.online && !secondary.boot_cpu);
+}
+
+#[test]
+fn fdt_rejects_overlapping_blocks_and_unsupported_versions() {
+    let mut overlap = A.to_vec();
+    let structure = u32::from_be_bytes(overlap[8..12].try_into().unwrap());
+    overlap[12..16].copy_from_slice(&structure.to_be_bytes());
+    assert_eq!(fdt::parse(&overlap), Err(FdtError::OverlappingBlocks));
+
+    let mut version = A.to_vec();
+    version[20..24].copy_from_slice(&15u32.to_be_bytes());
+    assert_eq!(fdt::parse(&version), Err(FdtError::BadVersion));
+}
+
+#[test]
+fn fdt_rejects_unaligned_reservation_map_and_bad_property_string_offset() {
+    let mut reserve = A.to_vec();
+    reserve[16..20].copy_from_slice(&41u32.to_be_bytes());
+    assert_eq!(fdt::parse(&reserve), Err(FdtError::BadHeader));
+
+    let mut property = A.to_vec();
+    let struct_off = u32::from_be_bytes(property[8..12].try_into().unwrap()) as usize;
+    let struct_size = u32::from_be_bytes(property[36..40].try_into().unwrap()) as usize;
+    let mut pos = struct_off;
+    let end = struct_off + struct_size;
+    let mut changed = false;
+    while pos + 4 <= end {
+        let token = u32::from_be_bytes(property[pos..pos + 4].try_into().unwrap());
+        pos += 4;
+        match token {
+            1 => {
+                let tail = &property[pos..end];
+                let n = tail.iter().position(|b| *b == 0).unwrap();
+                pos = (pos + n + 4) & !3;
+            }
+            2 | 4 => {}
+            3 => {
+                if pos + 8 > end {
+                    break;
+                }
+                property[pos + 4..pos + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+                changed = true;
+                break;
+            }
+            9 => break,
+            _ => break,
+        }
+    }
+    assert!(changed);
+    assert_eq!(fdt::parse(&property), Err(FdtError::BadPropertyName));
+}
+
+#[test]
+fn cpu_topology_records_secondaries_without_online_transition() {
+    use nebula_core::boot::{BootError, CpuTopology};
+    let mut topology = CpuTopology::new(0);
+    assert_eq!(topology.add_secondary(1), Ok(1));
+    assert_eq!(topology.add_secondary(2), Ok(2));
+    assert_eq!(topology.add_secondary(1), Err(BootError::InvalidCpuId));
+    assert_eq!(topology.len(), 3);
+    assert!(topology.iter().skip(1).all(|cpu| !cpu.online));
+}
+
+fn push_be32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn push_fdt_node(out: &mut Vec<u8>, name: &str) {
+    push_be32(out, 1);
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
+}
+
+fn push_fdt_prop(out: &mut Vec<u8>, nameoff: u32, value: &[u8]) {
+    push_be32(out, 3);
+    push_be32(out, value.len() as u32);
+    push_be32(out, nameoff);
+    out.extend_from_slice(value);
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
+}
+
+fn push_cells(out: &mut Vec<u8>, cells: &[u32]) {
+    for cell in cells {
+        push_be32(out, *cell);
+    }
+}
+
+fn synthetic_memory_fdt() -> Vec<u8> {
+    let strings = b"#address-cells\0#size-cells\0reg\0";
+    let address_off = 0u32;
+    let size_off = 15u32;
+    let reg_off = 27u32;
+    let mut structure = Vec::new();
+    push_fdt_node(&mut structure, "");
+    let mut value = Vec::new();
+    push_cells(&mut value, &[2]);
+    push_fdt_prop(&mut structure, address_off, &value);
+    value.clear();
+    push_cells(&mut value, &[2]);
+    push_fdt_prop(&mut structure, size_off, &value);
+
+    push_fdt_node(&mut structure, "memory@40000000");
+    value.clear();
+    push_cells(
+        &mut value,
+        &[
+            0,
+            0x4000_0000,
+            0,
+            0x1000_0000,
+            0,
+            0x5000_0000,
+            0,
+            0x0800_0000,
+        ],
+    );
+    push_fdt_prop(&mut structure, reg_off, &value);
+    push_be32(&mut structure, 2);
+
+    push_fdt_node(&mut structure, "reserved-memory");
+    value.clear();
+    push_cells(&mut value, &[2]);
+    push_fdt_prop(&mut structure, address_off, &value);
+    value.clear();
+    push_cells(&mut value, &[2]);
+    push_fdt_prop(&mut structure, size_off, &value);
+    push_fdt_node(&mut structure, "reserved@40001000");
+    value.clear();
+    push_cells(&mut value, &[0, 0x4000_1000, 0, 0x2000]);
+    push_fdt_prop(&mut structure, reg_off, &value);
+    push_be32(&mut structure, 2);
+    push_be32(&mut structure, 2);
+
+    push_fdt_node(&mut structure, "cpus");
+    value.clear();
+    push_cells(&mut value, &[1]);
+    push_fdt_prop(&mut structure, address_off, &value);
+    value.clear();
+    push_cells(&mut value, &[0]);
+    push_fdt_prop(&mut structure, size_off, &value);
+    push_fdt_node(&mut structure, "cpu@0");
+    value.clear();
+    push_cells(&mut value, &[0]);
+    push_fdt_prop(&mut structure, reg_off, &value);
+    push_be32(&mut structure, 2);
+    push_fdt_node(&mut structure, "cpu@1");
+    value.clear();
+    push_cells(&mut value, &[1]);
+    push_fdt_prop(&mut structure, reg_off, &value);
+    push_be32(&mut structure, 2);
+    push_be32(&mut structure, 2);
+    push_be32(&mut structure, 2);
+    push_be32(&mut structure, 9);
+
+    let reserve_offset = 40u32;
+    let structure_offset = 72u32;
+    let strings_offset = structure_offset + structure.len() as u32;
+    let total = strings_offset + strings.len() as u32;
+    let mut blob = vec![0u8; 40];
+    blob[0..4].copy_from_slice(&0xd00d_feed_u32.to_be_bytes());
+    blob[4..8].copy_from_slice(&total.to_be_bytes());
+    blob[8..12].copy_from_slice(&structure_offset.to_be_bytes());
+    blob[12..16].copy_from_slice(&strings_offset.to_be_bytes());
+    blob[16..20].copy_from_slice(&reserve_offset.to_be_bytes());
+    blob[20..24].copy_from_slice(&17u32.to_be_bytes());
+    blob[24..28].copy_from_slice(&16u32.to_be_bytes());
+    blob[28..32].copy_from_slice(&0u32.to_be_bytes());
+    blob[32..36].copy_from_slice(&(strings.len() as u32).to_be_bytes());
+    blob[36..40].copy_from_slice(&(structure.len() as u32).to_be_bytes());
+    push_cells(&mut blob, &[0, 0x4000_3000, 0, 0x1000, 0, 0, 0, 0]);
+    blob.extend_from_slice(&structure);
+    blob.extend_from_slice(strings);
+    blob
+}
+
+#[test]
+fn fdt_discovers_multiple_ram_banks_reserved_memory_and_cpu_ids() {
+    let blob = synthetic_memory_fdt();
+    let info = fdt::parse(&blob).unwrap();
+    assert_eq!(info.memory_count, 2);
+    assert_eq!(
+        info.memory_banks[0],
+        Some(fdt::MemoryRegion {
+            base: 0x4000_0000,
+            size: 0x1000_0000
+        })
+    );
+    assert_eq!(
+        info.memory_banks[1],
+        Some(fdt::MemoryRegion {
+            base: 0x5000_0000,
+            size: 0x0800_0000
+        })
+    );
+    assert_eq!(info.reserved_count, 2);
+    assert_eq!(
+        info.reserved_regions[0],
+        Some(fdt::MemoryRegion {
+            base: 0x4000_3000,
+            size: 0x1000
+        })
+    );
+    assert_eq!(
+        info.reserved_regions[1],
+        Some(fdt::MemoryRegion {
+            base: 0x4000_1000,
+            size: 0x2000
+        })
+    );
+    assert_eq!(info.cpu_hardware_ids[..2], [Some(0), Some(1)]);
+}
+
+#[test]
+fn fdt_rejects_invalid_structure_tokens_and_unbalanced_nesting() {
+    let mut token = A.to_vec();
+    let structure = u32::from_be_bytes(token[8..12].try_into().unwrap()) as usize;
+    token[structure..structure + 4].copy_from_slice(&0xfeed_beefu32.to_be_bytes());
+    assert_eq!(fdt::parse(&token), Err(FdtError::BadToken));
+
+    let mut nesting = A.to_vec();
+    let structure = u32::from_be_bytes(nesting[8..12].try_into().unwrap()) as usize;
+    nesting[structure..structure + 4].copy_from_slice(&2u32.to_be_bytes());
+    assert_eq!(fdt::parse(&nesting), Err(FdtError::BadNesting));
 }

@@ -12,6 +12,12 @@ pub enum FdtError {
     Truncated,
     BadToken,
     NoMemory,
+    BadVersion,
+    OverlappingBlocks,
+    BadNesting,
+    TooManyRegions,
+    AddressOverflow,
+    TooManyCpus,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -29,6 +35,28 @@ pub enum GicKind {
 }
 
 pub const MAX_VIRTIO_MMIO: usize = 8;
+pub const MAX_MEMORY_BANKS: usize = 8;
+pub const MAX_RESERVED_REGIONS: usize = 32;
+pub const MAX_CPUS: usize = 8;
+pub const MAX_MMIO_REGIONS: usize = 16;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct MemoryRegion {
+    pub base: u64,
+    pub size: u64,
+}
+
+impl MemoryRegion {
+    pub fn end(self) -> Option<u64> {
+        self.base.checked_add(self.size)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct InterruptController {
+    pub phandle: u32,
+    pub interrupt_cells: u32,
+}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct VirtioMmio {
@@ -41,9 +69,18 @@ pub struct VirtioMmio {
 pub struct BootInfo {
     pub mem_base: u64,
     pub mem_size: u64,
+    pub memory_banks: [Option<MemoryRegion>; MAX_MEMORY_BANKS],
+    pub memory_count: usize,
+    pub reserved_regions: [Option<MemoryRegion>; MAX_RESERVED_REGIONS],
+    pub reserved_count: usize,
+    pub mmio_regions: [Option<MemoryRegion>; MAX_MMIO_REGIONS],
+    pub mmio_count: usize,
     pub cpus: u32,
+    pub cpu_hardware_ids: [Option<u64>; MAX_CPUS],
+    pub cpu_id_count: usize,
     pub psci: PsciConduit,
     pub gic: GicKind,
+    pub interrupt_controller: Option<InterruptController>,
     pub uart_base: Option<u64>,
     pub virtio: [Option<VirtioMmio>; MAX_VIRTIO_MMIO],
     pub virtio_count: usize,
@@ -74,14 +111,30 @@ fn cells(b: &[u8], n: u32) -> Option<(u64, usize)> {
     Some((v, n as usize * 4))
 }
 
+fn one_cell(data: &[u8]) -> Option<u32> {
+    if data.len() == 4 { be32(data, 0) } else { None }
+}
+
+fn be64(b: &[u8], off: usize) -> Option<u64> {
+    Some(((be32(b, off)? as u64) << 32) | be32(b, off.checked_add(4)?)? as u64)
+}
+
 fn cstr(b: &[u8], off: usize) -> Option<&[u8]> {
     let tail = b.get(off..)?;
     let n = tail.iter().position(|&c| c == 0)?;
     Some(&tail[..n])
 }
 
+fn valid_string_list(data: &[u8]) -> bool {
+    !data.is_empty()
+        && data.last() == Some(&0)
+        && data[..data.len() - 1]
+            .split(|&c| c == 0)
+            .all(|s| !s.is_empty())
+}
+
 fn has_compat(data: &[u8], want: &[u8]) -> bool {
-    data.split(|&c| c == 0).any(|s| s == want)
+    valid_string_list(data) && data.split(|&c| c == 0).any(|s| s == want)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,17 +157,21 @@ enum DeviceKind {
 #[derive(Clone, Copy)]
 struct PendingDevice {
     kind: Option<DeviceKind>,
-    reg: [u8; 16],
+    reg: [u8; 128],
     reg_len: usize,
     irq: Option<u32>,
+    interrupt_parent: Option<u32>,
+    enabled: bool,
 }
 
 impl PendingDevice {
     const EMPTY: Self = Self {
         kind: None,
-        reg: [0; 16],
+        reg: [0; 128],
         reg_len: 0,
         irq: None,
+        interrupt_parent: None,
+        enabled: true,
     };
 }
 
@@ -133,15 +190,76 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let off_struct = be32(blob, 8).ok_or(FdtError::BadHeader)? as usize;
     let off_strings = be32(blob, 12).ok_or(FdtError::BadHeader)? as usize;
     let sz_strings = be32(blob, 32).ok_or(FdtError::BadHeader)? as usize;
-    let sz_struct = be32(blob, 36).ok_or(FdtError::BadHeader)? as usize;
+    let declared_sz_struct = be32(blob, 36).ok_or(FdtError::BadHeader)? as usize;
+    let off_reserve = be32(blob, 16).ok_or(FdtError::BadHeader)? as usize;
+    let version = be32(blob, 20).ok_or(FdtError::BadHeader)?;
+    let last_compatible = be32(blob, 24).ok_or(FdtError::BadHeader)?;
+    if !(16..=17).contains(&version) || last_compatible > version || last_compatible > 17 {
+        return Err(FdtError::BadVersion);
+    }
+    let sz_struct = if version >= 17 {
+        declared_sz_struct
+    } else {
+        off_strings
+            .checked_sub(off_struct)
+            .ok_or(FdtError::BadHeader)?
+    };
     let st_end = off_struct
         .checked_add(sz_struct)
         .ok_or(FdtError::BadHeader)?;
     let sr_end = off_strings
         .checked_add(sz_strings)
         .ok_or(FdtError::BadHeader)?;
-    if st_end > total || sr_end > total || !off_struct.is_multiple_of(4) {
+    if off_struct < 40
+        || off_strings < 40
+        || off_reserve < 40
+        || st_end > total
+        || sr_end > total
+        || !off_struct.is_multiple_of(4)
+        || !off_reserve.is_multiple_of(8)
+    {
         return Err(FdtError::BadHeader);
+    }
+    let overlaps = |a: usize, ae: usize, b: usize, be: usize| a < be && b < ae;
+    if overlaps(off_struct, st_end, off_strings, sr_end) {
+        return Err(FdtError::OverlappingBlocks);
+    }
+    let mut reserved_regions = [None; MAX_RESERVED_REGIONS];
+    let mut reserved_count = 0usize;
+    let mut mmio_regions = [None; MAX_MMIO_REGIONS];
+    let mut mmio_count = 0usize;
+    let mut reserve_pos = off_reserve;
+    let reserve_end;
+    loop {
+        let pair_end = reserve_pos.checked_add(16).ok_or(FdtError::BadHeader)?;
+        if pair_end > total {
+            return Err(FdtError::BadHeader);
+        }
+        let address = be64(blob, reserve_pos).ok_or(FdtError::BadHeader)?;
+        let size = be64(blob, reserve_pos.checked_add(8).ok_or(FdtError::BadHeader)?)
+            .ok_or(FdtError::BadHeader)?;
+        reserve_pos = pair_end;
+        if address == 0 && size == 0 {
+            reserve_end = reserve_pos;
+            break;
+        }
+        if size == 0 || address.checked_add(size).is_none() {
+            return Err(FdtError::AddressOverflow);
+        }
+        if reserved_count == MAX_RESERVED_REGIONS {
+            return Err(FdtError::TooManyRegions);
+        }
+        reserved_regions[reserved_count] = Some(MemoryRegion {
+            base: address,
+            size,
+        });
+        reserved_count += 1;
+    }
+    if reserve_end > total
+        || overlaps(off_reserve, reserve_end, off_struct, st_end)
+        || overlaps(off_reserve, reserve_end, off_strings, sr_end)
+    {
+        return Err(FdtError::OverlappingBlocks);
     }
     let st = &blob[off_struct..st_end];
     let strs = &blob[off_strings..sr_end];
@@ -151,10 +269,20 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut depth = 0usize;
     let mut top = Top::Other;
     let mut soc_depth = false;
+    let mut reserved_memory = false;
+    let mut memory_banks = [None; MAX_MEMORY_BANKS];
+    let mut memory_count = 0usize;
     let mut mem: Option<(u64, u64)> = None;
     let mut cpus = 0u32;
+    let mut cpu_hardware_ids = [None; MAX_CPUS];
+    let mut cpu_id_count = 0usize;
+    let mut cpu_addr_cells = 1u32;
     let mut psci = PsciConduit::Absent;
     let mut gic = GicKind::None;
+    let mut gic_phandle = None;
+    let mut gic_interrupt_cells = None;
+    let mut default_interrupt_parent = None;
+    let mut soc_interrupt_parent = None;
     let mut uart_base = None;
     let mut virtio = [None; MAX_VIRTIO_MMIO];
     let mut virtio_count = 0usize;
@@ -167,8 +295,18 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         match tok {
             BEGIN_NODE => {
                 let name = cstr(st, pos).ok_or(FdtError::Truncated)?;
-                pos = (pos + name.len() + 1 + 3) & !3;
+                if (depth == 0 && !name.is_empty()) || (depth != 0 && name.is_empty()) {
+                    return Err(FdtError::BadNesting);
+                }
+                let name_end = pos.checked_add(name.len() + 1).ok_or(FdtError::Truncated)?;
+                pos = name_end.checked_add(3).ok_or(FdtError::Truncated)? & !3;
+                if pos > st.len() {
+                    return Err(FdtError::Truncated);
+                }
                 depth += 1;
+                if depth > 64 {
+                    return Err(FdtError::BadNesting);
+                }
                 if depth == 2 {
                     top = if name.starts_with(b"memory") {
                         Top::Memory
@@ -176,17 +314,26 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         Top::Psci
                     } else if name == b"cpus" {
                         Top::Cpus
-                    } else if name.starts_with(b"intc") {
+                    } else if name.starts_with(b"intc") || name.starts_with(b"interrupt-controller")
+                    {
                         Top::Intc
+                    } else if name == b"reserved-memory" {
+                        reserved_memory = true;
+                        Top::Other
                     } else if name == b"soc" || name.starts_with(b"soc@") {
                         soc_depth = true;
                         Top::Soc
                     } else {
                         device = PendingDevice::EMPTY;
+                        device.interrupt_parent = default_interrupt_parent;
                         Top::Device
                     };
+                } else if depth == 3 && reserved_memory {
+                    device = PendingDevice::EMPTY;
+                    top = Top::Other;
                 } else if depth == 3 && soc_depth {
                     device = PendingDevice::EMPTY;
+                    device.interrupt_parent = soc_interrupt_parent.or(default_interrupt_parent);
                     top = Top::Device;
                 } else if depth == 3 && top == Top::Cpus && name.starts_with(b"cpu@") {
                     cpus = cpus.saturating_add(1);
@@ -194,17 +341,51 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
             }
             END_NODE => {
                 if depth == 0 {
-                    return Err(FdtError::BadToken);
+                    return Err(FdtError::BadNesting);
                 }
-                if (depth == 2 || depth == 3) && top == Top::Device {
+                if depth == 3 && reserved_memory && device.enabled && device.reg_len != 0 {
                     let reg = &device.reg[..device.reg_len];
-                    if let Some(kind) = device.kind
-                        && let Some((base, used)) = cells(reg, addr_cells)
-                        && let Some((size, _)) = cells(&reg[used..], size_cells)
-                    {
+                    let tuple = (addr_cells as usize + size_cells as usize) * 4;
+                    if tuple == 0 || !reg.len().is_multiple_of(tuple) {
+                        return Err(FdtError::BadMemoryReg);
+                    }
+                    for chunk in reg.chunks_exact(tuple) {
+                        let (base, used) =
+                            cells(chunk, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        let (size, _) =
+                            cells(&chunk[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                        if size == 0 || base.checked_add(size).is_none() {
+                            return Err(FdtError::AddressOverflow);
+                        }
+                        if reserved_count == MAX_RESERVED_REGIONS {
+                            return Err(FdtError::TooManyRegions);
+                        }
+                        reserved_regions[reserved_count] = Some(MemoryRegion { base, size });
+                        reserved_count += 1;
+                    }
+                    device = PendingDevice::EMPTY;
+                }
+                if (depth == 2 || depth == 3) && top == Top::Device && device.enabled {
+                    if let Some(kind) = device.kind {
+                        let reg = &device.reg[..device.reg_len];
+                        let expected = (addr_cells as usize + size_cells as usize) * 4;
+                        if expected == 0 || reg.len() != expected {
+                            return Err(FdtError::BadMemoryReg);
+                        }
+                        let (base, used) = cells(reg, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        let (size, _) =
+                            cells(&reg[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                        if size == 0 || base.checked_add(size).is_none() {
+                            return Err(FdtError::AddressOverflow);
+                        }
                         match kind {
                             DeviceKind::Pl011 if uart_base.is_none() => {
                                 uart_base = Some(base);
+                                if mmio_count == MAX_MMIO_REGIONS {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                mmio_regions[mmio_count] = Some(MemoryRegion { base, size });
+                                mmio_count += 1;
                             }
                             DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
                                 virtio[virtio_count] = Some(VirtioMmio {
@@ -213,6 +394,11 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                     irq: device.irq,
                                 });
                                 virtio_count += 1;
+                                if mmio_count == MAX_MMIO_REGIONS {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                mmio_regions[mmio_count] = Some(MemoryRegion { base, size });
+                                mmio_count += 1;
                             }
                             _ => {}
                         }
@@ -222,45 +408,128 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 3 && soc_depth {
                     top = Top::Soc;
                 } else if depth == 2 {
-                    if top == Top::Soc {
+                    if top == Top::Soc || reserved_memory {
                         addr_cells = root_addr_cells;
                         size_cells = root_size_cells;
                     }
                     top = Top::Other;
                     soc_depth = false;
+                    reserved_memory = false;
                 }
                 depth -= 1;
             }
             PROP => {
+                if depth == 0 {
+                    return Err(FdtError::BadToken);
+                }
                 let len = be32(st, pos).ok_or(FdtError::Truncated)? as usize;
-                let nameoff = be32(st, pos + 4).ok_or(FdtError::Truncated)? as usize;
-                pos += 8;
+                let nameoff = be32(st, pos.checked_add(4).ok_or(FdtError::Truncated)?)
+                    .ok_or(FdtError::Truncated)? as usize;
+                pos = pos.checked_add(8).ok_or(FdtError::Truncated)?;
                 let dend = pos.checked_add(len).ok_or(FdtError::Truncated)?;
                 let data = st.get(pos..dend).ok_or(FdtError::Truncated)?;
-                pos = (dend + 3) & !3;
+                pos = dend.checked_add(3).ok_or(FdtError::Truncated)? & !3;
+                if pos > st.len() {
+                    return Err(FdtError::Truncated);
+                }
                 let pname = cstr(strs, nameoff).ok_or(FdtError::BadPropertyName)?;
                 if depth == 1 {
                     if pname == b"#address-cells" {
-                        addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                        addr_cells = one_cell(data).ok_or(FdtError::Truncated)?;
                         root_addr_cells = addr_cells;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                         root_size_cells = size_cells;
+                    } else if pname == b"interrupt-parent" {
+                        default_interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
+                    }
+                } else if depth == 2 && top == Top::Cpus {
+                    if pname == b"#address-cells" {
+                        cpu_addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     }
                 } else if depth == 2 && top == Top::Soc {
                     if pname == b"#address-cells" {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    } else if pname == b"interrupt-parent" {
+                        soc_interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
+                    }
+                } else if depth == 2 && reserved_memory {
+                    if pname == b"#address-cells" {
+                        addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    } else if pname == b"#size-cells" {
+                        size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    }
+                } else if depth == 3 && reserved_memory {
+                    match pname {
+                        b"reg" => {
+                            if data.len() > device.reg.len() {
+                                return Err(FdtError::BadMemoryReg);
+                            }
+                            device.reg[..data.len()].copy_from_slice(data);
+                            device.reg_len = data.len();
+                        }
+                        b"status" => {
+                            if !data.ends_with(&[0]) || data[..data.len() - 1].contains(&0) {
+                                return Err(FdtError::BadHeader);
+                            }
+                            let status = &data[..data.len() - 1];
+                            device.enabled = if status == b"okay" || status == b"ok" {
+                                true
+                            } else if status == b"disabled"
+                                || status == b"reserved"
+                                || status == b"fail"
+                                || status.starts_with(b"fail-")
+                            {
+                                false
+                            } else {
+                                return Err(FdtError::BadHeader);
+                            };
+                        }
+                        _ => {}
+                    }
+                } else if depth == 3 && top == Top::Cpus {
+                    if pname == b"reg" {
+                        let (hardware_id, used) =
+                            cells(data, cpu_addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        if used != data.len() {
+                            return Err(FdtError::BadMemoryReg);
+                        }
+                        if cpu_id_count == MAX_CPUS {
+                            return Err(FdtError::TooManyCpus);
+                        }
+                        if cpu_hardware_ids[..cpu_id_count].contains(&Some(hardware_id)) {
+                            return Err(FdtError::BadMemoryReg);
+                        }
+                        cpu_hardware_ids[cpu_id_count] = Some(hardware_id);
+                        cpu_id_count += 1;
                     }
                 } else if depth == 2 || (depth == 3 && top == Top::Device) {
                     match (top, pname) {
-                        (Top::Memory, b"reg") if mem.is_none() => {
-                            let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadMemoryReg)?;
-                            let (s, _) =
-                                cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                    .ok_or(FdtError::BadMemoryReg)?;
-                            mem = Some((a, s));
+                        (Top::Memory, b"reg") => {
+                            let tuple = (addr_cells as usize + size_cells as usize) * 4;
+                            if tuple == 0 || !data.len().is_multiple_of(tuple) {
+                                return Err(FdtError::BadMemoryReg);
+                            }
+                            for chunk in data.chunks_exact(tuple) {
+                                let (a, n) =
+                                    cells(chunk, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                                let (s, _) =
+                                    cells(&chunk[n..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                                if s == 0 || a.checked_add(s).is_none() {
+                                    return Err(FdtError::AddressOverflow);
+                                }
+                                if memory_count == MAX_MEMORY_BANKS {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                memory_banks[memory_count] =
+                                    Some(MemoryRegion { base: a, size: s });
+                                memory_count += 1;
+                                if mem.is_none() {
+                                    mem = Some((a, s));
+                                }
+                            }
                         }
                         (Top::Psci, b"method") => {
                             psci = match cstr(data, 0) {
@@ -269,7 +538,24 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 _ => PsciConduit::Absent,
                             };
                         }
+                        (Top::Intc, b"phandle") | (Top::Intc, b"linux,phandle") => {
+                            let phandle = be32(data, 0).ok_or(FdtError::Truncated)?;
+                            if phandle == 0 {
+                                return Err(FdtError::BadHeader);
+                            }
+                            gic_phandle = Some(phandle);
+                        }
+                        (Top::Intc, b"#interrupt-cells") => {
+                            let cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                            if !(1..=4).contains(&cells) {
+                                return Err(FdtError::BadHeader);
+                            }
+                            gic_interrupt_cells = Some(cells);
+                        }
                         (Top::Intc, b"compatible") => {
+                            if !valid_string_list(data) {
+                                return Err(FdtError::BadHeader);
+                            }
                             if has_compat(data, b"arm,gic-v3") {
                                 gic = GicKind::V3Unsupported;
                             } else if (has_compat(data, b"arm,cortex-a15-gic")
@@ -280,6 +566,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             }
                         }
                         (Top::Device, b"compatible") => {
+                            if !valid_string_list(data) {
+                                return Err(FdtError::BadHeader);
+                            }
                             if has_compat(data, b"arm,pl011") {
                                 device.kind = Some(DeviceKind::Pl011);
                             } else if has_compat(data, b"virtio,mmio") {
@@ -287,11 +576,38 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             }
                         }
                         (Top::Device, b"reg") => {
-                            let len = data.len().min(device.reg.len());
-                            device.reg[..len].copy_from_slice(&data[..len]);
-                            device.reg_len = len;
+                            if data.len() > device.reg.len() {
+                                return Err(FdtError::BadMemoryReg);
+                            }
+                            device.reg[..data.len()].copy_from_slice(data);
+                            device.reg_len = data.len();
                         }
-                        (Top::Device, b"interrupts") if data.len() >= 12 => {
+                        (Top::Device, b"status") => {
+                            if !data.ends_with(&[0]) || data[..data.len() - 1].contains(&0) {
+                                return Err(FdtError::BadHeader);
+                            }
+                            let status = &data[..data.len() - 1];
+                            device.enabled = if status == b"okay" || status == b"ok" {
+                                true
+                            } else if status == b"disabled"
+                                || status == b"reserved"
+                                || status == b"fail"
+                                || status.starts_with(b"fail-")
+                            {
+                                false
+                            } else {
+                                return Err(FdtError::BadHeader);
+                            };
+                        }
+                        (Top::Device, b"interrupt-parent") => {
+                            device.interrupt_parent =
+                                Some(be32(data, 0).ok_or(FdtError::Truncated)?);
+                        }
+                        (Top::Device, b"interrupts")
+                            if data.len() == 12
+                                && gic_interrupt_cells == Some(3)
+                                && device.interrupt_parent == gic_phandle =>
+                        {
                             let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
                             let number = be32(data, 4).ok_or(FdtError::Truncated)?;
                             device.irq = match kind {
@@ -302,25 +618,51 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         }
                         (Top::Intc, b"reg") => {
                             if let GicKind::V2 { .. } | GicKind::None = gic {
-                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadGicReg(
-                                    addr_cells,
-                                    size_cells,
-                                    data.len(),
-                                ))?;
-                                let (_, n2) =
-                                    cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                        .ok_or(FdtError::BadGicReg(
-                                            addr_cells,
-                                            size_cells,
-                                            data.len(),
-                                        ))?;
-                                let rest = data.get(n + n2..).ok_or(FdtError::Truncated)?;
-                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadGicReg(
-                                    addr_cells,
-                                    size_cells,
-                                    data.len(),
-                                ))?;
-                                gic = GicKind::V2 { dist: d, cpu: c };
+                                let bad_reg =
+                                    FdtError::BadGicReg(addr_cells, size_cells, data.len());
+                                let tuple_cells = (addr_cells as usize)
+                                    .checked_add(size_cells as usize)
+                                    .ok_or(bad_reg)?;
+                                let tuple_bytes = tuple_cells.checked_mul(4).ok_or(bad_reg)?;
+                                // GICv2 virtualization exposes additional GICH/GICV
+                                // register windows after GICD and GICC. Validate and
+                                // retain every window, while using the first two for
+                                // the GICv2 distributor/CPU-interface contract.
+                                if tuple_bytes == 0
+                                    || data.len() < tuple_bytes.saturating_mul(2)
+                                    || !data.len().is_multiple_of(tuple_bytes)
+                                {
+                                    return Err(bad_reg);
+                                }
+                                let mut regions = data.chunks_exact(tuple_bytes);
+                                let mut first = [0u64; 2];
+                                for (index, tuple) in regions.by_ref().enumerate() {
+                                    let (base, address_used) =
+                                        cells(tuple, addr_cells).ok_or(bad_reg)?;
+                                    let (size, size_used) = cells(
+                                        tuple.get(address_used..).ok_or(bad_reg)?,
+                                        size_cells,
+                                    )
+                                    .ok_or(bad_reg)?;
+                                    if address_used + size_used != tuple.len()
+                                        || size == 0
+                                        || base.checked_add(size).is_none()
+                                    {
+                                        return Err(bad_reg);
+                                    }
+                                    if mmio_count == MAX_MMIO_REGIONS {
+                                        return Err(FdtError::TooManyRegions);
+                                    }
+                                    mmio_regions[mmio_count] = Some(MemoryRegion { base, size });
+                                    mmio_count += 1;
+                                    if index < first.len() {
+                                        first[index] = base;
+                                    }
+                                }
+                                gic = GicKind::V2 {
+                                    dist: first[0],
+                                    cpu: first[1],
+                                };
                             }
                         }
                         _ => {}
@@ -328,9 +670,17 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 }
             }
             NOP => {}
-            END => break,
+            END => {
+                if depth != 0 {
+                    return Err(FdtError::BadNesting);
+                }
+                break;
+            }
             _ => return Err(FdtError::BadToken),
         }
+    }
+    if cpu_id_count != cpus as usize {
+        return Err(FdtError::BadMemoryReg);
     }
     let (mem_base, mem_size) = mem.ok_or(FdtError::NoMemory)?;
     if mem_size == 0 {
@@ -339,9 +689,23 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     Ok(BootInfo {
         mem_base,
         mem_size,
+        memory_banks,
+        memory_count,
+        reserved_regions,
+        reserved_count,
+        mmio_regions,
+        mmio_count,
         cpus,
+        cpu_hardware_ids,
+        cpu_id_count,
         psci,
         gic,
+        interrupt_controller: gic_phandle.zip(gic_interrupt_cells).map(
+            |(phandle, interrupt_cells)| InterruptController {
+                phandle,
+                interrupt_cells,
+            },
+        ),
         uart_base,
         virtio,
         virtio_count,

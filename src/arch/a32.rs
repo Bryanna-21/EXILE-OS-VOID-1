@@ -121,6 +121,26 @@ pub fn privilege() -> u64 {
     if v & 0x1f == 0x13 { 1 } else { 0 }
 }
 
+pub fn required_features_ok() -> bool {
+    let pfr1: u32;
+    let mmfr0: u32;
+    // SAFETY: ARMv7 identification registers are read-only in privileged mode.
+    unsafe {
+        asm!("mrc p15, 0, {0}, c0, c1, 1", out(reg) pfr1, options(nomem, nostack));
+        asm!("mrc p15, 0, {0}, c0, c1, 4", out(reg) mmfr0, options(nomem, nostack));
+    }
+    let generic_timer = (pfr1 >> 16) & 0xf != 0;
+    let vmsa_mmu = mmfr0 & 0xf != 0;
+    generic_timer && vmsa_mmu && timer_freq() >= 100
+}
+
+pub fn hardware_cpu_id() -> u64 {
+    let value: u32;
+    // SAFETY: MPIDR is a read-only architectural CPU identity register.
+    unsafe { asm!("mrc p15, 0, {0}, c0, c0, 5", out(reg) value, options(nomem, nostack)) };
+    (value & 0x00ff_ffff) as u64
+}
+
 pub fn protection_ok() -> bool {
     let v: u32;
     // SAFETY: read SCTLR.

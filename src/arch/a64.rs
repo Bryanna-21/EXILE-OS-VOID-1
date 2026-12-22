@@ -105,6 +105,25 @@ rdsys!(timer_freq, "cntfrq_el0");
 pub fn privilege() -> u64 {
     current_el() >> 2
 }
+pub fn required_features_ok() -> bool {
+    let pfr0: u64;
+    let mmfr0: u64;
+    // SAFETY: architectural feature registers are read-only at EL1.
+    unsafe {
+        asm!("mrs {0}, id_aa64pfr0_el1", out(reg) pfr0, options(nomem, nostack));
+        asm!("mrs {0}, id_aa64mmfr0_el1", out(reg) mmfr0, options(nomem, nostack));
+    }
+    let el1_aarch64 = (pfr0 >> 4) & 0xf;
+    let physical_address_range = mmfr0 & 0xf;
+    el1_aarch64 != 0 && physical_address_range <= 6 && timer_freq() >= 100
+}
+
+pub fn hardware_cpu_id() -> u64 {
+    let value: u64;
+    // SAFETY: MPIDR_EL1 is a read-only architectural CPU identity register.
+    unsafe { asm!("mrs {0}, mpidr_el1", out(reg) value, options(nomem, nostack)) };
+    value & 0x0000_00ff_00ff_ffff
+}
 
 pub fn protection_ok() -> bool {
     let want = 1 | 1 << 2 | 1 << 12 | 1 << 19; // M C I WXN
