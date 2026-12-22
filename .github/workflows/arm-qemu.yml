@@ -52,16 +52,16 @@ jobs:
 
       - name: Build and verify deterministic system bundles
         run: |
-          python3 scripts/mk-system-image.py build --arch aarch64 \\
-            --kernel-elf dist/aarch64/nebula-mobile.elf \\
-            --kernel-image dist/aarch64/Image \\
-            --init-elf dist/aarch64/nebula-init.elf \\
+          python3 scripts/mk-system-image.py build --arch aarch64 \
+            --kernel-elf dist/aarch64/nebula-mobile.elf \
+            --kernel-image dist/aarch64/Image \
+            --init-elf dist/aarch64/nebula-init.elf \
             --output dist/aarch64/nebula-mobile.nbi
           python3 scripts/mk-system-image.py verify --image dist/aarch64/nebula-mobile.nbi
-          python3 scripts/mk-system-image.py build --arch armv7 \\
-            --kernel-elf dist/armv7/nebula-mobile.elf \\
-            --kernel-image dist/armv7/zImage \\
-            --init-elf dist/armv7/nebula-init.elf \\
+          python3 scripts/mk-system-image.py build --arch armv7 \
+            --kernel-elf dist/armv7/nebula-mobile.elf \
+            --kernel-image dist/armv7/zImage \
+            --init-elf dist/armv7/nebula-init.elf \
             --output dist/armv7/nebula-mobile.nbi
           python3 scripts/mk-system-image.py verify --image dist/armv7/nebula-mobile.nbi
 
