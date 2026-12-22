@@ -15,7 +15,8 @@ pub enum ExceptionLevel { El1, El2, Svc, Hyp, User, Other(u8) }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootError {
     MisalignedDtb, DtbOutsideRam, DtbTooLarge, DtbOverlapsImage,
-    AddressOverflow, EmptyRegion, TooManyRegions, InvalidCpuId,
+    AddressOverflow, EmptyRegion, TooManyRegions, RegionOverlap, InvalidCpuId,
+    TooManyCpus,
     UnsupportedExceptionLevel, InvalidCpuFeatures,
 }
 
@@ -167,7 +168,7 @@ impl CpuTopology {
         if self.cpus[..self.len].iter().flatten().any(|cpu| cpu.hardware_id == hardware_id) {
             return Err(BootError::InvalidCpuId);
         }
-        if self.len == MAX_CPUS { return Err(BootError::TooManyRegions); }
+        if self.len == MAX_CPUS { return Err(BootError::TooManyCpus); }
         let logical_id = self.len as u32;
         self.cpus[self.len] = Some(PerCpu::secondary(logical_id, hardware_id));
         self.len += 1;
