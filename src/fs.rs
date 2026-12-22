@@ -202,7 +202,8 @@ fn validate_name<E>(name: &[u8]) -> Result<(), FsError<E>> {
     }
     Ok(())
 }
-fn padded_name(name: &[u8]) -> [u8; NAME_BYTES] { let mut out = [0u8; NAME_BYTES]; out[..name.len()].copy_from_slice(name); out }\nfn checksum(bytes: &[u8]) -> u32 {
+fn padded_name(name: &[u8]) -> [u8; NAME_BYTES] { let mut out = [0u8; NAME_BYTES]; out[..name.len()].copy_from_slice(name); out }
+fn checksum(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
 }
 
