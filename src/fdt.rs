@@ -102,8 +102,13 @@ fn cstr(b: &[u8], off: usize) -> Option<&[u8]> {
     Some(&tail[..n])
 }
 
+fn valid_string_list(data: &[u8]) -> bool {
+    !data.is_empty() && data.last() == Some(&0)
+        && data.split(|&c| c == 0).all(|s| !s.is_empty())
+}
+
 fn has_compat(data: &[u8], want: &[u8]) -> bool {
-    data.split(|&c| c == 0).any(|s| s == want)
+    valid_string_list(data) && data.split(|&c| c == 0).any(|s| s == want)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,6 +134,7 @@ struct PendingDevice {
     reg: [u8; 16],
     reg_len: usize,
     irq: Option<u32>,
+    enabled: bool,
 }
 
 impl PendingDevice {
@@ -137,6 +143,7 @@ impl PendingDevice {
         reg: [0; 16],
         reg_len: 0,
         irq: None,
+        enabled: true,
     };
 }
 
@@ -253,9 +260,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 0 {
                     return Err(FdtError::BadNesting);
                 }
-                if (depth == 2 || depth == 3) && top == Top::Device {
+                if (depth == 2 || depth == 3) && top == Top::Device && device.enabled {
                     let reg = &device.reg[..device.reg_len];
                     if let Some(kind) = device.kind
+                        && reg.len() == (addr_cells as usize + size_cells as usize) * 4
                         && let Some((base, used)) = cells(reg, addr_cells)
                         && let Some((size, _)) = cells(&reg[used..], size_cells)
                     {
@@ -358,9 +366,15 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             }
                         }
                         (Top::Device, b"reg") => {
-                            let len = data.len().min(device.reg.len());
-                            device.reg[..len].copy_from_slice(&data[..len]);
-                            device.reg_len = len;
+                            if data.len() > device.reg.len() { return Err(FdtError::BadMemoryReg); }
+                            device.reg[..data.len()].copy_from_slice(data);
+                            device.reg_len = data.len();
+                        }
+                        (Top::Device, b"status") => {
+                            if !matches!(data, b"okay\0" | b"ok\0" | b"disabled\0") {
+                                return Err(FdtError::BadHeader);
+                            }
+                            device.enabled = data == b"okay\0" || data == b"ok\0";
                         }
                         (Top::Device, b"interrupts") if data.len() >= 12 => {
                             let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
