@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: zig-userspace-\${{ github.ref }}
+  group: zig-userspace-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -56,7 +56,7 @@ jobs:
       - name: Run Rust host compatibility tests
         run: cargo test --locked --lib --tests
       - name: Build freestanding Zig userspace
-        run: zig build userspace -Duser-arch=\${{ matrix.arch }} -Doptimize=ReleaseFast
+        run: zig build userspace -Duser-arch=${{ matrix.arch }} -Doptimize=ReleaseFast
       - name: Validate ELF architecture, entry point and unresolved symbols
         shell: bash
         run: |
@@ -71,13 +71,13 @@ jobs:
             echo "$undefined"
             exit 1
           fi
-          case "\${{ matrix.arch }}" in
+          case "${{ matrix.arch }}" in
             aarch64) llvm-readelf --file-header "$elf" | grep -q 'AArch64' ;;
             armv7)   llvm-readelf --file-header "$elf" | grep -q 'ARM' ;;
           esac
       - uses: actions/upload-artifact@v4
         with:
-          name: nebula-init-u1-\${{ matrix.arch }}-\${{ github.run_id }}
+          name: nebula-init-u1-${{ matrix.arch }}-${{ github.run_id }}
           path: zig-out/bin/nebula-init-u1
           if-no-files-found: error
           retention-days: 14
