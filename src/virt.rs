@@ -1,9 +1,11 @@
 //! QEMU `virt` platform devices shared by both architectures: PL011 UART and GICv2.
 use core::fmt;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub const UART: usize = 0x0900_0000;
 pub const RAM_BASE: u64 = 0x4000_0000;
 pub const TIMER_PPI: u32 = 30;
+static UART_BASE: AtomicUsize = AtomicUsize::new(UART);
 
 fn mmio_r(a: usize) -> u32 {
     // SAFETY: callers pass registers inside the Device-mapped MMIO window.
@@ -14,19 +16,34 @@ fn mmio_w(a: usize, v: u32) {
     unsafe { core::ptr::write_volatile(a as *mut u32, v) }
 }
 
+pub fn uart_configure(base: u64) -> Result<(), &'static str> {
+    if base >= (1 << 30) || !base.is_multiple_of(4) {
+        return Err("PL011 address outside the mapped MMIO window");
+    }
+    UART_BASE.store(base as usize, Ordering::Relaxed);
+    uart_init();
+    Ok(())
+}
+
+pub fn uart_base() -> u64 {
+    UART_BASE.load(Ordering::Relaxed) as u64
+}
+
 pub fn uart_init() {
-    mmio_w(UART + 0x30, 0);
-    mmio_w(UART + 0x44, 0x7ff);
-    mmio_w(UART + 0x24, 13);
-    mmio_w(UART + 0x28, 1);
-    mmio_w(UART + 0x2c, 0x70);
-    mmio_w(UART + 0x30, 0x301);
+    let base = UART_BASE.load(Ordering::Relaxed);
+    mmio_w(base + 0x30, 0);
+    mmio_w(base + 0x44, 0x7ff);
+    mmio_w(base + 0x24, 13);
+    mmio_w(base + 0x28, 1);
+    mmio_w(base + 0x2c, 0x70);
+    mmio_w(base + 0x30, 0x301);
 }
 
 pub fn uart_put(b: u8) {
+    let base = UART_BASE.load(Ordering::Relaxed);
     for _ in 0..200_000 {
-        if mmio_r(UART + 0x18) & (1 << 5) == 0 {
-            mmio_w(UART, b as u32);
+        if mmio_r(base + 0x18) & (1 << 5) == 0 {
+            mmio_w(base, b as u32);
             return;
         }
     }
