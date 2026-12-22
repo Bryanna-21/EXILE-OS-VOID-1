@@ -12,9 +12,11 @@ This branch preserves the merged K1/K2 implementation and PR #18 heap. It builds
 
 - Boot now consumes every populated FDT `memory_banks` entry instead of rejecting `memory_count != 1`.
 - The boot memory handoff checks each bank and reservation for zero size, arithmetic overflow, duplicate/overlapping ranges, and conflicts with the kernel image, DTB, or MMIO ranges.
-- The full bank slice is passed to `FramePool::new`; its managed-page bitmap represents only complete pages inside usable banks. Physical holes remain unavailable, and allocator runs cannot bridge an unmanaged gap.
+- The full bank slice is passed to `FramePool::new`. The pool uses one allocation bitmap plus compact bank and reserved-range metadata; only complete pages inside usable banks are freed into the allocator. Physical holes remain marked unavailable, and allocator runs cannot bridge an unmanaged gap.
+- The supported direct-map aperture is 2 GiB above `RAM_BASE`. AArch64 uses a second L2 table for the high 1 GiB; ARMv7-A uses its existing L1 section map across the expanded range.
 - AArch64 and ARMv7-A MMU setup receive the bank and reserved-region lists. Complete RAM blocks are mapped as Normal memory only when covered by a usable bank and not overlapped by a reservation. The boot granule uses leaf mappings so individual reserved pages can remain unmapped.
 - Because the current direct-map page-table layout uses 2 MiB AArch64 blocks and 1 MiB ARMv7-A sections outside the boot granule, any partially covered or reserved block is conservatively quarantined from frame allocation. This prevents returning a frame whose identity address is not mapped. It also means some otherwise usable edge pages are intentionally not allocated yet; a fully granular direct map is still needed before claiming every usable page is available.
+- The 2 GiB QEMU configuration is included in the acceptance matrix. The fault-containment self-test probes `0xC0000000`, the first address beyond the expanded aperture, so it remains unmapped in the 2 GiB configuration.
 
 The existing `FramePool` overlap validation remains a second line of defense. FDT bank duplicates and overlaps are also rejected by the boot memory handoff before MMU setup.
 
@@ -62,7 +64,7 @@ PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 
 
 - Base commit `f0fefcbf1b4b9c551e9b70cb1fb46ee87acc3c37`: Host checks and Quality passed; ARM/QEMU run on that baseline was cancelled when the implementation branch was created.
 - Implementation commit `acbb4749a472dcbfc8ca2230a1345b6b3d00f920`: Host checks run **51172682253** passed. Quality run **51172682245**, ARM build/QEMU run **51172682209**, and Zig userspace run **51172682216** did not complete before subsequent commits superseded that SHA.
-- Code commit `9890e81f86ea0c7cd5dbb5294a5053d2498a43fc`: Host checks run **51173421987** passed; Quality run **51173421806** passed. ARM build/QEMU run **51173421822** and Zig userspace run **51173421900** were still in progress when this record was updated.
+- Code commit `8f623ce5f969acbb21352c7b0c813f1d91acbfeb`: Host checks run **51177084649** passed; Quality run **51177084665** passed; ARM build and QEMU run **51177067152** passed, including both architecture boots and the full QEMU acceptance matrix; Zig userspace U1 run **51177066899** passed on AArch64 and ARMv7-A.
 - Validation references are commit-specific. A later code or documentation commit must have its own complete workflow results before it can be called green.
 
 ## Remaining K2 completion gates
