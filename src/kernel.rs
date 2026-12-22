@@ -586,6 +586,7 @@ pub fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
                 match sched().threads[child].state {
                     nebula_core::sched::State::Zombie => {
                         let result = OUTCOME[child].load(SeqCst);
+                        kprintln!("process: wait reaped pid {:#x} outcome {:#x}", pid, result);
                         release_user_image_locked(child);
                         sched().threads[child].state = nebula_core::sched::State::Dead;
                         PROCESS_IDS[child] = 0;
@@ -900,6 +901,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                     let _ = arch::map_user_data(s.current, false);
                 }
                 locked(|| release_user_image_locked(s.current));
+                kprintln!("process: user pid {:#x} exit({})", PROCESS_IDS[s.current], a0 & 0xffff_ffff);
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
                 s.exit_current_zombie();
             } else {
