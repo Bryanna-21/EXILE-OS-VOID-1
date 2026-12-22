@@ -146,6 +146,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     };
     // SAFETY: single-threaded boot.
     unsafe { PSCI = info.psci };
+    if let Some(base) = info.uart_base {
+        if let Err(e) = virt::uart_configure(base) {
+            fatal(e);
+        }
+    }
     kprintln!(
         "dtb: {:#x} ({} bytes)  ram: {:#x}+{} MiB  cpus(dt): {}  psci: {:?}",
         dtb,
@@ -154,6 +159,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         info.mem_size >> 20,
         info.cpus,
         info.psci
+    );
+    kprintln!(
+        "fdt devices: pl011 {:#x}, virtio-mmio {}",
+        virt::uart_base(),
+        info.virtio_count
     );
     if dtb + total > arch::image_start() && dtb < arch::image_end() {
         fatal("device tree overlaps the kernel image");
@@ -172,6 +182,24 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         arch::image_start(),
         arch::image_end()
     );
+    for device in info.virtio.iter().flatten() {
+        match crate::virtio::probe(device.base, device.size) {
+            Ok(found) => kprintln!(
+                "virtio-mmio: {:?} id={} vendor={:#x} base={:#x} irq={:?}",
+                found.kind,
+                found.device_id,
+                found.vendor_id,
+                found.base,
+                device.irq
+            ),
+            Err(e) => kprintln!(
+                "virtio-mmio: rejected base={:#x} size={:#x}: {:?}",
+                device.base,
+                device.size,
+                e
+            ),
+        }
+    }
 
     let base = (arch::image_end() + PAGE - 1) & !(PAGE - 1);
     let end = info.mem_base + mapped;
