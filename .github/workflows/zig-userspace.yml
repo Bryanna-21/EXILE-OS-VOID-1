@@ -6,11 +6,13 @@ on:
     paths:
       - 'build.zig'
       - 'zig/user/**'
+      - 'zig/storage/**'
       - 'src/kernel.rs'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
       - 'scripts/check-user-abi.py'
       - 'docs/zig/**'
+      - 'docs/storage/**'
       - '.github/workflows/zig-userspace.yml'
   pull_request:
     paths:
@@ -51,6 +53,8 @@ jobs:
         run: zig fmt --check build.zig zig
       - name: Run Zig ABI and runtime tests
         run: zig build user-tests
+      - name: Run Zig storage, VFS and configuration tests
+        run: zig build storage-tests
       - name: Check Rust/Zig ABI constants
         run: python3 scripts/check-user-abi.py
       - name: Run Rust host compatibility tests
