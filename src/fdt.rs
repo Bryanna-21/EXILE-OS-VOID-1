@@ -221,8 +221,11 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         match tok {
             BEGIN_NODE => {
                 let name = cstr(st, pos).ok_or(FdtError::Truncated)?;
-                pos = (pos + name.len() + 1 + 3) & !3;
+                let name_end = pos.checked_add(name.len() + 1).ok_or(FdtError::Truncated)?;
+                pos = name_end.checked_add(3).ok_or(FdtError::Truncated)? & !3;
+                if pos > st.len() { return Err(FdtError::Truncated); }
                 depth += 1;
+                if depth > 64 { return Err(FdtError::BadNesting); }
                 if depth == 2 {
                     top = if name.starts_with(b"memory") {
                         Top::Memory
@@ -248,7 +251,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
             }
             END_NODE => {
                 if depth == 0 {
-                    return Err(FdtError::BadToken);
+                    return Err(FdtError::BadNesting);
                 }
                 if (depth == 2 || depth == 3) && top == Top::Device {
                     let reg = &device.reg[..device.reg_len];
@@ -287,11 +290,13 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
             }
             PROP => {
                 let len = be32(st, pos).ok_or(FdtError::Truncated)? as usize;
-                let nameoff = be32(st, pos + 4).ok_or(FdtError::Truncated)? as usize;
-                pos += 8;
+                let nameoff = be32(st, pos.checked_add(4).ok_or(FdtError::Truncated)?)
+                    .ok_or(FdtError::Truncated)? as usize;
+                pos = pos.checked_add(8).ok_or(FdtError::Truncated)?;
                 let dend = pos.checked_add(len).ok_or(FdtError::Truncated)?;
                 let data = st.get(pos..dend).ok_or(FdtError::Truncated)?;
-                pos = (dend + 3) & !3;
+                pos = dend.checked_add(3).ok_or(FdtError::Truncated)? & !3;
+                if pos > st.len() { return Err(FdtError::Truncated); }
                 let pname = cstr(strs, nameoff).ok_or(FdtError::BadPropertyName)?;
                 if depth == 1 {
                     if pname == b"#address-cells" {
@@ -394,7 +399,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 }
             }
             NOP => {}
-            END => break,
+            END => {
+                if depth != 0 { return Err(FdtError::BadNesting); }
+                break;
+            },
             _ => return Err(FdtError::BadToken),
         }
     }
