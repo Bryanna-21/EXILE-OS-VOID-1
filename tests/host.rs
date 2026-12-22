@@ -381,7 +381,6 @@ fn percpu_topology_keeps_secondary_cpus_offline() {
     assert!(!SMP_ENABLED);
 }
 
-
 #[test]
 fn fdt_rejects_overlapping_blocks_and_unsupported_versions() {
     let mut overlap = A.to_vec();
@@ -432,7 +431,6 @@ fn fdt_rejects_unaligned_reservation_map_and_bad_property_string_offset() {
     assert_eq!(fdt::parse(&property), Err(FdtError::BadPropertyName));
 }
 
-
 #[test]
 fn cpu_topology_records_secondaries_without_online_transition() {
     use nebula_core::boot::{BootError, CpuTopology};
@@ -462,7 +460,9 @@ fn push_fdt_prop(out: &mut Vec<u8>, nameoff: u32, value: &[u8]) {
     push_be32(out, value.len() as u32);
     push_be32(out, nameoff);
     out.extend_from_slice(value);
-    while !out.len().is_multiple_of(4) { out.push(0); }
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
 }
 
 fn push_cells(out: &mut Vec<u8>, cells: &[u32]) {
