@@ -2,21 +2,22 @@
 
 **NOT RELEASE READY**
 
-| Gate | Current state | Evidence required |
+| Gate | State | Remaining evidence/work |
 |---|---|---|
-| Rust kernel remains authoritative | Implemented | Kernel build and source review |
-| AArch64 kernel boot | PASS on verified branch head | [QEMU run 51060275170](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781342) |
-| ARMv7-A kernel boot | PASS on verified branch head | [QEMU run 51056781342](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781342) |
-| ELF validation and PT_LOAD copy helper | Host tests pass | [Quality run 51057531550](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531550); helper not yet wired to process mappings |
-| ELF segment loading | Not implemented | Executed ELF image in isolated address space |
-| Independent process lifecycle | Partial; statically linked entries only | QEMU spawn/wait/reap self-test passes; no independent ELF images |
-| IPC | Parent/child bounded queues implemented | QEMU IPC round-trip passes; no general capability or handle model |
-| Dynamic address spaces | Partial: one private 4 KiB mapping per process | MMAP/MUNMAP, parent/child isolation and unmapped-page fault containment pass QEMU; general multi-page mapping remains absent |
-| Zig init execution | Not implemented | Serial proof from loaded Zig init |
-| Filesystem mount/access | Not implemented end-to-end | Real rootfs read/write test |
-| Device discovery | PL011 and VirtIO-MMIO block/network/GPU/input transport IDs verified | [QEMU run 51056781342](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781342); no operational block/network/display/input drivers |
-| Integrated system image | Not implemented | Deterministic build and image validator |
-| Security hardening | Partial | Isolation, syscall fuzzing and stress evidence |
-| Performance baselines | Not measured | Reproducible benchmark reports |
+| Rust authoritative kernel, AArch64 + ARMv7-A | Implemented | Current-head hosted cross-build and QEMU evidence |
+| ELF validation and page-backed PT_LOAD loading | Implemented | More adversarial ELF fuzzing and multi-process stress |
+| User-mode execution of Zig init | Implemented | Current-head QEMU log with init marker |
+| Process lifecycle and parent-child IPC | Partial | General process table, handles and capability policy |
+| Dynamic memory | Partial | General multi-page mmap/unmap and address-space teardown |
+| QEMU PL011 serial, FDT, GICv2, timer | Implemented | Broader interrupt and timer stress |
+| VirtIO block sector reads | Implemented | Current QEMU init marker; add filesystem and write support |
+| VirtIO network | Discovery only | Driver, packet I/O and end-to-end tests |
+| VirtIO GPU/display | Discovery only | Framebuffer driver and visible output test |
+| VirtIO keyboard/mouse | Discovery only | Input queue driver and userspace event delivery |
+| Persistent service startup/recovery | Not implemented | Kernel-backed process launch and restart tests |
+| Root filesystem | Not implemented | Real mount, read/write and recovery tests |
+| NBI v1 packaging and integrity checks | Implemented | Runtime loader/boot integration; USTAR mount |
+| Security hardening | Partial | Capability model, fuzzing and stress evidence |
+| Performance baselines | Not measured | Reproducible benchmark runs with raw logs |
 
-A release may be declared ready only when all required gates are supported by current-commit evidence. Compilation alone is insufficient.
+A release may be declared ready only after all mandatory end-to-end gates are supported by current-commit evidence. Compilation and packaging alone are insufficient.
