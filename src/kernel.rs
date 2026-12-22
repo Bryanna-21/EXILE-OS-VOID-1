@@ -10,11 +10,13 @@ use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FramePool};
 use nebula_core::handles::HandleTable;
-use nebula_core::interrupt::{DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler};
-use nebula_core::time::{DeadlineQueue, TimeError, Timekeeper, TimerId};
+use nebula_core::interrupt::{
+    DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler,
+};
 use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler, State as ThreadState};
+use nebula_core::time::{DeadlineQueue, TimeError, Timekeeper, TimerId};
 use nebula_core::uaccess;
 
 pub const HZ: u64 = 100;
@@ -143,7 +145,11 @@ fn deferred_work() -> &'static mut DeferredWorkQueue {
 
 fn timekeeper() -> &'static mut Timekeeper {
     // SAFETY: initialized once before IRQs are enabled; subsequent access is serialized.
-    unsafe { (*(&raw mut TIMEKEEPER)).as_mut().expect("timekeeper initialized") }
+    unsafe {
+        (*(&raw mut TIMEKEEPER))
+            .as_mut()
+            .expect("timekeeper initialized")
+    }
 }
 
 fn deadlines() -> &'static mut DeadlineQueue {
