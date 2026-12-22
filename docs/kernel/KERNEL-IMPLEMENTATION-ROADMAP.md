@@ -46,7 +46,7 @@ See K5-SYSCALL-AND-KERNEL-ABI.md.
 
 ## K6 — Driver framework and devices (partially implemented)
 
-PL011, GICv2, architectural timer and VirtIO block sector reads are used on QEMU virt. A block sector write path exists but still needs a QEMU read-back regression. Network, GPU and input are discovery-only. A generic driver lifecycle, DMA ownership, request queues, mounted filesystem, network packet I/O and display/input delivery remain outstanding.
+PL011, GICv2, architectural timer and VirtIO block sector reads are used on QEMU virt. VirtIO block sector writes are verified by a sector-1 write/read-back regression on AArch64 and ARMv7-A QEMU virt. Network, GPU and input are discovery-only; no packet I/O, display presentation or input event delivery is qualified. A generic driver lifecycle, DMA ownership, request queues, mounted filesystem, network packet I/O and display/input delivery remain outstanding.
 
 See K6-DRIVER-FRAMEWORK.md.
 
@@ -58,7 +58,7 @@ See K7-SECURITY-AND-ISOLATION.md.
 
 ## K8 — Integration and qualification (not complete)
 
-Existing Rust/Zig hosted workflows and QEMU boot tests remain enabled. Full-system storage write, network, display, input, process/thread/IPC stress, failure recovery and physical-device qualification are not complete. No production-readiness claim is made.
+Host, Quality, ARM/QEMU and Zig userspace workflows passed on the implementation code commit `9837a21aefca475c1f9e25581c1375c2de6dedd8`. The current documentation-only branch tip also passed Host, Quality and ARM/QEMU. Full-system network, display, input, broader process/thread/IPC stress, failure recovery and physical-device qualification are not complete. No production-readiness claim is made.
 
 See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 
