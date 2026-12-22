@@ -43,10 +43,7 @@ impl<'a> FramePool<'a> {
         if !base.is_multiple_of(PAGE) {
             return Err(PoolError::Frame(FrameError::Unaligned));
         }
-        let words = frames
-            .checked_add(63)
-            .ok_or(PoolError::BitmapTooSmall)?
-            / 64;
+        let words = frames.checked_add(63).ok_or(PoolError::BitmapTooSmall)? / 64;
         if bits.len() < words || managed.len() < words || reserved.len() < words {
             return Err(PoolError::BitmapTooSmall);
         }
