@@ -93,4 +93,37 @@ impl Gic {
     pub fn eoi(&self, id: u32) {
         mmio_w(self.cpu + 0x10, id);
     }
+
+    fn interrupt_limit(&self) -> u32 {
+        ((mmio_r(self.dist + 0x004) & 0x1f) + 1) * 32
+    }
+
+    /// Enable a shared peripheral interrupt routed to boot CPU 0.
+    pub fn enable_irq(&self, id: u32) -> Result<(), &'static str> {
+        if id < 32 || id >= 1020 || id >= self.interrupt_limit() {
+            return Err("GICv2 shared interrupt ID is outside the implemented range");
+        }
+        // SAFETY: distributor register addresses are within the FDT-discovered GIC window.
+        unsafe {
+            core::ptr::write_volatile((self.dist + 0x400 + id as usize) as *mut u8, 0x80);
+            core::ptr::write_volatile((self.dist + 0x800 + id as usize) as *mut u8, 1);
+        }
+        mmio_w(
+            self.dist + 0x100 + ((id as usize / 32) * 4),
+            1u32 << (id % 32),
+        );
+        Ok(())
+    }
+
+    /// Disable a shared peripheral interrupt.
+    pub fn disable_irq(&self, id: u32) -> Result<(), &'static str> {
+        if id < 32 || id >= 1020 || id >= self.interrupt_limit() {
+            return Err("GICv2 shared interrupt ID is outside the implemented range");
+        }
+        mmio_w(
+            self.dist + 0x180 + ((id as usize / 32) * 4),
+            1u32 << (id % 32),
+        );
+        Ok(())
+    }
 }
