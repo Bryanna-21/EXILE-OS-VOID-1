@@ -120,7 +120,7 @@ Required checks for later milestones:
 
 ## 11. K1 branch delta (in progress)
 
-The K1 branch adds checked DTB handoff validation before raw-slice creation; bounded FDT header/block/token/property validation; multi-bank and reserved-region descriptions; allocator reservation of firmware and reserved-memory ranges; explicit boot/memory/per-CPU contract types; and regression tests. The current boot allocator still rejects multiple RAM banks because the architecture mapping and allocator are single-region. The parser's interrupt-parent/phandle work and complete architectural feature discovery remain incomplete. Final CI/QEMU evidence is pending.
+The K1 branch adds checked DTB handoff validation before raw-slice creation; bounded FDT header/block/token/property validation; multi-bank and reserved-region descriptions; allocator reservation of firmware and reserved-memory ranges; explicit boot/memory/per-CPU contract types; and regression tests. The current boot allocator still rejects multiple RAM banks because the architecture mapping and allocator are single-region. The parser now discovers GIC phandle and interrupt-cell metadata and validates parent associations for supported GICv2 IRQ tuples; full generic interrupt-domain routing remains incomplete. Architectural feature checks cover the current AArch64/ARMv7-A setup requirements, not a broad platform/SoC capability matrix. Final CI/QEMU evidence is pending.
 
 ## 12. Audit limitations
 
