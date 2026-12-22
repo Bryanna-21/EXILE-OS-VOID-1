@@ -1,0 +1,64 @@
+name: Zig toolchain
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'build.zig'
+      - 'zig/**'
+      - '.github/workflows/toolchain.yml'
+  pull_request:
+    paths:
+      - 'build.zig'
+      - 'zig/**'
+      - '.github/workflows/toolchain.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zig-toolchain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  toolchain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Cache Zig global directory
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zig
+          key: zig-0.13.0-${{ runner.os }}-${{ hashFiles('build.zig', 'zig/**') }}
+          restore-keys: |
+            zig-0.13.0-${{ runner.os }}-
+      - name: Install platform utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-system-arm qemu-system-x86 llvm
+      - name: Verify toolchain
+        run: |
+          zig version
+          qemu-system-aarch64 --version
+          qemu-system-x86_64 --version
+          llvm-nm --version
+          llvm-size --version
+      - name: Record reproducible tool versions
+        run: |
+          mkdir -p toolchain-manifest
+          {
+            echo "zig=$(zig version)"
+            echo "qemu_aarch64=$(qemu-system-aarch64 --version | head -n 1)"
+            echo "qemu_x86_64=$(qemu-system-x86_64 --version | head -n 1)"
+            echo "llvm_nm=$(llvm-nm --version | head -n 1)"
+          } > toolchain-manifest/versions.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zig-toolchain-manifest-${{ github.run_id }}
+          path: toolchain-manifest/versions.txt
+          retention-days: 14

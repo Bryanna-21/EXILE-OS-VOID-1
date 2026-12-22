@@ -1,0 +1,35 @@
+name: Quality
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check Zig formatting
+        run: zig fmt --check build.zig zig
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Run Zig host tests
+        run: zig build test
+      - name: Run Rust host tests
+        run: cargo test --locked --lib --tests

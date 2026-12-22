@@ -82,3 +82,24 @@ return value is 64-bit, in `r0:r1`.
 
 Pick one phone with an accessible serial console; take UART, GIC and RAM layout from its
 device tree; add GICv3 if it needs it; honour reserved memory; then bring up storage.
+
+
+## Zig migration (in progress)
+
+A parallel Zig foundation is being introduced for **AArch64 and x86_64**. The
+existing Rust AArch64/ARMv7 implementation remains intact and remains the only
+currently documented QEMU-bootable kernel.
+
+With Zig 0.13.0 installed:
+
+```sh
+zig build kernel -Darch=aarch64
+zig build kernel -Darch=x86_64
+zig build test
+```
+
+These commands currently compile freestanding ELF bring-up targets and run a
+small host-side test. The Zig entry point is not yet a bootable kernel: serial
+output, platform initialization, bootloader integration, userland, rootfs, and
+ISO generation are future implementation gates. See
+[`docs/ZIG-MIGRATION.md`](docs/ZIG-MIGRATION.md) for the staged plan.

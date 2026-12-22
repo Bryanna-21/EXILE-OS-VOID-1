@@ -1,0 +1,63 @@
+name: Zig kernel
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'build.zig'
+      - 'zig/kernel/**'
+      - '.github/workflows/kernel.yml'
+  pull_request:
+    paths:
+      - 'build.zig'
+      - 'zig/kernel/**'
+      - '.github/workflows/kernel.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zig-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Build freestanding ELF
+        run: zig build kernel -Darch=${{ matrix.arch }} -Doptimize=ReleaseFast
+      - name: Check undefined symbols and image size
+        shell: bash
+        run: |
+          set -euo pipefail
+          elf="zig-out/bin/nebula-kernel"
+          test -s "$elf"
+          undefined="$(llvm-nm --undefined-only "$elf" || true)"
+          if [[ -n "$undefined" ]]; then
+            echo "Unexpected undefined symbols:"
+            echo "$undefined"
+            exit 1
+          fi
+          size_bytes="$(stat -c '%s' "$elf")"
+          echo "Kernel ELF size: $size_bytes bytes"
+          test "$size_bytes" -le 1048576
+          if llvm-nm "$elf" | grep -E ' (memcpy|memset|malloc|free|printf|puts)$'; then
+            echo "Unexpected libc symbol detected" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nebula-zig-kernel-${{ matrix.arch }}-${{ github.run_id }}
+          path: zig-out/bin/nebula-kernel
+          if-no-files-found: error
+          retention-days: 14
