@@ -222,6 +222,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if dtb + total > arch::image_start() && dtb < arch::image_end() {
         fatal("device tree overlaps the kernel image");
     }
+    if info.memory_count != 1 {
+        fatal("multiple RAM banks discovered; current allocator requires K2 multi-region support");
+    }
     let GicKind::V2 { dist, cpu } = info.gic else {
         kprintln!("gic: {:?}", info.gic);
         fatal("only GICv2 is supported");
@@ -278,8 +281,14 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         }
     }
 
-    let base = (arch::image_end() + PAGE - 1) & !(PAGE - 1);
-    let end = info.mem_base + mapped;
+    let Some(image_aligned) = arch::image_end().checked_add(PAGE - 1) else {
+        fatal("kernel image alignment overflow");
+    };
+    let base = image_aligned & !(PAGE - 1);
+    let Some(end) = info.mem_base.checked_add(mapped) else {
+        fatal("mapped RAM range overflow");
+    };
+    if base >= end { fatal("no allocatable RAM after kernel image"); }
     let count = ((end - base) / PAGE) as usize;
     // SAFETY: single-threaded boot; BITMAP is used only through FRAMES afterwards.
     unsafe {
@@ -287,8 +296,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         let Ok(mut fa) = FrameAlloc::new(bits, base, count) else {
             fatal("frame bitmap")
         };
-        if dtb + total > base && dtb < end {
+        if dtb.checked_add(total).is_some_and(|dtb_end| dtb_end > base && dtb < end) {
             fa.reserve(dtb, total);
+        }
+        for region in info.reserved_regions.iter().flatten() {
+            fa.reserve(region.base, region.size);
         }
         // The fixed user ELF virtual window must never be reused as identity-mapped RAM.
         fa.reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN);
