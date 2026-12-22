@@ -326,3 +326,52 @@ fn percpu_topology_keeps_secondary_cpus_offline() {
     assert!(!secondary.online && !secondary.boot_cpu);
     assert!(!SMP_ENABLED);
 }
+
+
+#[test]
+fn fdt_rejects_overlapping_blocks_and_unsupported_versions() {
+    let mut overlap = A.to_vec();
+    let structure = u32::from_be_bytes(overlap[8..12].try_into().unwrap());
+    overlap[12..16].copy_from_slice(&structure.to_be_bytes());
+    assert_eq!(fdt::parse(&overlap), Err(FdtError::OverlappingBlocks));
+
+    let mut version = A.to_vec();
+    version[20..24].copy_from_slice(&15u32.to_be_bytes());
+    assert_eq!(fdt::parse(&version), Err(FdtError::BadVersion));
+}
+
+#[test]
+fn fdt_rejects_unaligned_reservation_map_and_bad_property_string_offset() {
+    let mut reserve = A.to_vec();
+    reserve[16..20].copy_from_slice(&41u32.to_be_bytes());
+    assert_eq!(fdt::parse(&reserve), Err(FdtError::BadHeader));
+
+    let mut property = A.to_vec();
+    let struct_off = u32::from_be_bytes(property[8..12].try_into().unwrap()) as usize;
+    let struct_size = u32::from_be_bytes(property[36..40].try_into().unwrap()) as usize;
+    let mut pos = struct_off;
+    let end = struct_off + struct_size;
+    let mut changed = false;
+    while pos + 4 <= end {
+        let token = u32::from_be_bytes(property[pos..pos + 4].try_into().unwrap());
+        pos += 4;
+        match token {
+            1 => {
+                let tail = &property[pos..end];
+                let n = tail.iter().position(|b| *b == 0).unwrap();
+                pos = (pos + n + 4) & !3;
+            }
+            2 | 4 => {}
+            3 => {
+                if pos + 8 > end { break; }
+                property[pos + 4..pos + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+                changed = true;
+                break;
+            }
+            9 => break,
+            _ => break,
+        }
+    }
+    assert!(changed);
+    assert_eq!(fdt::parse(&property), Err(FdtError::BadPropertyName));
+}
