@@ -53,6 +53,89 @@ u_child:
     SYS     3
     b       .
 
+.global u_ipc_parent
+u_ipc_parent:
+    sub     sp, sp, #80
+    SYS     10
+    mov     r4, r0
+    adr     r0, u_ipc_child
+    mov     r1, r4
+    SYS     6
+    cmp     r0, #0
+    beq     8f
+    mov     r5, r0
+    mov     r6, #2
+    str     r6, [sp]
+    mov     r6, #104
+    strb    r6, [sp, #4]
+    mov     r6, #105
+    strb    r6, [sp, #5]
+    mov     r0, r5
+    mov     r1, sp
+    SYS     8
+    cmp     r0, #2
+    bne     8f
+1:  mov     r0, sp
+    SYS     9
+    cmp     r0, #0
+    beq     1b
+    cmp     r0, #2
+    bne     8f
+    ldrb    r6, [sp, #4]
+    cmp     r6, #111
+    bne     8f
+    ldrb    r6, [sp, #5]
+    cmp     r6, #107
+    bne     8f
+2:  mov     r0, r5
+    SYS     7
+    cmp     r0, #0
+    bne     3f
+    cmp     r1, #0
+    beq     2b
+3:  cmp     r1, #1
+    bne     8f
+    cmp     r0, #0
+    bne     8f
+    mov     r0, #0
+    SYS     3
+    b       .
+8:  mov     r0, #1
+    SYS     3
+    b       .
+u_ipc_child:
+    mov     r4, r0
+    sub     sp, sp, #80
+1:  mov     r0, sp
+    SYS     9
+    cmp     r0, #0
+    beq     1b
+    cmp     r0, #2
+    bne     8f
+    ldrb    r6, [sp, #4]
+    cmp     r6, #104
+    bne     8f
+    ldrb    r6, [sp, #5]
+    cmp     r6, #105
+    bne     8f
+    mov     r6, #2
+    str     r6, [sp]
+    mov     r6, #111
+    strb    r6, [sp, #4]
+    mov     r6, #107
+    strb    r6, [sp, #5]
+    mov     r0, r4
+    mov     r1, sp
+    SYS     8
+    cmp     r0, #2
+    bne     8f
+    mov     r0, #0
+    SYS     3
+    b       .
+8:  mov     r0, #1
+    SYS     3
+    b       .
+
 .global u_read_kernel
 u_read_kernel:
     ldr     r1, [r0]
