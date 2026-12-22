@@ -210,6 +210,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut depth = 0usize;
     let mut top = Top::Other;
     let mut soc_depth = false;
+    let mut reserved_memory = false;
     let mut memory_banks = [None; MAX_MEMORY_BANKS];
     let mut memory_count = 0usize;
     let mut mem: Option<(u64, u64)> = None;
@@ -242,6 +243,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         Top::Cpus
                     } else if name.starts_with(b"intc") {
                         Top::Intc
+                    } else if name == b"reserved-memory" {
+                        reserved_memory = true;
+                        Top::Other
                     } else if name == b"soc" || name.starts_with(b"soc@") {
                         soc_depth = true;
                         Top::Soc
@@ -249,6 +253,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         device = PendingDevice::EMPTY;
                         Top::Device
                     };
+                } else if depth == 3 && reserved_memory {
+                    device = PendingDevice::EMPTY;
+                    top = Top::Other;
                 } else if depth == 3 && soc_depth {
                     device = PendingDevice::EMPTY;
                     top = Top::Device;
@@ -259,6 +266,20 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
             END_NODE => {
                 if depth == 0 {
                     return Err(FdtError::BadNesting);
+                }
+                if depth == 3 && reserved_memory && device.enabled && device.reg_len != 0 {
+                    let reg = &device.reg[..device.reg_len];
+                    let tuple = (addr_cells as usize + size_cells as usize) * 4;
+                    if tuple == 0 || !reg.len().is_multiple_of(tuple) { return Err(FdtError::BadMemoryReg); }
+                    for chunk in reg.chunks_exact(tuple) {
+                        let (base, used) = cells(chunk, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        let (size, _) = cells(&chunk[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                        if size == 0 || base.checked_add(size).is_none() { return Err(FdtError::AddressOverflow); }
+                        if reserved_count == MAX_RESERVED_REGIONS { return Err(FdtError::TooManyRegions); }
+                        reserved_regions[reserved_count] = Some(MemoryRegion { base, size });
+                        reserved_count += 1;
+                    }
+                    device = PendingDevice::EMPTY;
                 }
                 if (depth == 2 || depth == 3) && top == Top::Device && device.enabled {
                     let reg = &device.reg[..device.reg_len];
@@ -287,12 +308,13 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 3 && soc_depth {
                     top = Top::Soc;
                 } else if depth == 2 {
-                    if top == Top::Soc {
+                    if top == Top::Soc || reserved_memory {
                         addr_cells = root_addr_cells;
                         size_cells = root_size_cells;
                     }
                     top = Top::Other;
                     soc_depth = false;
+                    reserved_memory = false;
                 }
                 depth -= 1;
             }
@@ -319,6 +341,25 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    }
+                } else if depth == 2 && reserved_memory {
+                    if pname == b"#address-cells" {
+                        addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    } else if pname == b"#size-cells" {
+                        size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    }
+                } else if depth == 3 && reserved_memory {
+                    match pname {
+                        b"reg" => {
+                            if data.len() > device.reg.len() { return Err(FdtError::BadMemoryReg); }
+                            device.reg[..data.len()].copy_from_slice(data);
+                            device.reg_len = data.len();
+                        }
+                        b"status" => {
+                            if !matches!(data, b"okay\0" | b"ok\0" | b"disabled\0") { return Err(FdtError::BadHeader); }
+                            device.enabled = data == b"okay\0" || data == b"ok\0";
+                        }
+                        _ => {}
                     }
                 } else if depth == 2 || (depth == 3 && top == Top::Device) {
                     match (top, pname) {
