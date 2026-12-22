@@ -105,6 +105,13 @@ rdsys!(timer_freq, "cntfrq_el0");
 pub fn privilege() -> u64 {
     current_el() >> 2
 }
+pub fn hardware_cpu_id() -> u64 {
+    let value: u64;
+    // SAFETY: MPIDR_EL1 is a read-only architectural CPU identity register.
+    unsafe { asm!("mrs {0}, mpidr_el1", out(reg) value, options(nomem, nostack)) };
+    value & 0x00ff_ffff
+}
+
 
 pub fn protection_ok() -> bool {
     let want = 1 | 1 << 2 | 1 << 12 | 1 << 19; // M C I WXN
