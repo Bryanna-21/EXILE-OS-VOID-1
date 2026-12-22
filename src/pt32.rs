@@ -12,6 +12,7 @@ pub fn policy(kind: Kind) -> (u32, bool, bool) {
         Kind::Data => (0b001, true, false),
         Kind::Device => (0b001, true, true),
         Kind::UserText => (0b111, false, false),
+        Kind::UserRodata => (0b111, true, false),
         Kind::UserData => (0b011, true, false),
     }
 }
