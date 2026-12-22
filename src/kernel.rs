@@ -1197,9 +1197,7 @@ fn copy_to_user(slot: usize, address: u64, input: &[u8], allowed: &[(u64, u64)])
     }
     // SAFETY: input is a valid kernel slice. The architecture copy routine catches
     // an unexpected hardware fault and returns the copied prefix length.
-    unsafe {
-        arch::copy_to_user(address as *mut u8, input.as_ptr(), input.len()) == input.len()
-    }
+    unsafe { arch::copy_to_user(address as *mut u8, input.as_ptr(), input.len()) == input.len() }
 }
 
 fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
