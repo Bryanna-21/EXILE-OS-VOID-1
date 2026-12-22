@@ -163,7 +163,7 @@ struct PendingDevice {
 impl PendingDevice {
     const EMPTY: Self = Self {
         kind: None,
-        reg: [0; 16],
+        reg: [0; 128],
         reg_len: 0,
         irq: None,
         interrupt_parent: None,
