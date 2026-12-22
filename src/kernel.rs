@@ -2,8 +2,8 @@
 use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
-use nebula_core::elf::{self, Machine, LoadPlan};
 use nebula_core::frame::{FrameAlloc, PAGE};
 use nebula_core::sched::{MAX_THREADS, Scheduler};
 use nebula_core::uaccess;
@@ -214,7 +214,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                     capacity
                                 ),
                                 Ok(()) => kprintln!("virtio-blk: sector 0 data marker mismatch"),
-                                Err(error) => kprintln!("virtio-blk: sector 0 read failed: {:?}", error),
+                                Err(error) => {
+                                    kprintln!("virtio-blk: sector 0 read failed: {:?}", error)
+                                }
                             }
                         }
                         Err(error) => {
@@ -384,51 +386,70 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                 }
             }
             for segment in plan.iter() {
-            let page_start = segment.memory.start & !(PAGE - 1);
-            let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
-            let file_virtual_end = segment.memory.start.checked_add(segment.file.len()).ok_or(())?;
-            let kind = if segment.flags & 1 != 0 {
-                crate::pt::Kind::UserText
-            } else if segment.flags & 2 != 0 {
-                crate::pt::Kind::UserData
-            } else {
-                crate::pt::Kind::UserRodata
-            };
-            let mut virtual_page = page_start;
-            while virtual_page < page_end {
-                // SAFETY: all page allocations and ownership updates are serialized.
-                let frame = frames().alloc().ok_or(())?;
-                unsafe {
-                    let count = USER_ELF_PAGE_COUNT[slot];
-                    if count >= MAX_USER_IMAGE_PAGES {
-                        let _ = frames().free_contig(frame, 1);
-                        release_user_image_locked(slot);
-                        return Err(());
-                    }
-                    USER_ELF_FRAMES[slot][count] = frame;
-                    USER_ELF_PAGE_COUNT[slot] = count + 1;
-                }
-                // SAFETY: the allocator returned a unique identity-mapped physical page.
-                unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
-                let copy_start = virtual_page.max(segment.memory.start);
-                let copy_end = (virtual_page + PAGE).min(file_virtual_end);
-                if copy_start < copy_end {
-                    let source_start = segment.file.start.checked_add(copy_start - segment.memory.start).ok_or(())?;
-                    let source_end = source_start.checked_add(copy_end - copy_start).ok_or(())?;
-                    let src = bytes.get(source_start as usize..source_end as usize).ok_or(())?;
-                    let destination_offset = (copy_start - virtual_page) as usize;
-                    // SAFETY: the destination is within the freshly allocated page.
+                let page_start = segment.memory.start & !(PAGE - 1);
+                let page_end = segment
+                    .memory
+                    .end
+                    .checked_add(PAGE - 1)
+                    .ok_or(())?
+                    & !(PAGE - 1);
+                let file_virtual_end = segment
+                    .memory
+                    .start
+                    .checked_add(segment.file.len())
+                    .ok_or(())?;
+                let kind = if segment.flags & 1 != 0 {
+                    crate::pt::Kind::UserText
+                } else if segment.flags & 2 != 0 {
+                    crate::pt::Kind::UserData
+                } else {
+                    crate::pt::Kind::UserRodata
+                };
+                let mut virtual_page = page_start;
+                while virtual_page < page_end {
+                    // SAFETY: all page allocations and ownership updates are serialized.
+                    let frame = frames().alloc().ok_or(())?;
+                    // SAFETY: the allocation is uniquely owned by this process slot.
                     unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            src.as_ptr(),
-                            (frame as usize as *mut u8).add(destination_offset),
-                            src.len(),
-                        );
+                        let count = USER_ELF_PAGE_COUNT[slot];
+                        if count >= MAX_USER_IMAGE_PAGES {
+                            let _ = frames().free_contig(frame, 1);
+                            return Err(());
+                        }
+                        USER_ELF_FRAMES[slot][count] = frame;
+                        USER_ELF_PAGE_COUNT[slot] = count + 1;
                     }
+                    // SAFETY: the allocator returned a unique identity-mapped physical page.
+                    unsafe {
+                        core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize)
+                    };
+                    let copy_start = virtual_page.max(segment.memory.start);
+                    let copy_end = (virtual_page + PAGE).min(file_virtual_end);
+                    if copy_start < copy_end {
+                        let source_start = segment
+                            .file
+                            .start
+                            .checked_add(copy_start - segment.memory.start)
+                            .ok_or(())?;
+                        let source_end = source_start
+                            .checked_add(copy_end - copy_start)
+                            .ok_or(())?;
+                        let src = bytes
+                            .get(source_start as usize..source_end as usize)
+                            .ok_or(())?;
+                        let destination_offset = (copy_start - virtual_page) as usize;
+                        // SAFETY: the destination is within the freshly allocated page.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                src.as_ptr(),
+                                (frame as usize as *mut u8).add(destination_offset),
+                                src.len(),
+                            );
+                        }
+                    }
+                    arch::map_user_image_page(slot, virtual_page, frame, kind)?;
+                    virtual_page += PAGE;
                 }
-                arch::map_user_image_page(slot, virtual_page, frame, kind)?;
-                virtual_page += PAGE;
-            }
             }
             Ok(())
         })();
