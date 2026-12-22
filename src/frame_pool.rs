@@ -162,7 +162,11 @@ impl<'a> FramePool<'a> {
         let slot = self.leases.iter().position(Option::is_none)?;
         let generation = self.lease_generations[slot].max(1);
         let token = ((generation as u64) << 16) | slot as u64;
-        self.leases[slot] = Some(LeaseEntry { token, address, owner });
+        self.leases[slot] = Some(LeaseEntry {
+            token,
+            address,
+            owner,
+        });
         Some(FrameLease { token, address })
     }
 
@@ -246,7 +250,12 @@ impl<'a> FramePool<'a> {
         for index in first..last {
             if Self::bit(self.managed, index) {
                 let address = self.base + index as u64 * PAGE;
-                if self.leases.iter().flatten().any(|entry| entry.address == address) {
+                if self
+                    .leases
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.address == address)
+                {
                     return Err(PoolError::Owned);
                 }
             }
@@ -279,7 +288,12 @@ impl<'a> FramePool<'a> {
                 return Err(PoolError::Reserved);
             }
             let address = self.base + index as u64 * PAGE;
-            if self.leases.iter().flatten().any(|entry| entry.address == address) {
+            if self
+                .leases
+                .iter()
+                .flatten()
+                .any(|entry| entry.address == address)
+            {
                 return Err(PoolError::Owned);
             }
         }
@@ -372,8 +386,6 @@ mod tests {
         assert_eq!(pool.free_contig(0x1000, 1), Err(PoolError::NotManaged));
         assert_eq!(pool.free_contig(0x5000, 1), Err(PoolError::NotManaged));
     }
-
-
 
     #[test]
     fn frame_leases_enforce_owner_and_reclaim_only_after_last_release() {
