@@ -144,6 +144,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let strs = &blob[off_strings..sr_end];
 
     let (mut addr_cells, mut size_cells) = (2u32, 1u32);
+    let (mut root_addr_cells, mut root_size_cells) = (2u32, 1u32);
     let mut depth = 0usize;
     let mut top = Top::Other;
     let mut soc_depth = false;
@@ -219,6 +220,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 3 && soc_depth {
                     top = Top::Soc;
                 } else if depth == 2 {
+                    if top == Top::Soc {
+                        addr_cells = root_addr_cells;
+                        size_cells = root_size_cells;
+                    }
                     top = Top::Other;
                     soc_depth = false;
                 }
@@ -235,8 +240,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 1 {
                     if pname == b"#address-cells" {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                        root_addr_cells = addr_cells;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                        root_size_cells = size_cells;
                     }
                 } else if depth == 2 && top == Top::Soc {
                     if pname == b"#address-cells" {
