@@ -25,6 +25,18 @@ No physical hardware discovery, storage driver integration, userspace serial dri
 6. Add shared-memory buffers and process/IPC interfaces for compositor and window server.
 7. Add AArch64 and ARMv7-A trap/permission tests for all new interfaces.
 
+## Hosted verification
+
+On branch commit 76510d3ec4e8171f507b91e124d78c5c15aa4a5d:
+
+- Zig userspace workflow run 51041079746 passed on both AArch64 and ARMv7-A. Both jobs passed Zig formatting, U1 runtime tests, U3 storage tests, all U4–U6 platform tests (including serial chunking), Rust/Zig ABI checks, Rust host tests, freestanding userspace builds, ELF entry/architecture checks and unresolved-symbol validation.
+- Quality workflow run 51041079797 passed Zig formatting, Rust formatting, Zig host tests and Rust host tests.
+- Host checks run 51041079570 passed Rust formatting, host tests and Clippy.
+- Zig kernel run 51041079654 and Zig toolchain run 51041079608 passed.
+- ARM build/QEMU run 51041079692 passed both architecture builds, AArch64 and ARMv7-A kernel boot self-tests, and the existing QEMU acceptance matrix.
+
+The QEMU result validates the existing Rust kernel boot and self-test suite only. It does not exercise a QEMU framebuffer, display presentation, input device or U4–U6 hardware driver. All new platform tests are host-side software tests using caller-owned buffers and explicit fixtures.
+
 ## Test scope
 
-The `platform-tests` target runs host tests for registry/service logic, graphics surfaces/display/window composition, and input event validation/routing. Cross-architecture CI additionally compiles the existing freestanding U1 userspace for AArch64 and ARMv7-A. Those builds do not establish hardware support.
+The `platform-tests` target runs host tests for registry/service lifecycle and dependencies, U3 block binding foundations, graphics surfaces/display/window composition, and input event validation/routing. Cross-architecture CI additionally compiles the existing freestanding U1 userspace for AArch64 and ARMv7-A. Those builds do not establish physical hardware support.
