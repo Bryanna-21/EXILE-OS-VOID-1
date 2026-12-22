@@ -178,15 +178,12 @@ impl<'a> FramePool<'a> {
     }
 
     fn is_managed_page(&self, address: u64) -> bool {
-        self.banks
-            .iter()
-            .take(self.bank_count)
-            .any(|range| {
-                range.start <= address
-                    && address
-                        .checked_add(PAGE)
-                        .is_some_and(|end| end <= range.end)
-            })
+        self.banks.iter().take(self.bank_count).any(|range| {
+            range.start <= address
+                && address
+                    .checked_add(PAGE)
+                    .is_some_and(|end| end <= range.end)
+        })
     }
 
     fn is_reserved_page(&self, address: u64) -> bool {
@@ -336,14 +333,13 @@ impl<'a> FramePool<'a> {
             return Ok(());
         }
         let rounded_start = lo & !(PAGE - 1);
-        let rounded_end = hi.checked_add(PAGE - 1).ok_or(PoolError::InvalidRegion)? & !(PAGE - 1);
-        if self
-            .lease_store
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.address >= rounded_start && entry.address < rounded_end)
-        {
+        let rounded_end = hi
+            .checked_add(PAGE - 1)
+            .ok_or(PoolError::InvalidRegion)?
+            & !(PAGE - 1);
+        if self.lease_store.entries.iter().flatten().any(|entry| {
+            entry.address >= rounded_start && entry.address < rounded_end
+        }) {
             return Err(PoolError::Owned);
         }
         self.add_reserved_range(rounded_start, rounded_end)?;
@@ -513,7 +509,7 @@ mod tests {
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 3 * PAGE), (0x3000, 2 * PAGE)];
         assert_eq!(
-            FramePool::new(&mut bits, &mut lease_store, 0x1000, 8, &banks).err(),
+            FramePool::new(&mut bits, &mut lease_store, 0x1000, 8, &banks,).err(),
             Some(PoolError::OverlappingRegion)
         );
     }
@@ -540,7 +536,7 @@ mod tests {
             Some(PoolError::InvalidRegion)
         );
         assert_eq!(
-            FramePool::new(&mut bits[..0], &mut lease_store, 0x1000, 8, &[]).err(),
+            FramePool::new(&mut bits[..0], &mut lease_store, 0x1000, 8, &[],).err(),
             Some(PoolError::BitmapTooSmall)
         );
     }
