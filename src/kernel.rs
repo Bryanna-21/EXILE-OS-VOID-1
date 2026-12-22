@@ -188,14 +188,37 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     );
     for device in info.virtio.iter().flatten() {
         match crate::virtio::probe(device.base, device.size) {
-            Ok(found) => kprintln!(
-                "virtio-mmio: {:?} id={} vendor={:#x} base={:#x} irq={:?}",
-                found.kind,
-                found.device_id,
-                found.vendor_id,
-                found.base,
-                device.irq
-            ),
+            Ok(found) => {
+                kprintln!(
+                    "virtio-mmio: {:?} id={} vendor={:#x} base={:#x} irq={:?}",
+                    found.kind,
+                    found.device_id,
+                    found.vendor_id,
+                    found.base,
+                    device.irq
+                );
+                if let crate::virtio::DeviceKind::Block = found.kind {
+                    match crate::virtio_blk::initialize(found.base, found.size) {
+                        Ok(capacity) => {
+                            let mut sector = [0u8; 512];
+                            const MARKER: &[u8] = b"NEBULA-VIRTIO-BLOCK-OK";
+                            if crate::virtio_blk::read_sector(0, &mut sector).is_ok()
+                                && &sector[..MARKER.len()] == MARKER
+                            {
+                                kprintln!(
+                                    "virtio-blk: sector 0 read OK capacity={} sectors",
+                                    capacity
+                                );
+                            } else {
+                                kprintln!("virtio-blk: sector 0 marker check failed");
+                            }
+                        }
+                        Err(error) => {
+                            kprintln!("virtio-blk: initialization failed: {:?}", error)
+                        }
+                    }
+                }
+            }
             Err(e) => kprintln!(
                 "virtio-mmio: rejected base={:#x} size={:#x}: {:?}",
                 device.base,
