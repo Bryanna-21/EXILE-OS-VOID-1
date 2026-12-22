@@ -462,6 +462,32 @@ mod tests {
     }
 
     #[test]
+    fn rejects_load_segments_that_share_a_page() {
+        let mut image = [0u8; 184];
+        let base = a64_fixture();
+        image[..64].copy_from_slice(&base[..64]);
+        image[24..32].copy_from_slice(&0x6000_1000u64.to_le_bytes());
+        image[56..58].copy_from_slice(&2u16.to_le_bytes());
+
+        image[64..120].copy_from_slice(&base[64..120]);
+        image[72..80].copy_from_slice(&176u64.to_le_bytes());
+        image[80..88].copy_from_slice(&0x6000_1000u64.to_le_bytes());
+
+        image[120..176].copy_from_slice(&base[64..120]);
+        image[124..128].copy_from_slice(&4u32.to_le_bytes());
+        image[128..136].copy_from_slice(&180u64.to_le_bytes());
+        image[136..144].copy_from_slice(&0x6000_1800u64.to_le_bytes());
+        image[144..152].copy_from_slice(&4u64.to_le_bytes());
+        image[152..160].copy_from_slice(&8u64.to_le_bytes());
+        image[176..184].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+
+        assert_eq!(
+            validate(&image, Machine::Aarch64),
+            Err(ElfError::SegmentOverlap)
+        );
+    }
+
+    #[test]
     fn rejects_truncated_program_header() {
         assert_eq!(
             validate(&a64_fixture()[..100], Machine::Aarch64),
