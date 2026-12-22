@@ -9,11 +9,24 @@ OBJCOPY="${OBJCOPY:-$(command -v llvm-objcopy || command -v llvm-objcopy-18 || t
 [[ -n "$OBJCOPY" ]] || { echo "need llvm-objcopy (or set OBJCOPY)" >&2; exit 2; }
 
 build() { # name target image
-  cargo build --release --bin nebula-mobile --target "$2" \
-    -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
+  local user_arch init_elf
+  if [[ "$1" == "aarch64" ]]; then user_arch=aarch64; else user_arch=armv7; fi
+  init_elf="${NEBULA_INIT_ELF:-}"
+  if [[ -z "$init_elf" ]] && command -v zig >/dev/null 2>&1; then
+    zig build userspace -Duser-arch="$user_arch" -Doptimize=ReleaseFast
+    init_elf="$PWD/zig-out/bin/nebula-init-u1"
+  fi
+  if [[ -n "$init_elf" ]]; then
+    NEBULA_INIT_ELF="$init_elf" cargo build --release --bin nebula-mobile --target "$2" \
+      -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
+  else
+    cargo build --release --bin nebula-mobile --target "$2" \
+      -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
+  fi
   mkdir -p "dist/$1"
   cp "target/$2/release/nebula-mobile" "dist/$1/nebula-mobile.elf"
   "$OBJCOPY" -O binary "dist/$1/nebula-mobile.elf" "dist/$1/$3"
+  if [[ -n "$init_elf" ]]; then touch "dist/$1/zig-init-embedded"; else rm -f "dist/$1/zig-init-embedded"; fi
   echo "built dist/$1/$3"
 }
 
