@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::{FrameAlloc, PAGE};
+use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler};
 use nebula_core::uaccess;
 
@@ -393,11 +394,11 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                     .checked_add(segment.file.len())
                     .ok_or(())?;
                 let kind = if segment.flags & 1 != 0 {
-                    crate::pt::Kind::UserText
+                    Kind::UserText
                 } else if segment.flags & 2 != 0 {
-                    crate::pt::Kind::UserData
+                    Kind::UserData
                 } else {
-                    crate::pt::Kind::UserRodata
+                    Kind::UserRodata
                 };
                 let mut virtual_page = page_start;
                 while virtual_page < page_end {
@@ -438,7 +439,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             );
                         }
                     }
-                    arch::map_user_image_page(slot, virtual_page, frame, kind)?;
+                    arch::map_user_image_page(slot, virtual_page, frame, kind).map_err(|_| ())?;
                     virtual_page += PAGE;
                 }
             }
