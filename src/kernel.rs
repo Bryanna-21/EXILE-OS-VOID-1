@@ -28,6 +28,7 @@ pub const SYS_RECV: u64 = 9;
 pub const SYS_GETPID: u64 = 10;
 pub const SYS_MMAP: u64 = 11;
 pub const SYS_MUNMAP: u64 = 12;
+pub const SYS_BLOCK_READ_SECTOR: u64 = 13;
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
@@ -795,6 +796,32 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         fr.set_ret(if unmapped { 0 } else { ERR });
         return f;
     }
+    if n == SYS_BLOCK_READ_SECTOR {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let sector_bytes = 512u64;
+        if !uaccess::range_ok(a1, sector_bytes, &writable_user_ranges(slot)) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let mut sector = [0u8; 512];
+        let read = locked(|| crate::virtio_blk::read_sector(a0, &mut sector));
+        if read.is_ok() {
+            // SAFETY: the full 512-byte destination was validated against this process's
+            // writable mappings above; the temporary sector buffer is kernel-owned.
+            unsafe {
+                core::ptr::copy_nonoverlapping(sector.as_ptr(), a1 as usize as *mut u8, sector.len());
+            }
+            fr.set_ret(sector_bytes);
+        } else {
+            fr.set_ret(ERR);
+        }
+        return f;
+    }
+
     if n == SYS_SEND {
         if !from_user {
             fr.set_ret(ERR);
