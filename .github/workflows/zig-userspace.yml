@@ -12,6 +12,7 @@ on:
       - 'zig/input/**'
       - 'zig/platform/**'
       - 'zig/platform_tests.zig'
+      - 'zig/network/**'
       - 'src/kernel.rs'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
@@ -21,6 +22,7 @@ on:
       - 'docs/hardware/**'
       - 'docs/graphics/**'
       - 'docs/input/**'
+      - 'docs/network/**'
       - 'docs/U4-U6-INTEGRATION-REPORT.md'
       - '.github/workflows/zig-userspace.yml'
   pull_request:
@@ -32,6 +34,7 @@ on:
       - 'zig/graphics/**'
       - 'zig/input/**'
       - 'zig/platform/**'
+      - 'zig/network/**'
       - 'src/kernel.rs'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
@@ -41,6 +44,7 @@ on:
       - 'docs/hardware/**'
       - 'docs/graphics/**'
       - 'docs/input/**'
+      - 'docs/network/**'
       - 'docs/U4-U6-INTEGRATION-REPORT.md'
       - '.github/workflows/zig-userspace.yml'
   workflow_dispatch:
@@ -76,6 +80,8 @@ jobs:
         run: zig build storage-tests
       - name: Run U4-U6 hardware, graphics, display and input tests
         run: zig build platform-tests
+      - name: Run U7 networking protocol and service tests
+        run: zig build network-tests
       - name: Check Rust/Zig ABI constants
         run: python3 scripts/check-user-abi.py
       - name: Run Rust host compatibility tests
