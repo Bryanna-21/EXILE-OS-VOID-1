@@ -466,6 +466,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         if cpu_id_count == MAX_CPUS {
                             return Err(FdtError::TooManyCpus);
                         }
+                        if cpu_hardware_ids[..cpu_id_count].contains(&Some(hardware_id)) {
+                            return Err(FdtError::BadMemoryReg);
+                        }
                         cpu_hardware_ids[cpu_id_count] = Some(hardware_id);
                         cpu_id_count += 1;
                     }
@@ -606,6 +609,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
             }
             _ => return Err(FdtError::BadToken),
         }
+    }
+    if cpu_id_count != cpus as usize {
+        return Err(FdtError::BadMemoryReg);
     }
     let (mem_base, mem_size) = mem.ok_or(FdtError::NoMemory)?;
     if mem_size == 0 {
