@@ -186,7 +186,10 @@ mod tests {
         let mut table = InterruptTable::new();
         SEEN.store(0, Ordering::SeqCst);
         assert_eq!(table.register(42, irq_handler), Ok(()));
-        assert_eq!(table.register(42, irq_handler), Err(IrqError::AlreadyRegistered));
+        assert_eq!(
+            table.register(42, irq_handler),
+            Err(IrqError::AlreadyRegistered)
+        );
         assert_eq!(table.dispatch(42), DispatchResult::Unhandled);
         table.set_enabled(42, true).unwrap();
         assert_eq!(table.dispatch(42), DispatchResult::Handled);
@@ -199,7 +202,10 @@ mod tests {
     fn malformed_and_spurious_identifiers_are_rejected() {
         let mut table = InterruptTable::new();
         assert_eq!(table.register(1020, irq_handler), Err(IrqError::InvalidId));
-        assert_eq!(table.register(u32::MAX, irq_handler), Err(IrqError::InvalidId));
+        assert_eq!(
+            table.register(u32::MAX, irq_handler),
+            Err(IrqError::InvalidId)
+        );
         assert_eq!(table.dispatch(1023), DispatchResult::Spurious);
         assert_eq!(table.dispatch(300), DispatchResult::Unhandled);
     }
