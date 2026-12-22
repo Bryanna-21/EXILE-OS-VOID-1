@@ -272,10 +272,7 @@ fn discover_platform(blob: &[u8]) -> fdt::BootInfo {
     }
 }
 
-fn architecture_mmu_init(
-    banks: &[(u64, u64)],
-    reserved: &[(u64, u64)],
-) -> u64 {
+fn architecture_mmu_init(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> u64 {
     match arch::mmu_enable(banks, reserved) {
         Ok(mapped) => mapped,
         Err(error) => fatal(error),
@@ -528,7 +525,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     let Some(end) = RAM_BASE.checked_add(mapped) else {
         fatal("mapped RAM range overflow");
     };
-    let Some(end) = info.memory_banks.iter().flatten()
+    let Some(end) = info
+        .memory_banks
+        .iter()
+        .flatten()
         .filter_map(|bank| bank.base.checked_add(bank.size))
         .max()
         .map(|bank_end| bank_end.min(end))
