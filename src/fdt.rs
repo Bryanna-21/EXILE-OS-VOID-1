@@ -6,6 +6,9 @@ pub enum FdtError {
     TooSmall,
     BadMagic,
     BadHeader,
+    BadMemoryReg,
+    BadGicReg(u32, u32, usize),
+    BadPropertyName,
     Truncated,
     BadToken,
     NoMemory,
@@ -25,6 +28,15 @@ pub enum GicKind {
     V3Unsupported,
 }
 
+pub const MAX_VIRTIO_MMIO: usize = 8;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct VirtioMmio {
+    pub base: u64,
+    pub size: u64,
+    pub irq: Option<u32>,
+}
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct BootInfo {
     pub mem_base: u64,
@@ -32,6 +44,9 @@ pub struct BootInfo {
     pub cpus: u32,
     pub psci: PsciConduit,
     pub gic: GicKind,
+    pub uart_base: Option<u64>,
+    pub virtio: [Option<VirtioMmio>; MAX_VIRTIO_MMIO],
+    pub virtio_count: usize,
     pub total_size: u32,
 }
 
@@ -76,6 +91,31 @@ enum Top {
     Psci,
     Cpus,
     Intc,
+    Soc,
+    Device,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceKind {
+    Pl011,
+    VirtioMmio,
+}
+
+#[derive(Clone, Copy)]
+struct PendingDevice {
+    kind: Option<DeviceKind>,
+    reg: [u8; 16],
+    reg_len: usize,
+    irq: Option<u32>,
+}
+
+impl PendingDevice {
+    const EMPTY: Self = Self {
+        kind: None,
+        reg: [0; 16],
+        reg_len: 0,
+        irq: None,
+    };
 }
 
 /// Parse `blob` (the bytes at the DTB pointer, at least `totalsize` long).
@@ -107,12 +147,18 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let strs = &blob[off_strings..sr_end];
 
     let (mut addr_cells, mut size_cells) = (2u32, 1u32);
+    let (mut root_addr_cells, mut root_size_cells) = (2u32, 1u32);
     let mut depth = 0usize;
     let mut top = Top::Other;
+    let mut soc_depth = false;
     let mut mem: Option<(u64, u64)> = None;
     let mut cpus = 0u32;
     let mut psci = PsciConduit::Absent;
     let mut gic = GicKind::None;
+    let mut uart_base = None;
+    let mut virtio = [None; MAX_VIRTIO_MMIO];
+    let mut virtio_count = 0usize;
+    let mut device = PendingDevice::EMPTY;
     let mut pos = 0usize;
     // Property values are only interpreted for the node they belong to.
     loop {
@@ -132,9 +178,16 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         Top::Cpus
                     } else if name.starts_with(b"intc") {
                         Top::Intc
+                    } else if name == b"soc" || name.starts_with(b"soc@") {
+                        soc_depth = true;
+                        Top::Soc
                     } else {
-                        Top::Other
+                        device = PendingDevice::EMPTY;
+                        Top::Device
                     };
+                } else if depth == 3 && soc_depth {
+                    device = PendingDevice::EMPTY;
+                    top = Top::Device;
                 } else if depth == 3 && top == Top::Cpus && name.starts_with(b"cpu@") {
                     cpus = cpus.saturating_add(1);
                 }
@@ -143,8 +196,38 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 0 {
                     return Err(FdtError::BadToken);
                 }
-                if depth == 2 {
+                if (depth == 2 || depth == 3) && top == Top::Device {
+                    let reg = &device.reg[..device.reg_len];
+                    if let Some(kind) = device.kind
+                        && let Some((base, used)) = cells(reg, addr_cells)
+                        && let Some((size, _)) = cells(&reg[used..], size_cells)
+                    {
+                        match kind {
+                            DeviceKind::Pl011 if uart_base.is_none() => {
+                                uart_base = Some(base);
+                            }
+                            DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
+                                virtio[virtio_count] = Some(VirtioMmio {
+                                    base,
+                                    size,
+                                    irq: device.irq,
+                                });
+                                virtio_count += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    device = PendingDevice::EMPTY;
+                }
+                if depth == 3 && soc_depth {
+                    top = Top::Soc;
+                } else if depth == 2 {
+                    if top == Top::Soc {
+                        addr_cells = root_addr_cells;
+                        size_cells = root_size_cells;
+                    }
                     top = Top::Other;
+                    soc_depth = false;
                 }
                 depth -= 1;
             }
@@ -155,20 +238,28 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 let dend = pos.checked_add(len).ok_or(FdtError::Truncated)?;
                 let data = st.get(pos..dend).ok_or(FdtError::Truncated)?;
                 pos = (dend + 3) & !3;
-                let pname = cstr(strs, nameoff).ok_or(FdtError::BadHeader)?;
+                let pname = cstr(strs, nameoff).ok_or(FdtError::BadPropertyName)?;
                 if depth == 1 {
+                    if pname == b"#address-cells" {
+                        addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                        root_addr_cells = addr_cells;
+                    } else if pname == b"#size-cells" {
+                        size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                        root_size_cells = size_cells;
+                    }
+                } else if depth == 2 && top == Top::Soc {
                     if pname == b"#address-cells" {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     }
-                } else if depth == 2 {
+                } else if depth == 2 || (depth == 3 && top == Top::Device) {
                     match (top, pname) {
                         (Top::Memory, b"reg") if mem.is_none() => {
-                            let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
+                            let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadMemoryReg)?;
                             let (s, _) =
                                 cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                    .ok_or(FdtError::BadHeader)?;
+                                    .ok_or(FdtError::BadMemoryReg)?;
                             mem = Some((a, s));
                         }
                         (Top::Psci, b"method") => {
@@ -188,14 +279,47 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 gic = GicKind::V2 { dist: 0, cpu: 0 };
                             }
                         }
+                        (Top::Device, b"compatible") => {
+                            if has_compat(data, b"arm,pl011") {
+                                device.kind = Some(DeviceKind::Pl011);
+                            } else if has_compat(data, b"virtio,mmio") {
+                                device.kind = Some(DeviceKind::VirtioMmio);
+                            }
+                        }
+                        (Top::Device, b"reg") => {
+                            let len = data.len().min(device.reg.len());
+                            device.reg[..len].copy_from_slice(&data[..len]);
+                            device.reg_len = len;
+                        }
+                        (Top::Device, b"interrupts") if data.len() >= 12 => {
+                            let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
+                            let number = be32(data, 4).ok_or(FdtError::Truncated)?;
+                            device.irq = match kind {
+                                0 => number.checked_add(32),
+                                1 => number.checked_add(16),
+                                _ => None,
+                            };
+                        }
                         (Top::Intc, b"reg") => {
                             if let GicKind::V2 { .. } | GicKind::None = gic {
-                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
+                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadGicReg(
+                                    addr_cells,
+                                    size_cells,
+                                    data.len(),
+                                ))?;
                                 let (_, n2) =
                                     cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                        .ok_or(FdtError::BadHeader)?;
+                                        .ok_or(FdtError::BadGicReg(
+                                            addr_cells,
+                                            size_cells,
+                                            data.len(),
+                                        ))?;
                                 let rest = data.get(n + n2..).ok_or(FdtError::Truncated)?;
-                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadHeader)?;
+                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadGicReg(
+                                    addr_cells,
+                                    size_cells,
+                                    data.len(),
+                                ))?;
                                 gic = GicKind::V2 { dist: d, cpu: c };
                             }
                         }
@@ -218,6 +342,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         cpus,
         psci,
         gic,
+        uart_base,
+        virtio,
+        virtio_count,
         total_size: total as u32,
     })
 }

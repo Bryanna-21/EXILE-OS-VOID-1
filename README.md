@@ -1,105 +1,82 @@
-# Nebula Mobile 0.1.0
+# Nebula Mobile
 
-A small, self-contained kernel in Rust for **AArch64** and **ARMv7-A**, with no
-third-party crates. It boots in QEMU's `virt` machine and tests itself on every boot.
+Nebula Mobile is an experimental operating-system implementation. **The authoritative bare-metal kernel is Rust**; Zig implements freestanding userspace and the service, storage, networking, graphics, input and application foundations. Assembly is limited to architecture entry, exception, context and privilege-transition code.
 
-**It does not run on a phone yet, and it cannot replace the Linux kernel in
-EXILE-OS-MOBILE.** The shell, apps and Waydroid there need Linux. See "Limits".
+**Targets:** AArch64 primary; ARMv7-A compatibility. **Integration platform:** QEMU `virt`.
 
-## What it does
+## Implemented kernel and boot path
 
-| Area | Implementation |
+- Rust `no_std` kernel boot for AArch64 and ARMv7-A.
+- FDT discovery for RAM, CPUs, PSCI, GICv2, PL011 and VirtIO-MMIO topology.
+- MMU, physical frame allocator, user/kernel permissions and W^X enforcement.
+- GICv2 interrupt delivery, generic timer and PL011 serial.
+- Fixed-capacity priority scheduler, EL0/PL0 transitions, process IDs, parent-child spawn/wait/reap, bounded IPC, and one private data-page MMAP/MUNMAP.
+- ELF32/ELF64 static executable validation and page-backed PT_LOAD loading. The loader allocates process-private frames, copies file data, zeroes BSS, applies segment permissions and reclaims pages at process exit.
+- Syscall ABI v1, including validated UART writes and a read-only 512-byte VirtIO block-sector syscall.
+- The kernel embeds and executes a separately built Zig init ELF in user mode. Init writes a serial marker, reads the QEMU block test sector through the new syscall, validates its contents and exits.
+
+## Zig userspace
+
+Zig 0.13.0 is pinned in hosted workflows. Rust 1.88.0 is pinned in `rust-toolchain.toml`. Zig modules provide:
+- User ABI and runtime.
+- Service lifecycle/dependency manager foundation.
+- Storage block contract, VFS mount registry and configuration store.
+- Hardware registry and service lifecycle abstractions.
+- Graphics surfaces/windows/display backend contract and input event queue.
+- Network protocol and interface/service foundations.
+- Application package, permission, lifecycle and registry foundations.
+- Boot dependency planning.
+
+**Important:** Most Zig subsystem modules are host-tested abstractions. They are not all wired to live kernel drivers or running as independent service processes.
+
+## Hardware status on QEMU virt
+
+| Hardware | Current status |
 |---|---|
-| Boot | arm64 `Image` / ARM `zImage` headers, entry from EL2/HYP or EL1/SVC |
-| Hardware discovery | Bounded device-tree parser (memory, CPUs, GIC, PSCI) |
-| Memory | Bitmap frame allocator; MMU on; kernel code read-only, data non-executable |
-| Processes | EL0/PL0 user mode, one address space per process, faulting process is killed |
-| Scheduling | Preemptive, strict priority with round-robin, 100 Hz tick, sleep |
-| Syscalls | yield, sleep, exit, ticks, write (with pointer validation) |
-| Power | `wfi` when idle, PSCI power-off |
+| PL011 serial | Operational |
+| GICv2 and generic timer | Operational |
+| VirtIO block | Device initialization and sector reads operational; no mounted filesystem or block writes |
+| VirtIO network | Transport discovery only; no packet I/O driver |
+| VirtIO GPU | Transport discovery only; no display presentation |
+| VirtIO keyboard/mouse | Transport discovery only; no userspace input delivery |
 
-## Build and run
+No physical-device support is claimed.
 
-Needs Rust 1.85 or newer (tested with 1.97.0) with `rust-src`, `llvm-objcopy`, and QEMU
-(`qemu-system-aarch64`, `qemu-system-arm`; tested with 8.2.2).
+## Hosted build and verification
+
+GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The ARM/QEMU workflow builds and verifies deterministic NBI v1 bundles and checks that Zig init performs the QEMU block read.
+
+The user does not need to install development tools locally to review hosted CI evidence.
+
+For developers who already have the pinned toolchains:
 
 ```sh
-rustup component add rust-src
-./build.sh              # dist/aarch64/Image and dist/armv7/zImage
-cargo test --lib --tests
-./run.sh aarch64        # exits non-zero unless the self-test passes
+./build.sh all
+./run.sh aarch64
 ./run.sh armv7
-./matrix.sh             # several CPUs, RAM sizes, core counts, hypervisor entry
+./matrix.sh
+cargo test --locked --lib --tests
+zig build user-tests
+zig build storage-tests
+zig build platform-tests
+zig build network-tests
+zig build runtime-tests
+zig build app-tests
+zig build integration-tests
 ```
 
-The first build may download the standard library's own dependencies from crates.io.
-`build.sh` sets `RUSTC_BOOTSTRAP=1` so that a stable compiler can use `-Zbuild-std`.
-Prebuilt images are in `prebuilt/` (checksums in `SHA256SUMS`). If the scripts are not
-executable after unzipping, run `chmod +x *.sh`.
+## Experimental Zig kernel bring-up
 
-## Layout
+`build.zig` retains a historical Zig freestanding bring-up target for experiments and legacy host tests. It is **not** the production kernel, is not part of the Rust boot path, and must not be treated as a bootable Nebula kernel. The production kernel remains Rust.
 
-```
-src/{fdt,frame,pt,pt32,sched,uaccess}.rs   portable logic, unit-tested on the host
-src/kernel.rs                              boot, threads, processes, traps, syscalls
-src/virt.rs                                QEMU virt UART and GICv2
-src/arch/a64*, src/arch/a32*               per-architecture entry, MMU, user programs
-src/selftest.rs                            on-boot self-test
-```
+## Release engineering
 
-## Syscall ABI (`svc #0`)
+R1–R5 work is tracked on `release/r1-r5-integrated-system`. See:
+- `docs/release/R1-R5-IMPLEMENTATION-REPORT.md`
+- `docs/release/BOOT-TO-USERSPACE.md`
+- `docs/release/SYSTEM-IMAGE-FORMAT.md`
+- `docs/release/SECURITY-HARDENING.md`
+- `docs/release/PERFORMANCE-REPORT.md`
+- `docs/release/RELEASE-READINESS.md`
 
-| Number | Call | Arguments | Returns |
-|---|---|---|---|
-| 1 | yield | | |
-| 2 | sleep | ticks | |
-| 3 | exit | code | does not return |
-| 4 | ticks | | ticks since boot |
-| 5 | write | pointer, length (1..=128) | length, or all ones if rejected |
-
-Number in `x8` (AArch64) or `r7` (ARMv7); arguments in `x0,x1` / `r0,r1`. On ARMv7 the
-return value is 64-bit, in `r0:r1`.
-
-## Limits
-
-- **QEMU `virt` only.** UART address and RAM base (0x40000000) are fixed. GICv2 only; a
-  GICv3 machine is refused at boot.
-- **No phone drivers:** no display, touch, storage, USB, modem, Wi-Fi, audio or battery.
-- **Real hardware needs more boot work:** full D-cache invalidation before enabling
-  caches, `reserved-memory` / memreserve handling, and per-SoC CPU bring-up (the Lumia
-  735 port in EXILE-OS-MOBILE patches in its own parking protocol for this).
-- **One CPU.** Other cores are left off.
-- **No** filesystem, IPC, capabilities, heap allocator or program loader. User programs
-  are linked into the image and share one read-only code section. At most 7 threads plus
-  idle; each process has a 4 KiB stack.
-- **Hardening not done:** no kernel stack guard pages, KASLR, ASIDs or speculative
-  execution mitigations. On ARMv7 the kernel is not blocked from executing user code
-  (which is read-only).
-- The kernel has had no independent security review. Its tests were written by the same
-  author as the code.
-
-## Next steps toward a real device
-
-Pick one phone with an accessible serial console; take UART, GIC and RAM layout from its
-device tree; add GICv3 if it needs it; honour reserved memory; then bring up storage.
-
-
-## Zig migration (in progress)
-
-A parallel Zig foundation is being introduced for **AArch64 and x86_64**. The
-existing Rust AArch64/ARMv7 implementation remains intact and remains the only
-currently documented QEMU-bootable kernel.
-
-With Zig 0.13.0 installed:
-
-```sh
-zig build kernel -Darch=aarch64
-zig build kernel -Darch=x86_64
-zig build test
-```
-
-These commands currently compile freestanding ELF bring-up targets and run a
-small host-side test. The Zig entry point is not yet a bootable kernel: serial
-output, platform initialization, bootloader integration, userland, rootfs, and
-ISO generation are future implementation gates. See
-[`docs/ZIG-MIGRATION.md`](docs/ZIG-MIGRATION.md) for the staged plan.
+Nebula Mobile is **not release ready**. Persistent service launch/recovery, a mounted root filesystem, operational network/display/input paths, complete process capabilities, stress/security campaigns and performance baselines remain open release gates.

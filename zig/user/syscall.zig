@@ -39,6 +39,50 @@ pub fn invoke(number: u64, arg0: u64, arg1: u64) u64 {
     }
 }
 
+pub fn abiVersion() u64 {
+    return invoke(abi.SYS_ABI_VERSION, 0, 0);
+}
+
+pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
+    return abi.decode(invoke(abi.SYS_SPAWN, @intCast(entry), @intCast(arg)));
+}
+
+/// Poll a child process. Null means it is still running; a value is its encoded exit status.
+pub fn wait(pid: u64) abi.Error!?u64 {
+    const result = try abi.decode(invoke(abi.SYS_WAIT, pid, 0));
+    return if (result == 0) null else result;
+}
+
+pub fn mmap() abi.Error![*]u8 {
+    const result = try abi.decode(invoke(abi.SYS_MMAP, 0, 0));
+    return @ptrFromInt(@as(usize, @intCast(result)));
+}
+
+/// Read one 512-byte sector from the initialized kernel VirtIO block device.
+/// The kernel validates the complete writable user buffer before copying data.
+pub fn readBlockSector(sector: u64, output: *[abi.BLOCK_SECTOR_BYTES]u8) abi.Error!void {
+    const result = try abi.decode(invoke(abi.SYS_BLOCK_READ_SECTOR, sector, @intCast(@intFromPtr(output))));
+    if (result != abi.BLOCK_SECTOR_BYTES) return error.KernelRejected;
+}
+
+pub fn munmap() abi.Error!void {
+    _ = try abi.decode(invoke(abi.SYS_MUNMAP, 0, 0));
+}
+
+pub fn currentPid() u64 {
+    return invoke(abi.SYS_GETPID, 0, 0);
+}
+
+pub fn send(pid: u64, message: *const abi.IpcMessage) abi.Error!usize {
+    const result = try abi.decode(invoke(abi.SYS_SEND, pid, @intCast(@intFromPtr(message))));
+    return @intCast(result);
+}
+
+pub fn receive(message: *abi.IpcMessage) abi.Error!?usize {
+    const result = try abi.decode(invoke(abi.SYS_RECV, @intCast(@intFromPtr(message)), 0));
+    return if (result == 0) null else @as(usize, @intCast(result));
+}
+
 pub fn yield() void {
     _ = invoke(abi.SYS_YIELD, 0, 0);
 }

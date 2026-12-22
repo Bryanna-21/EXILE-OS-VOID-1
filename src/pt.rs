@@ -23,6 +23,7 @@ pub enum Kind {
     Data,
     Device,
     UserText,
+    UserRodata,
     UserData,
 }
 
@@ -34,6 +35,7 @@ pub fn attrs(kind: Kind) -> u64 {
         // Device memory is outer-shareable by definition; SH bits ignored but set to 0b10.
         Kind::Device => AF | (0b10 << 8) | ATTR_DEVICE | PXN | UXN,
         Kind::UserText => AF | SH_INNER | ATTR_NORMAL | AP_EL0 | AP_RO | PXN,
+        Kind::UserRodata => AF | SH_INNER | ATTR_NORMAL | AP_EL0 | AP_RO | PXN | UXN,
         Kind::UserData => AF | SH_INNER | ATTR_NORMAL | AP_EL0 | PXN | UXN,
     }
 }

@@ -22,12 +22,14 @@ fn fdt_real_qemu_gicv2_128m() {
         }
     );
     assert_ne!(i.psci, PsciConduit::Absent);
+    assert_eq!(i.uart_base, Some(0x0900_0000));
 }
 
 #[test]
 fn fdt_real_qemu_1g_4cpu() {
     let i = fdt::parse(B).unwrap();
     assert_eq!((i.mem_size, i.cpus), (1 << 30, 4));
+    assert_eq!(i.uart_base, Some(0x0900_0000));
 }
 
 #[test]
@@ -117,6 +119,17 @@ fn frames_reserve_marks_range() {
     assert_eq!(f.free_frames(), 14);
     assert_eq!(f.alloc(), Some(0x1000));
     assert_eq!(f.alloc(), Some(0x4000));
+}
+
+#[test]
+fn frames_reserve_clips_ranges_and_rejects_overflow() {
+    let mut bits = [0u64; 1];
+    let mut f = FrameAlloc::new(&mut bits, 0x1000, 16).unwrap();
+    f.reserve(0, 0x3000); // clips to the allocator's first two pages
+    assert_eq!(f.free_frames(), 14);
+    f.reserve(u64::MAX - 2, 8); // overflowing range is ignored
+    f.reserve(0x1000, u64::MAX); // overflowing length is ignored
+    assert_eq!(f.free_frames(), 14);
 }
 
 #[test]
@@ -214,9 +227,13 @@ fn user_pages_are_el0_only_where_intended() {
             "{k:?} must be kernel-only (v7)"
         );
     }
-    assert!(!pt::is_wx(pt::page_desc(0, Kind::UserData)));
-    assert!(!pt::is_wx(pt::page_desc(0, Kind::UserText)));
+    for kind in [Kind::UserText, Kind::UserRodata, Kind::UserData] {
+        assert_ne!(pt::attrs(kind) & pt::AP_EL0, 0);
+        assert!(!pt::is_wx(pt::page_desc(0, kind)));
+    }
     assert_ne!(pt::attrs(Kind::UserText) & pt::PXN, 0);
+    assert_ne!(pt::attrs(Kind::UserRodata) & pt::UXN, 0);
+    assert!(nebula_core::pt32::policy(Kind::UserRodata).1);
 }
 
 #[test]

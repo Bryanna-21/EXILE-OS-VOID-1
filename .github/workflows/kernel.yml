@@ -1,4 +1,4 @@
-name: Zig kernel
+name: Legacy Zig bring-up (non-production)
 
 on:
   push:

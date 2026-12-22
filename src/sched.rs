@@ -12,6 +12,7 @@ pub enum State {
     Running,
     Sleeping(u64),
     Dead,
+    Zombie,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +76,13 @@ impl Scheduler {
     pub fn exit_current(&mut self) {
         if self.current != IDLE {
             self.threads[self.current].state = State::Dead;
+        }
+    }
+
+    /// Mark a user process as a zombie until its parent collects the exit status.
+    pub fn exit_current_zombie(&mut self) {
+        if self.current != IDLE {
+            self.threads[self.current].state = State::Zombie;
         }
     }
 

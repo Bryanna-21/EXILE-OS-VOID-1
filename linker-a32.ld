@@ -18,6 +18,11 @@ SECTIONS
         . = ALIGN(4096);
         __user_end = .;
     }
+    .user.data : ALIGN(4096) {
+        __user_data_start = .;
+        . += 4096;
+        __user_data_end = .;
+    }
     .rodata : ALIGN(4096) {
         __rodata_start = .;
         *(.rodata .rodata.*)

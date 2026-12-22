@@ -22,7 +22,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.13.0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rustfmt
       - name: Check Zig formatting

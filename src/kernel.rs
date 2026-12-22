@@ -2,13 +2,18 @@
 use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::{FrameAlloc, PAGE};
+use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler};
 use nebula_core::uaccess;
 
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
+const MAX_USER_IMAGE_PAGES: usize = 256;
+const MAX_USER_SEGMENTS: usize = 16;
+const EMBEDDED_INIT_ELF: &[u8] = include_bytes!(env!("NEBULA_INIT_ELF_PATH"));
 const BITMAP_WORDS: usize = (arch::MAX_RAM / PAGE / 64) as usize;
 
 pub const SYS_YIELD: u64 = 1;
@@ -16,6 +21,16 @@ pub const SYS_SLEEP: u64 = 2;
 pub const SYS_EXIT: u64 = 3;
 pub const SYS_TICKS: u64 = 4;
 pub const SYS_WRITE: u64 = 5;
+pub const SYS_SPAWN: u64 = 6;
+pub const SYS_WAIT: u64 = 7;
+pub const SYS_SEND: u64 = 8;
+pub const SYS_RECV: u64 = 9;
+pub const SYS_GETPID: u64 = 10;
+pub const SYS_MMAP: u64 = 11;
+pub const SYS_MUNMAP: u64 = 12;
+pub const SYS_BLOCK_READ_SECTOR: u64 = 13;
+pub const SYS_ABI_VERSION: u64 = 0;
+pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
 
 /// Outcome of a user process: flag in the high word, exit code or fault kind in the low.
@@ -39,6 +54,26 @@ static mut FRAMES: Option<FrameAlloc<'static>> = None;
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut KSTACKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
+static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut USER_ELF_FRAMES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
+    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
+static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
+static mut USER_ELF_SEGMENTS: [[(u64, u64, u32); MAX_USER_SEGMENTS]; MAX_THREADS] =
+    [[(0, 0, 0); MAX_USER_SEGMENTS]; MAX_THREADS];
+static mut USER_ELF_SEGMENT_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
+static mut NEXT_PROCESS_ID: u64 = 1;
+static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
+    [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
+static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
+    [const { AtomicBool::new(false) }; MAX_THREADS];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UserIpcMessage {
+    len: u32,
+    bytes: [u8; nebula_core::ipc::MESSAGE_CAPACITY],
+}
 static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
 static mut PSCI: PsciConduit = PsciConduit::Absent;
@@ -127,6 +162,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     };
     // SAFETY: single-threaded boot.
     unsafe { PSCI = info.psci };
+    if let Some(base) = info.uart_base {
+        if let Err(e) = virt::uart_configure(base) {
+            fatal(e);
+        }
+    }
     kprintln!(
         "dtb: {:#x} ({} bytes)  ram: {:#x}+{} MiB  cpus(dt): {}  psci: {:?}",
         dtb,
@@ -135,6 +175,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         info.mem_size >> 20,
         info.cpus,
         info.psci
+    );
+    kprintln!(
+        "fdt devices: pl011 {:#x}, virtio-mmio {}",
+        virt::uart_base(),
+        info.virtio_count
     );
     if dtb + total > arch::image_start() && dtb < arch::image_end() {
         fatal("device tree overlaps the kernel image");
@@ -153,6 +198,47 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         arch::image_start(),
         arch::image_end()
     );
+    for device in info.virtio.iter().flatten() {
+        match crate::virtio::probe(device.base, device.size) {
+            Ok(found) => {
+                kprintln!(
+                    "virtio-mmio: {:?} id={} vendor={:#x} base={:#x} irq={:?}",
+                    found.kind,
+                    found.device_id,
+                    found.vendor_id,
+                    found.base,
+                    device.irq
+                );
+                if let crate::virtio::DeviceKind::Block = found.kind {
+                    match crate::virtio_blk::initialize(found.base, device.size) {
+                        Ok(capacity) => {
+                            let mut sector = [0u8; 512];
+                            const MARKER: &[u8] = b"NEBULA-VIRTIO-BLOCK-OK";
+                            match crate::virtio_blk::read_sector(0, &mut sector) {
+                                Ok(()) if &sector[..MARKER.len()] == MARKER => kprintln!(
+                                    "virtio-blk: sector 0 read OK capacity={} sectors",
+                                    capacity
+                                ),
+                                Ok(()) => kprintln!("virtio-blk: sector 0 data marker mismatch"),
+                                Err(error) => {
+                                    kprintln!("virtio-blk: sector 0 read failed: {:?}", error)
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            kprintln!("virtio-blk: initialization failed: {:?}", error)
+                        }
+                    }
+                }
+            }
+            Err(e) => kprintln!(
+                "virtio-mmio: rejected base={:#x} size={:#x}: {:?}",
+                device.base,
+                device.size,
+                e
+            ),
+        }
+    }
 
     let base = (arch::image_end() + PAGE - 1) & !(PAGE - 1);
     let end = info.mem_base + mapped;
@@ -166,6 +252,8 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         if dtb + total > base && dtb < end {
             fa.reserve(dtb, total);
         }
+        // The fixed user ELF virtual window must never be reused as identity-mapped RAM.
+        fa.reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN);
         *(&raw mut FRAMES) = Some(fa);
     }
     let free = with_frames(|f| f.free_frames());
@@ -232,12 +320,25 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
         // SAFETY: IRQs are masked. A reused slot's old thread is Dead and no longer on its
         // stack, and the new stack is fresh identity-mapped memory.
         unsafe {
+            release_user_image_locked(id);
             let old = KSTACKS[id];
             if old != 0 && frames().free_contig(old, STACK_FRAMES).is_err() {
                 fatal("kernel stack bookkeeping is corrupt");
             }
             KSTACKS[id] = stack;
             IS_USER[id] = user;
+            let parent = sched().current;
+            if NEXT_PROCESS_ID == u64::MAX {
+                fatal("process identifier space exhausted");
+            }
+            PROCESS_IDS[id] = NEXT_PROCESS_ID;
+            NEXT_PROCESS_ID += 1;
+            PARENT_IDS[id] = PROCESS_IDS[parent];
+            IPC_QUEUES[id].clear();
+            USER_DATA_MAPPED[id].store(false, SeqCst);
+            if user && arch::map_user_data(id, false).is_err() {
+                fatal("could not reset user data mapping");
+            }
             OUTCOME[id].store(0, SeqCst);
             let len = STACK_FRAMES * PAGE as usize;
             core::ptr::write_bytes(stack as usize as *mut u8, 0, len);
@@ -255,6 +356,150 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
         }
         Some(id)
     })
+}
+
+/// Reclaim all private ELF pages belonging to a process slot. Caller holds the kernel lock.
+fn release_user_image_locked(slot: usize) {
+    // SAFETY: page-table and frame ownership arrays are protected by IRQ masking.
+    unsafe {
+        let count = USER_ELF_PAGE_COUNT[slot];
+        if count == 0 {
+            return;
+        }
+        if arch::clear_user_image(slot).is_err() {
+            fatal("could not clear user ELF mappings");
+        }
+        for index in 0..count {
+            let frame = USER_ELF_FRAMES[slot][index];
+            if frames().free_contig(frame, 1).is_err() {
+                fatal("user ELF frame ownership is corrupt");
+            }
+            USER_ELF_FRAMES[slot][index] = 0;
+        }
+        USER_ELF_PAGE_COUNT[slot] = 0;
+        USER_ELF_SEGMENT_COUNT[slot] = 0;
+        USER_ELF_SEGMENTS[slot].fill((0, 0, 0));
+    }
+}
+
+/// Map and populate validated PT_LOAD segments in a process-private 1 MiB window.
+fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(), ()> {
+    locked(|| {
+        let result = (|| {
+            // SAFETY: all process image ownership is serialized by the kernel lock.
+            unsafe {
+                if USER_ELF_PAGE_COUNT[slot] != 0 {
+                    return Err(());
+                }
+            }
+            for segment in plan.iter() {
+                // SAFETY: the validated plan is copied into this process's private metadata.
+                unsafe {
+                    let count = USER_ELF_SEGMENT_COUNT[slot];
+                    if count >= MAX_USER_SEGMENTS {
+                        return Err(());
+                    }
+                    USER_ELF_SEGMENTS[slot][count] =
+                        (segment.memory.start, segment.memory.end, segment.flags);
+                    USER_ELF_SEGMENT_COUNT[slot] = count + 1;
+                }
+                let page_start = segment.memory.start & !(PAGE - 1);
+                let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
+                let file_virtual_end = segment
+                    .memory
+                    .start
+                    .checked_add(segment.file.len())
+                    .ok_or(())?;
+                let kind = if segment.flags & 1 != 0 {
+                    Kind::UserText
+                } else if segment.flags & 2 != 0 {
+                    Kind::UserData
+                } else {
+                    Kind::UserRodata
+                };
+                let mut virtual_page = page_start;
+                while virtual_page < page_end {
+                    // SAFETY: all page allocations and ownership updates are serialized.
+                    let frame = frames().alloc().ok_or(())?;
+                    // SAFETY: the allocation is uniquely owned by this process slot.
+                    unsafe {
+                        let count = USER_ELF_PAGE_COUNT[slot];
+                        if count >= MAX_USER_IMAGE_PAGES {
+                            let _ = frames().free_contig(frame, 1);
+                            return Err(());
+                        }
+                        USER_ELF_FRAMES[slot][count] = frame;
+                        USER_ELF_PAGE_COUNT[slot] = count + 1;
+                    }
+                    // SAFETY: the allocator returned a unique identity-mapped physical page.
+                    unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
+                    let copy_start = virtual_page.max(segment.memory.start);
+                    let copy_end = (virtual_page + PAGE).min(file_virtual_end);
+                    if copy_start < copy_end {
+                        let source_start = segment
+                            .file
+                            .start
+                            .checked_add(copy_start - segment.memory.start)
+                            .ok_or(())?;
+                        let source_end =
+                            source_start.checked_add(copy_end - copy_start).ok_or(())?;
+                        let src = bytes
+                            .get(source_start as usize..source_end as usize)
+                            .ok_or(())?;
+                        let destination_offset = (copy_start - virtual_page) as usize;
+                        // SAFETY: the destination is within the freshly allocated page.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                src.as_ptr(),
+                                (frame as usize as *mut u8).add(destination_offset),
+                                src.len(),
+                            );
+                        }
+                    }
+                    arch::map_user_image_page(slot, virtual_page, frame, kind).map_err(|_| ())?;
+                    virtual_page += PAGE;
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            release_user_image_locked(slot);
+        }
+        result
+    })
+}
+
+/// Create a new isolated user process from a validated, statically linked ELF image.
+pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
+    let machine = if cfg!(target_arch = "aarch64") {
+        Machine::Aarch64
+    } else {
+        Machine::Arm
+    };
+    let plan = elf::validate(bytes, machine).ok()?;
+    let slot = spawn(plan.entry as usize, 0, prio, true)?;
+    if load_user_elf_pages(slot, bytes, &plan).is_err() {
+        locked(|| {
+            release_user_image_locked(slot);
+            sched().threads[slot].state = nebula_core::sched::State::Dead;
+            // SAFETY: the failed process was never scheduled and is still owned here.
+            unsafe {
+                PROCESS_IDS[slot] = 0;
+                PARENT_IDS[slot] = 0;
+            }
+        });
+        return None;
+    }
+    Some(slot)
+}
+
+/// Spawn the build-integrated Zig init executable. Returns its process identifier.
+pub fn spawn_embedded_init() -> Option<u64> {
+    if EMBEDDED_INIT_ELF.is_empty() {
+        return None;
+    }
+    let slot = spawn_user_elf(EMBEDDED_INIT_ELF, 7)?;
+    Some(process_id(slot))
 }
 
 // ---- traps ---------------------------------------------------------------------------
@@ -300,8 +545,12 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
             if from_user {
                 // A faulting process is terminated; the kernel carries on.
                 let id = sched().current;
+                if USER_DATA_MAPPED[id].swap(false, SeqCst) {
+                    let _ = arch::map_user_data(id, false);
+                }
+                locked(|| release_user_image_locked(id));
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
-                sched().exit_current();
+                sched().exit_current_zombie();
                 return reschedule(f);
             }
             if kind != FaultKind::Other && EXPECT_FAULT.swap(false, SeqCst) {
@@ -319,8 +568,326 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
     }
 }
 
+fn process_id(slot: usize) -> u64 {
+    locked(|| unsafe { PROCESS_IDS[slot] })
+}
+
+/// Return Some(0) while a child is still running, its encoded exit result when reaped,
+/// and None when the PID is not a live child of this caller.
+pub fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
+    locked(|| {
+        // SAFETY: single CPU; the lock masks IRQs while the process table is inspected.
+        unsafe {
+            let parent_pid = PROCESS_IDS[parent_slot];
+            for child in 1..MAX_THREADS {
+                if PROCESS_IDS[child] != pid || PARENT_IDS[child] != parent_pid || !IS_USER[child] {
+                    continue;
+                }
+                match sched().threads[child].state {
+                    nebula_core::sched::State::Zombie => {
+                        let result = OUTCOME[child].load(SeqCst);
+                        kprintln!("process: wait reaped pid {:#x} outcome {:#x}", pid, result);
+                        release_user_image_locked(child);
+                        sched().threads[child].state = nebula_core::sched::State::Dead;
+                        PROCESS_IDS[child] = 0;
+                        PARENT_IDS[child] = 0;
+                        IPC_QUEUES[child].clear();
+                        USER_DATA_MAPPED[child].store(false, SeqCst);
+                        return Some(result);
+                    }
+                    nebula_core::sched::State::Ready
+                    | nebula_core::sched::State::Running
+                    | nebula_core::sched::State::Sleeping(_) => return Some(0),
+                    _ => return None,
+                }
+            }
+            None
+        }
+    })
+}
+
+/// Reap a user process from kernel self-tests after observing its zombie state.
+pub fn reap_user_for_test(id: usize) -> bool {
+    locked(|| {
+        if id == 0 || id >= MAX_THREADS {
+            return false;
+        }
+        // SAFETY: the slot is inspected and reclaimed with IRQs masked.
+        unsafe {
+            if sched().threads[id].state != nebula_core::sched::State::Zombie {
+                return false;
+            }
+            release_user_image_locked(id);
+            sched().threads[id].state = nebula_core::sched::State::Dead;
+            PROCESS_IDS[id] = 0;
+            PARENT_IDS[id] = 0;
+            IPC_QUEUES[id].clear();
+            USER_DATA_MAPPED[id].store(false, SeqCst);
+            true
+        }
+    })
+}
+
+fn send_message(sender_slot: usize, destination_pid: u64, payload: &[u8]) -> bool {
+    let Some(message) = nebula_core::ipc::Message::new(process_id(sender_slot), payload) else {
+        return false;
+    };
+    locked(|| unsafe {
+        let sender_pid = PROCESS_IDS[sender_slot];
+        for destination in 1..MAX_THREADS {
+            if PROCESS_IDS[destination] != destination_pid || !IS_USER[destination] {
+                continue;
+            }
+            let related =
+                PARENT_IDS[destination] == sender_pid || PARENT_IDS[sender_slot] == destination_pid;
+            let alive = matches!(
+                sched().threads[destination].state,
+                nebula_core::sched::State::Ready
+                    | nebula_core::sched::State::Running
+                    | nebula_core::sched::State::Sleeping(_)
+            );
+            return related && alive && IPC_QUEUES[destination].enqueue(message).is_ok();
+        }
+        false
+    })
+}
+
+fn receive_message(slot: usize) -> Option<nebula_core::ipc::Message> {
+    locked(|| unsafe { IPC_QUEUES[slot].dequeue() })
+}
+
+fn readable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 3] {
+    let mut ranges = [(0, 0); MAX_USER_SEGMENTS + 3];
+    ranges[0] = arch::user_text();
+    ranges[1] = arch::user_stack(slot);
+    if USER_DATA_MAPPED[slot].load(SeqCst) {
+        ranges[2] = arch::user_data_window();
+    }
+    // SAFETY: segment ranges are immutable while the process is running on this CPU.
+    unsafe {
+        for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
+            let (start, end, _) = USER_ELF_SEGMENTS[slot][index];
+            ranges[index + 3] = (start, end);
+        }
+    }
+    ranges
+}
+
+fn writable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 2] {
+    let mut ranges = [(0, 0); MAX_USER_SEGMENTS + 2];
+    ranges[0] = arch::user_stack(slot);
+    if USER_DATA_MAPPED[slot].load(SeqCst) {
+        ranges[1] = arch::user_data_window();
+    }
+    // SAFETY: segment ranges are immutable while the process is running on this CPU.
+    unsafe {
+        let mut output = 2;
+        for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
+            let (start, end, flags) = USER_ELF_SEGMENTS[slot][index];
+            if flags & 2 != 0 {
+                ranges[output] = (start, end);
+                output += 1;
+            }
+        }
+    }
+    ranges
+}
+
 fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
     let (n, a0, a1) = fr.syscall_args();
+    if n == SYS_ABI_VERSION {
+        fr.set_ret(ABI_VERSION);
+        return f;
+    }
+    if n == SYS_SPAWN {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let parent = sched().current;
+        match spawn_user(a0 as usize, a1 as usize, 5) {
+            Some(id) => {
+                let pid = process_id(id);
+                kprintln!(
+                    "process: parent slot {} spawned slot {} pid {:#x}",
+                    parent,
+                    id,
+                    pid
+                );
+                fr.set_ret(pid);
+            }
+            None => {
+                let (lo, hi) = arch::user_text();
+                kprintln!(
+                    "process: rejected entry {:#x}, user text {:#x}..{:#x}",
+                    a0,
+                    lo,
+                    hi
+                );
+                fr.set_ret(ERR);
+            }
+        }
+        return f;
+    }
+    if n == SYS_WAIT {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let parent = sched().current;
+        match wait_child(parent, a0) {
+            Some(0) => {
+                fr.set_ret(0);
+                return reschedule(f);
+            }
+            Some(result) => fr.set_ret(result),
+            None => {
+                kprintln!(
+                    "process: wait rejected parent slot {} pid {:#x}, child pid {:#x}",
+                    parent,
+                    process_id(parent),
+                    a0
+                );
+                fr.set_ret(ERR);
+            }
+        }
+        return f;
+    }
+    if n == SYS_GETPID {
+        if from_user {
+            fr.set_ret(process_id(sched().current));
+        } else {
+            fr.set_ret(ERR);
+        }
+        return f;
+    }
+    if n == SYS_MMAP {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let mapped = locked(|| {
+            if USER_DATA_MAPPED[slot].load(SeqCst) || arch::map_user_data(slot, true).is_err() {
+                return false;
+            }
+            USER_DATA_MAPPED[slot].store(true, SeqCst);
+            true
+        });
+        fr.set_ret(if mapped {
+            arch::user_data_window().0
+        } else {
+            ERR
+        });
+        return f;
+    }
+    if n == SYS_MUNMAP {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let unmapped = locked(|| {
+            if !USER_DATA_MAPPED[slot].load(SeqCst) || arch::map_user_data(slot, false).is_err() {
+                return false;
+            }
+            USER_DATA_MAPPED[slot].store(false, SeqCst);
+            true
+        });
+        fr.set_ret(if unmapped { 0 } else { ERR });
+        return f;
+    }
+    if n == SYS_BLOCK_READ_SECTOR {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let sector_bytes = 512u64;
+        kprintln!(
+            "syscall: block-read pid={:#x} sector={} dst={:#x}",
+            process_id(slot),
+            a0,
+            a1
+        );
+        if !uaccess::range_ok_limit(a1, sector_bytes, &writable_user_ranges(slot), sector_bytes) {
+            kprintln!("syscall: block-read rejected user range");
+            fr.set_ret(ERR);
+            return f;
+        }
+        let mut sector = [0u8; 512];
+        let read = locked(|| crate::virtio_blk::read_sector(a0, &mut sector));
+        if read.is_ok() {
+            kprintln!("syscall: block-read completed");
+            // SAFETY: the full 512-byte destination was validated against this process's
+            // writable mappings above; the temporary sector buffer is kernel-owned.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    sector.as_ptr(),
+                    a1 as usize as *mut u8,
+                    sector.len(),
+                );
+            }
+            fr.set_ret(sector_bytes);
+        } else {
+            kprintln!("syscall: block-read failed: {:?}", read.err());
+            fr.set_ret(ERR);
+        }
+        return f;
+    }
+
+    if n == SYS_SEND {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let allowed = readable_user_ranges(slot);
+        let size = core::mem::size_of::<UserIpcMessage>() as u64;
+        if !uaccess::range_ok(a1, size, &allowed) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        // SAFETY: the complete fixed-size message lies inside a readable user mapping.
+        let message = unsafe { core::ptr::read_unaligned(a1 as usize as *const UserIpcMessage) };
+        if message.len == 0 || message.len as usize > message.bytes.len() {
+            fr.set_ret(ERR);
+        } else if send_message(slot, a0, &message.bytes[..message.len as usize]) {
+            fr.set_ret(message.len as u64);
+        } else {
+            fr.set_ret(ERR);
+        }
+        return f;
+    }
+    if n == SYS_RECV {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let size = core::mem::size_of::<UserIpcMessage>() as u64;
+        if !uaccess::range_ok(a0, size, &writable_user_ranges(slot)) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        if let Some(message) = receive_message(slot) {
+            let mut user_message = UserIpcMessage {
+                len: message.len as u32,
+                bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
+            };
+            user_message.bytes[..message.len as usize].copy_from_slice(message.payload());
+            // SAFETY: the complete destination lies inside this process's writable stack page.
+            unsafe {
+                core::ptr::write_unaligned(a0 as usize as *mut UserIpcMessage, user_message);
+            }
+            fr.set_ret(message.len as u64);
+        } else {
+            fr.set_ret(0);
+            return reschedule(f);
+        }
+        return f;
+    }
+
     let s = sched();
     match n {
         SYS_YIELD => reschedule(f),
@@ -330,9 +897,21 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         SYS_EXIT => {
             if from_user {
+                if USER_DATA_MAPPED[s.current].swap(false, SeqCst) {
+                    let _ = arch::map_user_data(s.current, false);
+                }
+                locked(|| release_user_image_locked(s.current));
+                let process_id = unsafe { PROCESS_IDS[s.current] };
+                kprintln!(
+                    "process: user pid {:#x} exit({})",
+                    process_id,
+                    a0 & 0xffff_ffff
+                );
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
+                s.exit_current_zombie();
+            } else {
+                s.exit_current();
             }
-            s.exit_current();
             reschedule(f)
         }
         SYS_TICKS => {
@@ -340,7 +919,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             f
         }
         SYS_WRITE => {
-            let allowed = [arch::user_text(), arch::user_stack(s.current)];
+            let allowed = readable_user_ranges(s.current);
             if from_user && uaccess::range_ok(a0, a1, &allowed) {
                 for i in 0..a1 {
                     // SAFETY: the whole range was validated against the caller's mappings.

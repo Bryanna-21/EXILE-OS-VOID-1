@@ -12,7 +12,11 @@ on:
       - 'zig/input/**'
       - 'zig/platform/**'
       - 'zig/platform_tests.zig'
-      - 'src/kernel.rs'
+      - 'zig/network/**'
+      - 'zig/runtime/**'
+      - 'zig/apps/**'
+      - 'zig/integration/**'
+      - 'src/**'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
       - 'scripts/check-user-abi.py'
@@ -21,6 +25,10 @@ on:
       - 'docs/hardware/**'
       - 'docs/graphics/**'
       - 'docs/input/**'
+      - 'docs/network/**'
+      - 'docs/runtime/**'
+      - 'docs/applications/**'
+      - 'docs/integration/**'
       - 'docs/U4-U6-INTEGRATION-REPORT.md'
       - '.github/workflows/zig-userspace.yml'
   pull_request:
@@ -32,7 +40,11 @@ on:
       - 'zig/graphics/**'
       - 'zig/input/**'
       - 'zig/platform/**'
-      - 'src/kernel.rs'
+      - 'zig/network/**'
+      - 'zig/runtime/**'
+      - 'zig/apps/**'
+      - 'zig/integration/**'
+      - 'src/**'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
       - 'scripts/check-user-abi.py'
@@ -41,6 +53,10 @@ on:
       - 'docs/hardware/**'
       - 'docs/graphics/**'
       - 'docs/input/**'
+      - 'docs/network/**'
+      - 'docs/runtime/**'
+      - 'docs/applications/**'
+      - 'docs/integration/**'
       - 'docs/U4-U6-INTEGRATION-REPORT.md'
       - '.github/workflows/zig-userspace.yml'
   workflow_dispatch:
@@ -65,7 +81,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.13.0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.88.0
       - name: Install ELF inspection tools
         run: sudo apt-get update && sudo apt-get install --yes llvm
       - name: Check Zig formatting
@@ -76,6 +92,14 @@ jobs:
         run: zig build storage-tests
       - name: Run U4-U6 hardware, graphics, display and input tests
         run: zig build platform-tests
+      - name: Run U7 networking protocol and service tests
+        run: zig build network-tests
+      - name: Run U8 application runtime tests
+        run: zig build runtime-tests
+      - name: Run U9 system application tests
+        run: zig build app-tests
+      - name: Run U10 integration tests
+        run: zig build integration-tests
       - name: Check Rust/Zig ABI constants
         run: python3 scripts/check-user-abi.py
       - name: Run Rust host compatibility tests

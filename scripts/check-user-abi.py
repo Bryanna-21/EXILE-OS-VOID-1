@@ -12,6 +12,15 @@ pairs = {
     "SYS_EXIT": 3,
     "SYS_TICKS": 4,
     "SYS_WRITE": 5,
+    "SYS_SPAWN": 6,
+    "SYS_WAIT": 7,
+    "SYS_SEND": 8,
+    "SYS_RECV": 9,
+    "SYS_GETPID": 10,
+    "SYS_MMAP": 11,
+    "SYS_MUNMAP": 12,
+    "SYS_BLOCK_READ_SECTOR": 13,
+    "SYS_ABI_VERSION": 0,
 }
 for name, expected in pairs.items():
     rust_match = re.search(rf"pub const {name}: u64 = (\d+);", kernel)
@@ -24,6 +33,10 @@ for name, expected in pairs.items():
     if rust_value != expected or zig_value != expected:
         print(f"{name}: Rust={rust_value}, Zig={zig_value}, expected={expected}", file=sys.stderr)
         raise SystemExit(1)
+
+if "pub const ABI_VERSION: u64 = 1;" not in kernel or "pub const version: u32 = 1;" not in zig_abi:
+    print("Rust/Zig syscall ABI version mismatch", file=sys.stderr)
+    raise SystemExit(1)
 
 if "pub const ERR: u64 = u64::MAX;" not in kernel:
     print("Rust error sentinel changed; update Zig ABI check", file=sys.stderr)

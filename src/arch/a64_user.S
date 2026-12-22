@@ -20,6 +20,162 @@ u_hello:
     mov     x0, #1
 1:  SYS     3
     b       .
+.global u_spawn_wait
+u_spawn_wait:
+    adr     x0, u_child
+    mov     x1, #41
+    SYS     6
+    cbz     x0, 2f
+    mov     x19, x0
+1:  mov     x0, x19
+    SYS     7
+    cbz     x0, 1b
+    lsr     x9, x0, #32
+    cmp     x9, #1
+    b.ne    2f
+    mov     w10, #42
+    cmp     w0, w10
+    b.ne    2f
+    mov     x0, #0
+    SYS     3
+    b       .
+2:  mov     x0, #1
+    SYS     3
+    b       .
+u_child:
+    add     x0, x0, #1
+    SYS     3
+    b       .
+
+.global u_ipc_parent
+u_ipc_parent:
+    sub     sp, sp, #80
+    SYS     10
+    mov     x20, x0
+    adr     x0, u_ipc_child
+    mov     x1, x20
+    SYS     6
+    cbz     x0, 8f
+    mov     x19, x0
+    mov     w9, #2
+    str     w9, [sp]
+    mov     w9, #104
+    strb    w9, [sp, #4]
+    mov     w9, #105
+    strb    w9, [sp, #5]
+    mov     x0, x19
+    mov     x1, sp
+    SYS     8
+    cmp     x0, #2
+    b.ne    8f
+1:  mov     x0, sp
+    SYS     9
+    cbz     x0, 1b
+    cmp     x0, #2
+    b.ne    8f
+    ldrb    w9, [sp, #4]
+    cmp     w9, #111
+    b.ne    8f
+    ldrb    w9, [sp, #5]
+    cmp     w9, #107
+    b.ne    8f
+2:  mov     x0, x19
+    SYS     7
+    cbz     x0, 2b
+    lsr     x9, x0, #32
+    cmp     x9, #1
+    b.ne    8f
+    cbnz    w0, 8f
+    mov     x0, #0
+    SYS     3
+    b       .
+8:  mov     x0, #1
+    SYS     3
+    b       .
+u_ipc_child:
+    mov     x19, x0
+    sub     sp, sp, #80
+1:  mov     x0, sp
+    SYS     9
+    cbz     x0, 1b
+    cmp     x0, #2
+    b.ne    8f
+    ldrb    w9, [sp, #4]
+    cmp     w9, #104
+    b.ne    8f
+    ldrb    w9, [sp, #5]
+    cmp     w9, #105
+    b.ne    8f
+    mov     w9, #2
+    str     w9, [sp]
+    mov     w9, #111
+    strb    w9, [sp, #4]
+    mov     w9, #107
+    strb    w9, [sp, #5]
+    mov     x0, x19
+    mov     x1, sp
+    SYS     8
+    cmp     x0, #2
+    b.ne    8f
+    mov     x0, #0
+    SYS     3
+    b       .
+8:  mov     x0, #1
+    SYS     3
+    b       .
+
+.global u_mmap_parent
+u_mmap_parent:
+    SYS     11
+    mov     x19, x0
+    mov     x9, #-1
+    cmp     x19, x9
+    b.eq    8f
+    mov     w9, #90
+    strb    w9, [x19]
+    SYS     10
+    mov     x20, x0
+    adr     x0, u_mmap_child
+    mov     x1, x20
+    SYS     6
+    cbz     x0, 8f
+    mov     x21, x0
+1:  mov     x0, x21
+    SYS     7
+    cbz     x0, 1b
+    lsr     x9, x0, #32
+    cmp     x9, #2
+    b.ne    8f
+    cmp     w0, #3
+    b.ne    8f
+    ldrb    w9, [x19]
+    cmp     w9, #90
+    b.ne    8f
+    SYS     12
+    cbnz    x0, 8f
+    mov     x0, #0
+    SYS     3
+    b       .
+u_mmap_child:
+    SYS     11
+    mov     x19, x0
+    mov     x9, #-1
+    cmp     x19, x9
+    b.eq    8f
+    ldrb    w9, [x19]
+    cbnz    w9, 8f
+    mov     w9, #51
+    strb    w9, [x19]
+    SYS     12
+    cbnz    x0, 8f
+    ldrb    w9, [x19]
+    mov     x0, #1
+    SYS     3
+    b       .
+8:  mov     x0, #1
+    SYS     3
+    b       .
+
 .global u_read_kernel
 u_read_kernel:          // x0 = kernel address
     ldr     x1, [x0]

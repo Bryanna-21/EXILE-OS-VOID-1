@@ -17,6 +17,9 @@ static mut XPROBE: [u32; 2] = [arch::RETURN_INSN, arch::RETURN_INSN];
 
 unsafe extern "C" {
     fn u_hello();
+    fn u_spawn_wait();
+    fn u_ipc_parent();
+    fn u_mmap_parent();
     fn u_read_kernel();
     fn u_write_text();
     fn u_peek_peer();
@@ -77,8 +80,10 @@ fn state(id: usize) -> State {
 /// Wait (bounded) for a thread to finish.
 fn join(id: usize) -> bool {
     for _ in 0..500 {
-        if state(id) == State::Dead {
-            return true;
+        match state(id) {
+            State::Dead => return true,
+            State::Zombie => return crate::kernel::reap_user_for_test(id),
+            _ => {}
         }
         sleep(1);
     }
@@ -223,6 +228,24 @@ fn user_mode() {
         EXITED | 42,
     );
     run_user(
+        "user process spawns, waits for, and reaps its child",
+        u_spawn_wait,
+        0,
+        EXITED,
+    );
+    run_user(
+        "user processes exchange bounded parent-child IPC messages",
+        u_ipc_parent,
+        0,
+        EXITED,
+    );
+    run_user(
+        "processes receive isolated dynamically mapped user data pages",
+        u_mmap_parent,
+        0,
+        EXITED,
+    );
+    run_user(
         "user read of kernel memory kills the process",
         u_read_kernel,
         kernel_addr,
@@ -292,6 +315,28 @@ pub extern "C" fn supervisor(_: usize) {
     check("200 yields return and time is monotonic", ticks() >= before);
     let v = arch::psci(psci_conduit(), 0x8400_0000);
     check("PSCI_VERSION reports >= 1.0", v != u32::MAX && v >> 16 >= 1);
+    let init_result = if let Some(pid) = crate::kernel::spawn_embedded_init() {
+        kprintln!("init: spawned Zig userspace PID {:#x}", pid);
+        let parent = sched().current;
+        let mut result = None;
+        for _ in 0..1000 {
+            match crate::kernel::wait_child(parent, pid) {
+                Some(0) => sleep(1),
+                Some(value) => {
+                    result = Some(value);
+                    break;
+                }
+                None => break,
+            }
+        }
+        result
+    } else {
+        None
+    };
+    check(
+        "embedded Zig init ELF executes in user mode and exits cleanly",
+        init_result == Some(EXITED),
+    );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
     kprintln!("-- done: {p} passed, {f} failed --");
     kprintln!(

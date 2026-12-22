@@ -22,8 +22,13 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Install Zig toolchain
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+
       - name: Install Rust toolchain components
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rust-src, llvm-tools-preview
 
@@ -44,6 +49,21 @@ jobs:
         run: |
           chmod +x build.sh run.sh matrix.sh
           ./build.sh all
+
+      - name: Build and verify deterministic system bundles
+        run: |
+          python3 scripts/mk-system-image.py build --arch aarch64 \
+            --kernel-elf dist/aarch64/nebula-mobile.elf \
+            --kernel-image dist/aarch64/Image \
+            --init-elf dist/aarch64/nebula-init.elf \
+            --output dist/aarch64/nebula-mobile.nbi
+          python3 scripts/mk-system-image.py verify --image dist/aarch64/nebula-mobile.nbi
+          python3 scripts/mk-system-image.py build --arch armv7 \
+            --kernel-elf dist/armv7/nebula-mobile.elf \
+            --kernel-image dist/armv7/zImage \
+            --init-elf dist/armv7/nebula-init.elf \
+            --output dist/armv7/nebula-mobile.nbi
+          python3 scripts/mk-system-image.py verify --image dist/armv7/nebula-mobile.nbi
 
       - name: Boot AArch64 and require self-test PASS
         run: ./run.sh aarch64
