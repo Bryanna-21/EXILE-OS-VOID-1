@@ -222,10 +222,14 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut reserve_pos = off_reserve;
     let reserve_end;
     loop {
+        let pair_end = reserve_pos.checked_add(16).ok_or(FdtError::BadHeader)?;
+        if pair_end > total {
+            return Err(FdtError::BadHeader);
+        }
         let address = be64(blob, reserve_pos).ok_or(FdtError::BadHeader)?;
         let size = be64(blob, reserve_pos.checked_add(8).ok_or(FdtError::BadHeader)?)
             .ok_or(FdtError::BadHeader)?;
-        reserve_pos = reserve_pos.checked_add(16).ok_or(FdtError::BadHeader)?;
+        reserve_pos = pair_end;
         if address == 0 && size == 0 {
             reserve_end = reserve_pos;
             break;
@@ -241,9 +245,6 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
             size,
         });
         reserved_count += 1;
-        if reserve_pos > total {
-            return Err(FdtError::BadHeader);
-        }
     }
     if reserve_end > total
         || overlaps(off_reserve, reserve_end, off_struct, st_end)
