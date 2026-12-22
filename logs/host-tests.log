@@ -1,0 +1,19 @@
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test armv7_descriptors_match_architecture_bits ... ok
+test fdt_gicv3_is_detected_not_misused ... ok
+test fdt_real_qemu_1g_4cpu ... ok
+test fdt_real_qemu_gicv2_128m ... ok
+test fdt_rejects_garbage_and_every_truncation ... ok
+test frames_alloc_free_reuse_and_double_free ... ok
+test frames_contiguous_respects_fragmentation ... ok
+test frames_exhaustion_and_padding_bits_never_handed_out ... ok
+test frames_reserve_marks_range ... ok
+test pt_never_write_and_execute ... ok
+test sched_priority_wins_and_idle_fallback ... ok
+test sched_round_robin_same_priority ... ok
+test sched_saves_and_restores_sp_and_reuses_dead_slots ... ok
+test sched_sleep_wakes_at_deadline_not_before ... ok
+test uaccess_rejects_out_of_range_overflow_and_oversize ... ok
+test user_pages_are_el0_only_where_intended ... ok
+test fdt_fuzz_bitflips_never_panic ... ok
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s

@@ -1,0 +1,4 @@
+Nebula Mobile 0.1.0 (AArch64) - privilege level 1
+dtb: 0x48000000 (1048576 bytes)  ram: 0x40000000+256 MiB  cpus(dt): 1  psci: Hvc
+gic: V3Unsupported
+NEBULA FATAL: only GICv2 is supported

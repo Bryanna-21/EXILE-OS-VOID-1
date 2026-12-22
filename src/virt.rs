@@ -1,0 +1,79 @@
+//! QEMU `virt` platform devices shared by both architectures: PL011 UART and GICv2.
+use core::fmt;
+
+pub const UART: usize = 0x0900_0000;
+pub const RAM_BASE: u64 = 0x4000_0000;
+pub const TIMER_PPI: u32 = 30;
+
+fn mmio_r(a: usize) -> u32 {
+    // SAFETY: callers pass registers inside the Device-mapped MMIO window.
+    unsafe { core::ptr::read_volatile(a as *const u32) }
+}
+fn mmio_w(a: usize, v: u32) {
+    // SAFETY: callers pass registers inside the Device-mapped MMIO window.
+    unsafe { core::ptr::write_volatile(a as *mut u32, v) }
+}
+
+pub fn uart_init() {
+    mmio_w(UART + 0x30, 0);
+    mmio_w(UART + 0x44, 0x7ff);
+    mmio_w(UART + 0x24, 13);
+    mmio_w(UART + 0x28, 1);
+    mmio_w(UART + 0x2c, 0x70);
+    mmio_w(UART + 0x30, 0x301);
+}
+
+pub fn uart_put(b: u8) {
+    for _ in 0..200_000 {
+        if mmio_r(UART + 0x18) & (1 << 5) == 0 {
+            mmio_w(UART, b as u32);
+            return;
+        }
+    }
+}
+
+pub struct Uart;
+impl fmt::Write for Uart {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for b in s.bytes() {
+            if b == b'\n' {
+                uart_put(b'\r');
+            }
+            uart_put(b);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Gic {
+    dist: usize,
+    cpu: usize,
+}
+
+impl Gic {
+    pub fn init(dist: u64, cpu: u64) -> Result<Gic, &'static str> {
+        if dist >= RAM_BASE || cpu >= RAM_BASE {
+            return Err("GIC outside the mapped MMIO window");
+        }
+        let g = Gic {
+            dist: dist as usize,
+            cpu: cpu as usize,
+        };
+        mmio_w(g.dist, 0);
+        mmio_w(g.dist + 0x100, 1 << TIMER_PPI); // ISENABLER0
+        let w = g.dist + 0x400 + (TIMER_PPI as usize / 4) * 4;
+        let sh = (TIMER_PPI % 4) * 8;
+        mmio_w(w, (mmio_r(w) & !(0xff << sh)) | (0x80 << sh));
+        mmio_w(g.dist, 1);
+        mmio_w(g.cpu + 0x04, 0xff);
+        mmio_w(g.cpu, 1);
+        Ok(g)
+    }
+    pub fn ack(&self) -> u32 {
+        mmio_r(self.cpu + 0x0c) & 0x3ff
+    }
+    pub fn eoi(&self, id: u32) {
+        mmio_w(self.cpu + 0x10, id);
+    }
+}

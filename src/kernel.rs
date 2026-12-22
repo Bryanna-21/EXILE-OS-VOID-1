@@ -1,0 +1,374 @@
+//! Architecture-independent kernel: boot, threads, processes, traps and syscalls.
+use crate::arch::{self, FRAME_BYTES, Frame};
+use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use nebula_core::fdt::{self, GicKind, PsciConduit};
+use nebula_core::frame::{FrameAlloc, PAGE};
+use nebula_core::sched::{MAX_THREADS, Scheduler};
+use nebula_core::uaccess;
+
+pub const HZ: u64 = 100;
+const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
+const BITMAP_WORDS: usize = (arch::MAX_RAM / PAGE / 64) as usize;
+
+pub const SYS_YIELD: u64 = 1;
+pub const SYS_SLEEP: u64 = 2;
+pub const SYS_EXIT: u64 = 3;
+pub const SYS_TICKS: u64 = 4;
+pub const SYS_WRITE: u64 = 5;
+pub const ERR: u64 = u64::MAX;
+
+/// Outcome of a user process: flag in the high word, exit code or fault kind in the low.
+pub const EXITED: u64 = 1 << 32;
+pub const FAULTED: u64 = 2 << 32;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FaultKind {
+    PermData = 1,
+    PermExec = 2,
+    Other = 3,
+}
+pub enum Event {
+    Irq,
+    Syscall,
+    Fault(FaultKind),
+}
+
+static mut SCHED: Scheduler = Scheduler::new();
+static mut FRAMES: Option<FrameAlloc<'static>> = None;
+static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
+static mut KSTACKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
+static mut ACTIVE_SPACE: usize = 0;
+static mut GIC: Option<Gic> = None;
+static mut PSCI: PsciConduit = PsciConduit::Absent;
+static mut TICK_RELOAD: u64 = 0;
+pub static EXPECT_FAULT: AtomicBool = AtomicBool::new(false);
+pub static FAULT_SEEN: AtomicU64 = AtomicU64::new(0);
+pub static OUTCOME: [AtomicU64; MAX_THREADS] = [const { AtomicU64::new(0) }; MAX_THREADS];
+
+pub fn print(args: core::fmt::Arguments) {
+    use core::fmt::Write;
+    let f = arch::irq_save();
+    let _ = virt::Uart.write_fmt(args);
+    arch::irq_restore(f);
+}
+
+/// Run `f` with IRQs masked. The kernel is single-CPU, so this is mutual exclusion.
+pub fn locked<R>(f: impl FnOnce() -> R) -> R {
+    let d = arch::irq_save();
+    let r = f();
+    arch::irq_restore(d);
+    r
+}
+
+pub fn sched() -> &'static mut Scheduler {
+    // SAFETY: single CPU; callers are trap handlers or hold `locked`.
+    unsafe { &mut *(&raw mut SCHED) }
+}
+
+fn frames() -> &'static mut FrameAlloc<'static> {
+    // SAFETY: as for `sched`; FRAMES is set during boot before any use.
+    unsafe { (*(&raw mut FRAMES)).as_mut().expect("frames") }
+}
+
+pub fn with_frames<R>(f: impl FnOnce(&mut FrameAlloc<'static>) -> R) -> R {
+    locked(|| f(frames()))
+}
+
+pub fn psci_conduit() -> PsciConduit {
+    // SAFETY: written once during single-threaded boot.
+    unsafe { PSCI }
+}
+
+pub fn tick_reload() -> u64 {
+    // SAFETY: written once during single-threaded boot.
+    unsafe { TICK_RELOAD }
+}
+
+pub fn poweroff() -> ! {
+    let _ = arch::psci(psci_conduit(), 0x8400_0008); // SYSTEM_OFF
+    arch::park()
+}
+
+fn fatal(why: &str) -> ! {
+    kprintln!("NEBULA FATAL: {why}");
+    poweroff()
+}
+
+// ---- boot ---------------------------------------------------------------------------
+#[unsafe(no_mangle)]
+pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
+    virt::uart_init();
+    kprintln!(
+        "Nebula Mobile {} ({}) - privilege level {}",
+        env!("CARGO_PKG_VERSION"),
+        arch::NAME,
+        arch::privilege()
+    );
+    let dtb = dtb_ptr as u64;
+    let limit = RAM_BASE + arch::MAX_RAM;
+    if !dtb.is_multiple_of(4) || dtb < RAM_BASE || dtb + 40 > limit {
+        fatal("no usable device tree pointer");
+    }
+    // SAFETY: dtb is aligned and inside RAM (checked above).
+    let total = u32::from_be(unsafe { core::ptr::read((dtb_ptr + 4) as *const u32) }) as u64;
+    if !(40..=2 << 20).contains(&total) || dtb + total > limit {
+        fatal("device tree size out of range");
+    }
+    // SAFETY: range validated; the DTB is not modified during boot.
+    let blob = unsafe { core::slice::from_raw_parts(dtb_ptr as *const u8, total as usize) };
+    let info = match fdt::parse(blob) {
+        Ok(i) => i,
+        Err(e) => {
+            kprintln!("device tree error: {e:?}");
+            fatal("device tree rejected");
+        }
+    };
+    // SAFETY: single-threaded boot.
+    unsafe { PSCI = info.psci };
+    kprintln!(
+        "dtb: {:#x} ({} bytes)  ram: {:#x}+{} MiB  cpus(dt): {}  psci: {:?}",
+        dtb,
+        total,
+        info.mem_base,
+        info.mem_size >> 20,
+        info.cpus,
+        info.psci
+    );
+    if dtb + total > arch::image_start() && dtb < arch::image_end() {
+        fatal("device tree overlaps the kernel image");
+    }
+    let GicKind::V2 { dist, cpu } = info.gic else {
+        kprintln!("gic: {:?}", info.gic);
+        fatal("only GICv2 is supported");
+    };
+    let mapped = match arch::mmu_enable(info.mem_base, info.mem_size) {
+        Ok(m) => m,
+        Err(e) => fatal(e),
+    };
+    kprintln!(
+        "mmu: on, {} MiB mapped; image {:#x}..{:#x}",
+        mapped >> 20,
+        arch::image_start(),
+        arch::image_end()
+    );
+
+    let base = (arch::image_end() + PAGE - 1) & !(PAGE - 1);
+    let end = info.mem_base + mapped;
+    let count = ((end - base) / PAGE) as usize;
+    // SAFETY: single-threaded boot; BITMAP is used only through FRAMES afterwards.
+    unsafe {
+        let bits: &'static mut [u64] = &mut *(&raw mut BITMAP);
+        let Ok(mut fa) = FrameAlloc::new(bits, base, count) else {
+            fatal("frame bitmap")
+        };
+        if dtb + total > base && dtb < end {
+            fa.reserve(dtb, total);
+        }
+        *(&raw mut FRAMES) = Some(fa);
+    }
+    let free = with_frames(|f| f.free_frames());
+    kprintln!("frames: {} free ({} MiB)", free, (free as u64 * PAGE) >> 20);
+
+    let gic = match Gic::init(dist, cpu) {
+        Ok(g) => g,
+        Err(e) => fatal(e),
+    };
+    let freq = arch::timer_freq();
+    if freq < HZ {
+        fatal("timer frequency not set by firmware");
+    }
+    // SAFETY: single-threaded boot.
+    unsafe {
+        *(&raw mut GIC) = Some(gic);
+        TICK_RELOAD = freq / HZ;
+    }
+    kprintln!(
+        "timer: {} Hz counter, {} Hz tick; gic: dist {:#x} cpu {:#x}",
+        freq,
+        HZ,
+        dist,
+        cpu
+    );
+
+    if spawn_kernel(crate::selftest::supervisor, 0, 9).is_none() {
+        fatal("cannot start the first thread");
+    }
+    arch::timer_arm(tick_reload());
+    arch::enable_irqs();
+    loop {
+        arch::wfi(); // thread 0 is the idle thread
+    }
+}
+
+// ---- threads and processes ----------------------------------------------------------
+extern "C" fn thread_exit() -> ! {
+    loop {
+        arch::syscall(SYS_EXIT, 0);
+    }
+}
+
+pub fn spawn_kernel(entry: extern "C" fn(usize), arg: usize, prio: u8) -> Option<usize> {
+    spawn(entry as *const () as usize, arg, prio, false)
+}
+
+/// Start an EL0/PL0 process. `entry` must lie inside the user text section.
+pub fn spawn_user(entry: usize, arg: usize, prio: u8) -> Option<usize> {
+    let (lo, hi) = arch::user_text();
+    if (entry as u64) < lo || entry as u64 >= hi {
+        return None;
+    }
+    spawn(entry, arg, prio, true)
+}
+
+fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
+    locked(|| {
+        let stack = frames().alloc_contig(STACK_FRAMES)?;
+        let Some(id) = sched().spawn(0, prio) else {
+            let _ = frames().free_contig(stack, STACK_FRAMES);
+            return None;
+        };
+        // SAFETY: IRQs are masked. A reused slot's old thread is Dead and no longer on its
+        // stack, and the new stack is fresh identity-mapped memory.
+        unsafe {
+            let old = KSTACKS[id];
+            if old != 0 && frames().free_contig(old, STACK_FRAMES).is_err() {
+                fatal("kernel stack bookkeeping is corrupt");
+            }
+            KSTACKS[id] = stack;
+            IS_USER[id] = user;
+            OUTCOME[id].store(0, SeqCst);
+            let len = STACK_FRAMES * PAGE as usize;
+            core::ptr::write_bytes(stack as usize as *mut u8, 0, len);
+            let fp = stack as usize + len - FRAME_BYTES;
+            let user_sp = if user {
+                let (lo, hi) = arch::user_stack(id);
+                // Never hand a new process what the previous one left behind.
+                core::ptr::write_bytes(lo as usize as *mut u8, 0, (hi - lo) as usize);
+                Some(hi)
+            } else {
+                None
+            };
+            (*(fp as *mut Frame)).init(entry, arg, thread_exit as *const () as usize, user_sp);
+            sched().threads[id].sp = fp;
+        }
+        Some(id)
+    })
+}
+
+// ---- traps ---------------------------------------------------------------------------
+/// Save the outgoing context, pick the next thread and install its address space.
+fn reschedule(f: *mut Frame) -> *mut Frame {
+    let s = sched();
+    let sp = s.switch(f as usize);
+    // SAFETY: trap context, IRQs masked.
+    unsafe {
+        let space = if IS_USER[s.current] { s.current } else { 0 };
+        if space != ACTIVE_SPACE {
+            arch::activate(space);
+            ACTIVE_SPACE = space;
+        }
+    }
+    sp as *mut Frame
+}
+
+pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
+    // SAFETY: f is the frame the vector stub just pushed on the current kernel stack.
+    let fr = unsafe { &mut *f };
+    match ev {
+        Event::Irq => {
+            // SAFETY: GIC is initialised before IRQs are unmasked.
+            let Some(gic) = (unsafe { (*(&raw const GIC)).as_ref() }) else {
+                fatal("irq before gic")
+            };
+            let id = gic.ack();
+            if id >= 1020 {
+                return f; // spurious
+            }
+            if id == TIMER_PPI {
+                arch::timer_arm(tick_reload());
+                gic.eoi(id);
+                sched().advance_time();
+                return reschedule(f);
+            }
+            gic.eoi(id);
+            f
+        }
+        Event::Syscall => syscall(f, fr, from_user),
+        Event::Fault(kind) => {
+            if from_user {
+                // A faulting process is terminated; the kernel carries on.
+                let id = sched().current;
+                OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
+                sched().exit_current();
+                return reschedule(f);
+            }
+            if kind != FaultKind::Other && EXPECT_FAULT.swap(false, SeqCst) {
+                FAULT_SEEN.store(kind as u64, SeqCst);
+                match kind {
+                    FaultKind::PermExec => fr.return_to_caller(),
+                    _ => fr.skip_instruction(),
+                }
+                return f;
+            }
+            kprintln!("NEBULA FATAL: unexpected kernel exception");
+            fr.describe();
+            poweroff()
+        }
+    }
+}
+
+fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
+    let (n, a0, a1) = fr.syscall_args();
+    let s = sched();
+    match n {
+        SYS_YIELD => reschedule(f),
+        SYS_SLEEP => {
+            s.sleep_current(a0);
+            reschedule(f)
+        }
+        SYS_EXIT => {
+            if from_user {
+                OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
+            }
+            s.exit_current();
+            reschedule(f)
+        }
+        SYS_TICKS => {
+            fr.set_ret(s.now);
+            f
+        }
+        SYS_WRITE => {
+            let allowed = [arch::user_text(), arch::user_stack(s.current)];
+            if from_user && uaccess::range_ok(a0, a1, &allowed) {
+                for i in 0..a1 {
+                    // SAFETY: the whole range was validated against the caller's mappings.
+                    let b = unsafe { core::ptr::read_volatile((a0 + i) as usize as *const u8) };
+                    if b == b'\n' {
+                        virt::uart_put(b'\r');
+                    }
+                    virt::uart_put(if b == b'\n' || (0x20..0x7f).contains(&b) {
+                        b
+                    } else {
+                        b'?'
+                    });
+                }
+                fr.set_ret(a1);
+            } else {
+                fr.set_ret(ERR);
+            }
+            f
+        }
+        _ => {
+            fr.set_ret(ERR);
+            f
+        }
+    }
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    kprintln!("NEBULA PANIC: {info}");
+    poweroff()
+}

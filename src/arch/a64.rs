@@ -1,0 +1,318 @@
+//! AArch64 layer: trap frame, MMU with one address space per thread slot, timer, PSCI.
+use crate::kernel::{Event, FaultKind};
+use crate::virt::RAM_BASE;
+use core::arch::{asm, global_asm};
+use nebula_core::fdt::PsciConduit;
+use nebula_core::pt::{self, Kind};
+use nebula_core::sched::MAX_THREADS;
+
+global_asm!(include_str!("a64_boot.S"));
+global_asm!(include_str!("a64_user.S"));
+
+pub const NAME: &str = "AArch64";
+pub const FRAME_BYTES: usize = 288;
+pub const MAX_RAM: u64 = 1 << 30;
+const PAGE: u64 = 4096;
+
+#[repr(C)]
+pub struct Frame {
+    x: [u64; 31],
+    sp_el0: u64,
+    elr: u64,
+    spsr: u64,
+}
+
+impl Frame {
+    /// Build the initial context. `user_sp` selects EL0; otherwise EL1h.
+    pub fn init(&mut self, entry: usize, arg: usize, exit: usize, user_sp: Option<u64>) {
+        self.x[0] = arg as u64;
+        self.x[30] = exit as u64;
+        self.elr = entry as u64;
+        match user_sp {
+            Some(sp) => {
+                self.sp_el0 = sp;
+                self.spsr = 0x0; // EL0t, interrupts enabled
+            }
+            None => self.spsr = 0x5, // EL1h, interrupts enabled
+        }
+    }
+    pub fn syscall_args(&self) -> (u64, u64, u64) {
+        (self.x[8], self.x[0], self.x[1])
+    }
+    pub fn set_ret(&mut self, v: u64) {
+        self.x[0] = v;
+    }
+    pub fn skip_instruction(&mut self) {
+        self.elr += 4;
+    }
+    pub fn return_to_caller(&mut self) {
+        self.elr = self.x[30];
+    }
+    pub fn describe(&self) {
+        kprintln!(
+            "  ESR={:#x} ELR={:#x} FAR={:#x} SPSR={:#x}",
+            esr(),
+            self.elr,
+            far(),
+            self.spsr
+        );
+    }
+}
+
+pub fn classify(slot: usize) -> (Event, bool) {
+    let from_user = slot >= 8;
+    let ev = match slot {
+        5 | 9 => Event::Irq,
+        4 | 8 => {
+            let e = esr();
+            let perm = e & 0x3c == 0x0c;
+            match e >> 26 {
+                0x15 => Event::Syscall,
+                0x24 | 0x25 if perm => Event::Fault(FaultKind::PermData),
+                0x20 | 0x21 if perm => Event::Fault(FaultKind::PermExec),
+                _ => Event::Fault(FaultKind::Other),
+            }
+        }
+        _ => Event::Fault(FaultKind::Other),
+    };
+    (ev, from_user)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn trap_entry(f: *mut Frame, slot: usize) -> *mut Frame {
+    let (ev, from_user) = classify(slot);
+    crate::kernel::on_trap(f, ev, from_user)
+}
+
+macro_rules! rdsys {
+    ($name:ident, $reg:literal) => {
+        pub fn $name() -> u64 {
+            let v: u64;
+            // SAFETY: read-only system register access at EL1.
+            unsafe { asm!(concat!("mrs {0}, ", $reg), out(reg) v, options(nomem, nostack)) };
+            v
+        }
+    };
+}
+rdsys!(esr, "esr_el1");
+rdsys!(far, "far_el1");
+rdsys!(sctlr, "sctlr_el1");
+rdsys!(current_el, "CurrentEL");
+rdsys!(timer_freq, "cntfrq_el0");
+
+pub fn privilege() -> u64 {
+    current_el() >> 2
+}
+
+pub fn protection_ok() -> bool {
+    let want = 1 | 1 << 2 | 1 << 12 | 1 << 19; // M C I WXN
+    sctlr() & want == want
+}
+
+pub fn counter() -> u64 {
+    let v: u64;
+    // SAFETY: read-only counter.
+    unsafe { asm!("isb", "mrs {0}, cntpct_el0", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+pub fn timer_arm(reload: u64) {
+    // SAFETY: programs the EL1 physical timer: TVAL then ENABLE.
+    unsafe {
+        asm!("msr cntp_tval_el0, {0}", "msr cntp_ctl_el0, {1}", "isb",
+             in(reg) reload, in(reg) 1u64, options(nomem, nostack));
+    }
+}
+
+pub fn irq_save() -> usize {
+    let d: usize;
+    // SAFETY: masks IRQs; restored by irq_restore. Not nomem: acts as a compiler barrier.
+    unsafe { asm!("mrs {0}, daif", "msr daifset, #2", out(reg) d, options(nostack)) };
+    d
+}
+
+pub fn irq_restore(d: usize) {
+    if d & 0x80 == 0 {
+        // SAFETY: IRQs were enabled when irq_save ran.
+        unsafe { asm!("msr daifclr, #2", options(nostack)) };
+    }
+}
+
+pub fn enable_irqs() {
+    // SAFETY: caller has finished the setup the handlers rely on.
+    unsafe { asm!("msr daifclr, #2", options(nostack)) };
+}
+
+pub fn wfi() {
+    // SAFETY: idle instruction.
+    unsafe { asm!("wfi", options(nomem, nostack)) };
+}
+
+pub fn syscall(n: u64, a: u64) -> u64 {
+    let r: u64;
+    // SAFETY: SVC re-enters through the vector table; all registers are restored.
+    unsafe { asm!("svc #0", in("x8") n, inlateout("x0") a => r, options(nostack)) };
+    r
+}
+
+pub fn psci(c: PsciConduit, fid: u32) -> u32 {
+    let mut r = fid as u64;
+    // SAFETY: SMCCC call; clobber_abi covers registers the firmware may use.
+    unsafe {
+        match c {
+            PsciConduit::Hvc => asm!("hvc #0", inout("x0") r, in("x1") 0u64, in("x2") 0u64,
+                                     in("x3") 0u64, clobber_abi("C"), options(nostack)),
+            PsciConduit::Smc => asm!("smc #0", inout("x0") r, in("x1") 0u64, in("x2") 0u64,
+                                     in("x3") 0u64, clobber_abi("C"), options(nostack)),
+            PsciConduit::Absent => return u32::MAX,
+        }
+    }
+    r as u32
+}
+
+pub fn park() -> ! {
+    loop {
+        // SAFETY: park with interrupts masked.
+        unsafe { asm!("msr daifset, #0xf", "wfe", options(nomem, nostack)) };
+    }
+}
+
+// ---- MMU -----------------------------------------------------------------------------
+#[repr(C, align(4096))]
+#[derive(Clone, Copy)]
+struct Table([u64; 512]);
+
+/// Three levels per address space. Space 0 is kernel-only; space n additionally exposes
+/// thread slot n's own stack page to EL0.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Space {
+    l1: Table,
+    l2: Table,
+    l3: Table,
+}
+const EMPTY: Table = Table([0; 512]);
+static mut SPACES: [Space; MAX_THREADS] = [Space {
+    l1: EMPTY,
+    l2: EMPTY,
+    l3: EMPTY,
+}; MAX_THREADS];
+
+#[repr(C, align(4096))]
+struct UserStacks([[u8; 4096]; MAX_THREADS]);
+static mut USTACKS: UserStacks = UserStacks([[0; 4096]; MAX_THREADS]);
+
+unsafe extern "C" {
+    static __text_start: u8;
+    static __text_end: u8;
+    static __rodata_start: u8;
+    static __rodata_end: u8;
+    static __user_start: u8;
+    static __user_end: u8;
+    static __kernel_start: u8;
+    static __kernel_end: u8;
+}
+
+fn sym(p: *const u8) -> u64 {
+    p as u64
+}
+pub fn image_start() -> u64 {
+    sym(&raw const __kernel_start)
+}
+pub fn image_end() -> u64 {
+    sym(&raw const __kernel_end)
+}
+pub fn user_text() -> (u64, u64) {
+    (sym(&raw const __user_start), sym(&raw const __user_end))
+}
+pub fn user_stack(slot: usize) -> (u64, u64) {
+    let base = (&raw const USTACKS) as u64 + slot as u64 * PAGE;
+    (base, base + PAGE)
+}
+
+/// Identity map: 0..1 GiB Device, RAM Normal. The first 2 MiB of RAM (the image) uses
+/// 4 KiB pages: text R-X, rodata R--, user text R-X at EL0 only, everything else RW-.
+pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
+    if mem_base != RAM_BASE {
+        return Err("unsupported RAM base");
+    }
+    let size = mem_size.min(MAX_RAM) & !0x1f_ffff;
+    if size < 4 << 20 {
+        return Err("RAM too small");
+    }
+    let (ts, te) = (sym(&raw const __text_start), sym(&raw const __text_end));
+    let (rs, re) = (sym(&raw const __rodata_start), sym(&raw const __rodata_end));
+    let (us, ue) = user_text();
+    // SAFETY: single-CPU early boot, MMU off, tables not yet visible to hardware.
+    unsafe {
+        let spaces = &mut *(&raw mut SPACES);
+        for (n, s) in spaces.iter_mut().enumerate() {
+            s.l1.0[0] = pt::block_desc(0, Kind::Device);
+            s.l1.0[1] = pt::table_desc(s.l2.0.as_ptr() as u64);
+            for i in 0..512usize {
+                let pa = RAM_BASE + i as u64 * (2 << 20);
+                s.l2.0[i] = if pa >= RAM_BASE + size {
+                    0
+                } else if i == 0 {
+                    pt::table_desc(s.l3.0.as_ptr() as u64)
+                } else {
+                    pt::block_desc(pa, Kind::Data)
+                };
+            }
+            let own = user_stack(n).0;
+            for p in 0..512usize {
+                let pa = RAM_BASE + p as u64 * PAGE;
+                let kind = if pa >= ts && pa < te {
+                    Kind::Text
+                } else if pa >= rs && pa < re {
+                    Kind::Rodata
+                } else if pa >= us && pa < ue {
+                    Kind::UserText
+                } else if n != 0 && pa == own {
+                    Kind::UserData
+                } else {
+                    Kind::Data
+                };
+                s.l3.0[p] = pt::page_desc(pa, kind);
+            }
+        }
+        let parange: u64;
+        asm!("mrs {0}, id_aa64mmfr0_el1", out(reg) parange, options(nomem, nostack));
+        asm!(
+            "msr mair_el1, {mair}",
+            "msr tcr_el1, {tcr}",
+            "msr ttbr0_el1, {ttbr}",
+            "dsb ish",
+            "isb",
+            "tlbi vmalle1",
+            "ic iallu",
+            "dsb ish",
+            "isb",
+            "mrs {t}, sctlr_el1",
+            "orr {t}, {t}, {bits}",
+            "msr sctlr_el1, {t}",
+            "isb",
+            mair = in(reg) pt::MAIR,
+            tcr = in(reg) pt::tcr(parange & 0xf),
+            ttbr = in(reg) spaces[0].l1.0.as_ptr() as u64,
+            bits = in(reg) (1u64 | 1 << 2 | 1 << 3 | 1 << 12 | 1 << 19), // M C SA I WXN
+            t = out(reg) _,
+            options(nostack)
+        );
+    }
+    Ok(size)
+}
+
+/// Switch to thread slot `n`'s address space (0 = kernel only) and clear the EL0-writable
+/// thread register so it cannot carry data between processes.
+pub fn activate(n: usize) {
+    // SAFETY: tables are immutable after mmu_enable; every space maps the kernel identically.
+    unsafe {
+        let ttbr = (*(&raw const SPACES))[n].l1.0.as_ptr() as u64;
+        asm!("dsb ish", "msr ttbr0_el1, {0}", "isb", "tlbi vmalle1", "dsb ish", "isb",
+             "msr tpidr_el0, xzr", in(reg) ttbr, options(nostack));
+    }
+}
+
+/// Encoding of a bare "return" instruction, used by the execute-from-data probe.
+pub const RETURN_INSN: u32 = 0xd65f_03c0;

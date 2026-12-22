@@ -1,0 +1,223 @@
+//! Bounded flattened-device-tree reader. Every access is range-checked; malformed
+//! input yields an error, never a panic or an out-of-range read.
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum FdtError {
+    TooSmall,
+    BadMagic,
+    BadHeader,
+    Truncated,
+    BadToken,
+    NoMemory,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum PsciConduit {
+    Hvc,
+    Smc,
+    Absent,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum GicKind {
+    None,
+    V2 { dist: u64, cpu: u64 },
+    V3Unsupported,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct BootInfo {
+    pub mem_base: u64,
+    pub mem_size: u64,
+    pub cpus: u32,
+    pub psci: PsciConduit,
+    pub gic: GicKind,
+    pub total_size: u32,
+}
+
+const MAGIC: u32 = 0xd00d_feed;
+const BEGIN_NODE: u32 = 1;
+const END_NODE: u32 = 2;
+const PROP: u32 = 3;
+const NOP: u32 = 4;
+const END: u32 = 9;
+
+fn be32(b: &[u8], off: usize) -> Option<u32> {
+    let end = off.checked_add(4)?;
+    let s = b.get(off..end)?;
+    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn cells(b: &[u8], n: u32) -> Option<(u64, usize)> {
+    if n == 0 || n > 2 {
+        return None;
+    }
+    let mut v = 0u64;
+    for i in 0..n as usize {
+        v = (v << 32) | be32(b, i * 4)? as u64;
+    }
+    Some((v, n as usize * 4))
+}
+
+fn cstr(b: &[u8], off: usize) -> Option<&[u8]> {
+    let tail = b.get(off..)?;
+    let n = tail.iter().position(|&c| c == 0)?;
+    Some(&tail[..n])
+}
+
+fn has_compat(data: &[u8], want: &[u8]) -> bool {
+    data.split(|&c| c == 0).any(|s| s == want)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Top {
+    Other,
+    Memory,
+    Psci,
+    Cpus,
+    Intc,
+}
+
+/// Parse `blob` (the bytes at the DTB pointer, at least `totalsize` long).
+pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
+    if blob.len() < 40 {
+        return Err(FdtError::TooSmall);
+    }
+    if be32(blob, 0) != Some(MAGIC) {
+        return Err(FdtError::BadMagic);
+    }
+    let total = be32(blob, 4).ok_or(FdtError::TooSmall)? as usize;
+    if total < 40 || total > blob.len() {
+        return Err(FdtError::BadHeader);
+    }
+    let off_struct = be32(blob, 8).ok_or(FdtError::BadHeader)? as usize;
+    let off_strings = be32(blob, 12).ok_or(FdtError::BadHeader)? as usize;
+    let sz_strings = be32(blob, 32).ok_or(FdtError::BadHeader)? as usize;
+    let sz_struct = be32(blob, 36).ok_or(FdtError::BadHeader)? as usize;
+    let st_end = off_struct
+        .checked_add(sz_struct)
+        .ok_or(FdtError::BadHeader)?;
+    let sr_end = off_strings
+        .checked_add(sz_strings)
+        .ok_or(FdtError::BadHeader)?;
+    if st_end > total || sr_end > total || !off_struct.is_multiple_of(4) {
+        return Err(FdtError::BadHeader);
+    }
+    let st = &blob[off_struct..st_end];
+    let strs = &blob[off_strings..sr_end];
+
+    let (mut addr_cells, mut size_cells) = (2u32, 1u32);
+    let mut depth = 0usize;
+    let mut top = Top::Other;
+    let mut mem: Option<(u64, u64)> = None;
+    let mut cpus = 0u32;
+    let mut psci = PsciConduit::Absent;
+    let mut gic = GicKind::None;
+    let mut pos = 0usize;
+    // Property values are only interpreted for the node they belong to.
+    loop {
+        let tok = be32(st, pos).ok_or(FdtError::Truncated)?;
+        pos += 4;
+        match tok {
+            BEGIN_NODE => {
+                let name = cstr(st, pos).ok_or(FdtError::Truncated)?;
+                pos = (pos + name.len() + 1 + 3) & !3;
+                depth += 1;
+                if depth == 2 {
+                    top = if name.starts_with(b"memory") {
+                        Top::Memory
+                    } else if name == b"psci" {
+                        Top::Psci
+                    } else if name == b"cpus" {
+                        Top::Cpus
+                    } else if name.starts_with(b"intc") {
+                        Top::Intc
+                    } else {
+                        Top::Other
+                    };
+                } else if depth == 3 && top == Top::Cpus && name.starts_with(b"cpu@") {
+                    cpus = cpus.saturating_add(1);
+                }
+            }
+            END_NODE => {
+                if depth == 0 {
+                    return Err(FdtError::BadToken);
+                }
+                if depth == 2 {
+                    top = Top::Other;
+                }
+                depth -= 1;
+            }
+            PROP => {
+                let len = be32(st, pos).ok_or(FdtError::Truncated)? as usize;
+                let nameoff = be32(st, pos + 4).ok_or(FdtError::Truncated)? as usize;
+                pos += 8;
+                let dend = pos.checked_add(len).ok_or(FdtError::Truncated)?;
+                let data = st.get(pos..dend).ok_or(FdtError::Truncated)?;
+                pos = (dend + 3) & !3;
+                let pname = cstr(strs, nameoff).ok_or(FdtError::BadHeader)?;
+                if depth == 1 {
+                    if pname == b"#address-cells" {
+                        addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    } else if pname == b"#size-cells" {
+                        size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    }
+                } else if depth == 2 {
+                    match (top, pname) {
+                        (Top::Memory, b"reg") if mem.is_none() => {
+                            let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
+                            let (s, _) =
+                                cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
+                                    .ok_or(FdtError::BadHeader)?;
+                            mem = Some((a, s));
+                        }
+                        (Top::Psci, b"method") => {
+                            psci = match cstr(data, 0) {
+                                Some(b"hvc") => PsciConduit::Hvc,
+                                Some(b"smc") => PsciConduit::Smc,
+                                _ => PsciConduit::Absent,
+                            };
+                        }
+                        (Top::Intc, b"compatible") => {
+                            if has_compat(data, b"arm,gic-v3") {
+                                gic = GicKind::V3Unsupported;
+                            } else if (has_compat(data, b"arm,cortex-a15-gic")
+                                || has_compat(data, b"arm,gic-400"))
+                                && gic == GicKind::None
+                            {
+                                gic = GicKind::V2 { dist: 0, cpu: 0 };
+                            }
+                        }
+                        (Top::Intc, b"reg") => {
+                            if let GicKind::V2 { .. } | GicKind::None = gic {
+                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
+                                let (_, n2) =
+                                    cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
+                                        .ok_or(FdtError::BadHeader)?;
+                                let rest = data.get(n + n2..).ok_or(FdtError::Truncated)?;
+                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadHeader)?;
+                                gic = GicKind::V2 { dist: d, cpu: c };
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            NOP => {}
+            END => break,
+            _ => return Err(FdtError::BadToken),
+        }
+    }
+    let (mem_base, mem_size) = mem.ok_or(FdtError::NoMemory)?;
+    if mem_size == 0 {
+        return Err(FdtError::NoMemory);
+    }
+    Ok(BootInfo {
+        mem_base,
+        mem_size,
+        cpus,
+        psci,
+        gic,
+        total_size: total as u32,
+    })
+}
