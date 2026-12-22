@@ -47,6 +47,83 @@ u_child:
     SYS     3
     b       .
 
+.global u_ipc_parent
+u_ipc_parent:
+    sub     sp, sp, #80
+    SYS     10
+    mov     x20, x0
+    adr     x0, u_ipc_child
+    mov     x1, x20
+    SYS     6
+    cbz     x0, 8f
+    mov     x19, x0
+    mov     w9, #2
+    str     w9, [sp]
+    mov     w9, #104
+    strb    w9, [sp, #4]
+    mov     w9, #105
+    strb    w9, [sp, #5]
+    mov     x0, x19
+    mov     x1, sp
+    SYS     8
+    cmp     x0, #2
+    b.ne    8f
+1:  mov     x0, sp
+    SYS     9
+    cbz     x0, 1b
+    cmp     x0, #2
+    b.ne    8f
+    ldrb    w9, [sp, #4]
+    cmp     w9, #111
+    b.ne    8f
+    ldrb    w9, [sp, #5]
+    cmp     w9, #107
+    b.ne    8f
+2:  mov     x0, x19
+    SYS     7
+    cbz     x0, 2b
+    lsr     x9, x0, #32
+    cmp     x9, #1
+    b.ne    8f
+    cbnz    w0, 8f
+    mov     x0, #0
+    SYS     3
+    b       .
+8:  mov     x0, #1
+    SYS     3
+    b       .
+u_ipc_child:
+    mov     x19, x0
+    sub     sp, sp, #80
+1:  mov     x0, sp
+    SYS     9
+    cbz     x0, 1b
+    cmp     x0, #2
+    b.ne    8f
+    ldrb    w9, [sp, #4]
+    cmp     w9, #104
+    b.ne    8f
+    ldrb    w9, [sp, #5]
+    cmp     w9, #105
+    b.ne    8f
+    mov     w9, #2
+    str     w9, [sp]
+    mov     w9, #111
+    strb    w9, [sp, #4]
+    mov     w9, #107
+    strb    w9, [sp, #5]
+    mov     x0, x19
+    mov     x1, sp
+    SYS     8
+    cmp     x0, #2
+    b.ne    8f
+    mov     x0, #0
+    SYS     3
+    b       .
+8:  mov     x0, #1
+    SYS     3
+    b       .
+
 .global u_read_kernel
 u_read_kernel:          // x0 = kernel address
     ldr     x1, [x0]
