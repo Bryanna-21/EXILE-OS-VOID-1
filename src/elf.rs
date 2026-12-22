@@ -2,6 +2,7 @@
 //!
 //! This module produces a checked load plan. It does not map pages or start a process;
 //! those operations remain kernel responsibilities and are deliberately separate.
+
 pub const MAX_SEGMENTS: usize = 16;
 pub const USER_MIN: u64 = 0x4000_0000;
 pub const USER_MAX: u64 = 0x8000_0000;
@@ -74,30 +75,45 @@ pub struct LoadPlan {
 
 impl LoadPlan {
     pub fn iter(&self) -> impl Iterator<Item = Segment> + '_ {
-        self.segments[..self.segment_count].iter().flatten().copied()
+        self.segments[..self.segment_count]
+            .iter()
+            .flatten()
+            .copied()
     }
 }
 
 fn u16le(b: &[u8], o: usize) -> Result<u16, ElfError> {
-    let s = b.get(o..o.checked_add(2).ok_or(ElfError::Truncated)?).ok_or(ElfError::Truncated)?;
+    let s = b
+        .get(o..o.checked_add(2).ok_or(ElfError::Truncated)?)
+        .ok_or(ElfError::Truncated)?;
     Ok(u16::from_le_bytes([s[0], s[1]]))
 }
+
 fn u32le(b: &[u8], o: usize) -> Result<u32, ElfError> {
-    let s = b.get(o..o.checked_add(4).ok_or(ElfError::Truncated)?).ok_or(ElfError::Truncated)?;
+    let s = b
+        .get(o..o.checked_add(4).ok_or(ElfError::Truncated)?)
+        .ok_or(ElfError::Truncated)?;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
+
 fn u64le(b: &[u8], o: usize) -> Result<u64, ElfError> {
-    let s = b.get(o..o.checked_add(8).ok_or(ElfError::Truncated)?).ok_or(ElfError::Truncated)?;
-    Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+    let s = b
+        .get(o..o.checked_add(8).ok_or(ElfError::Truncated)?)
+        .ok_or(ElfError::Truncated)?;
+    Ok(u64::from_le_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
 }
 
 fn checked_range(start: u64, size: u64) -> Result<RangeU64, ElfError> {
-    let end = start.checked_add(size).ok_or(ElfError::SegmentOutOfRange)?;
+    let end = start
+        .checked_add(size)
+        .ok_or(ElfError::SegmentOutOfRange)?;
     Ok(RangeU64 { start, end })
 }
 
 /// Validate a little-endian, statically linked ET_EXEC image for the selected CPU.
-/// Dynamic relocations, interpreters, TLS and non-PT_LOAD program headers are not loaded.
+/// Dynamic relocations, interpreters, TLS and executable stacks are not supported.
 pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
     if bytes.len() < 16 {
         return Err(ElfError::Truncated);
@@ -112,49 +128,109 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
     if bytes[6] != 1 {
         return Err(ElfError::UnsupportedVersion);
     }
+
     let (header_size, phdr_size, entry, phoff, phnum, machine) = match class {
         2 => {
-            if bytes.len() < 64 { return Err(ElfError::Truncated); }
-            (64usize, 56usize, u64le(bytes, 24)?, u64le(bytes, 32)?, u16le(bytes, 56)?, u16le(bytes, 18)?)
+            if bytes.len() < 64 {
+                return Err(ElfError::Truncated);
+            }
+            (
+                64usize,
+                56usize,
+                u64le(bytes, 24)?,
+                u64le(bytes, 32)?,
+                u16le(bytes, 56)?,
+                u16le(bytes, 18)?,
+            )
         }
         1 => {
-            if bytes.len() < 52 { return Err(ElfError::Truncated); }
-            (52usize, 32usize, u32le(bytes, 24)? as u64, u32le(bytes, 28)? as u64, u16le(bytes, 44)?, u16le(bytes, 18)?)
+            if bytes.len() < 52 {
+                return Err(ElfError::Truncated);
+            }
+            (
+                52usize,
+                32usize,
+                u32le(bytes, 24)? as u64,
+                u32le(bytes, 28)? as u64,
+                u16le(bytes, 44)?,
+                u16le(bytes, 18)?,
+            )
         }
         _ => return Err(ElfError::UnsupportedClass),
     };
+
+    if (class == 2 && expected != Machine::Aarch64)
+        || (class == 1 && expected != Machine::Arm)
+        || machine != expected.elf_value()
+    {
+        return Err(ElfError::WrongMachine);
+    }
     if u16le(bytes, 16)? != 2 {
         return Err(ElfError::WrongType);
-    }
-    if machine != expected.elf_value() {
-        return Err(ElfError::WrongMachine);
     }
     if u32le(bytes, 20)? != 1 {
         return Err(ElfError::UnsupportedVersion);
     }
+
     let ehsize = u16le(bytes, if class == 2 { 52 } else { 40 })? as usize;
     let phentsize = u16le(bytes, if class == 2 { 54 } else { 42 })? as usize;
-    if ehsize != header_size || phentsize != phdr_size || phnum == 0 || phnum as usize > MAX_SEGMENTS {
+    if ehsize != header_size || phentsize != phdr_size || phnum == 0 {
         return Err(ElfError::BadHeader);
     }
-    let table_bytes = (phnum as u64).checked_mul(phdr_size as u64).ok_or(ElfError::BadHeader)?;
+    if phnum as usize > MAX_SEGMENTS {
+        return Err(ElfError::TooManySegments);
+    }
+
+    let table_bytes = (phnum as u64)
+        .checked_mul(phdr_size as u64)
+        .ok_or(ElfError::BadHeader)?;
     let table = checked_range(phoff, table_bytes)?;
     if table.end > bytes.len() as u64 {
         return Err(ElfError::Truncated);
     }
 
-    let mut plan = LoadPlan { machine: expected, entry, segments: [None; MAX_SEGMENTS], segment_count: 0 };
+    let mut plan = LoadPlan {
+        machine: expected,
+        entry,
+        segments: [None; MAX_SEGMENTS],
+        segment_count: 0,
+    };
+
     for i in 0..phnum as usize {
-        let p = (phoff as usize).checked_add(i * phdr_size).ok_or(ElfError::BadProgramHeader)?;
+        let p = (phoff as usize)
+            .checked_add(i * phdr_size)
+            .ok_or(ElfError::BadProgramHeader)?;
         let (kind, flags, offset, vaddr, filesz, memsz, align) = if class == 2 {
-            (u32le(bytes, p)?, u32le(bytes, p + 4)?, u64le(bytes, p + 8)?, u64le(bytes, p + 16)?, u64le(bytes, p + 32)?, u64le(bytes, p + 40)?, u64le(bytes, p + 48)?)
+            (
+                u32le(bytes, p)?,
+                u32le(bytes, p + 4)?,
+                u64le(bytes, p + 8)?,
+                u64le(bytes, p + 16)?,
+                u64le(bytes, p + 32)?,
+                u64le(bytes, p + 40)?,
+                u64le(bytes, p + 48)?,
+            )
         } else {
-            (u32le(bytes, p)?, u32le(bytes, p + 24)?, u32le(bytes, p + 4)? as u64, u32le(bytes, p + 8)? as u64, u32le(bytes, p + 16)? as u64, u32le(bytes, p + 20)? as u64, u32le(bytes, p + 28)? as u64)
+            (
+                u32le(bytes, p)?,
+                u32le(bytes, p + 24)?,
+                u32le(bytes, p + 4)? as u64,
+                u32le(bytes, p + 8)? as u64,
+                u32le(bytes, p + 16)? as u64,
+                u32le(bytes, p + 20)? as u64,
+                u32le(bytes, p + 28)? as u64,
+            )
         };
-        if kind == 2 || kind == 3 || kind == 7 || kind == 0x6474_e551 {
+
+        if kind == 2 || kind == 3 || kind == 7 {
             return Err(ElfError::BadProgramHeader);
         }
-        if kind != 1 { continue; } // Ignore non-load metadata headers.
+        if kind == 0x6474_e551 && flags & 1 != 0 {
+            return Err(ElfError::WritableExecutable);
+        }
+        if kind != 1 {
+            continue;
+        }
         if filesz > memsz || memsz == 0 {
             return Err(ElfError::BadProgramHeader);
         }
@@ -167,9 +243,14 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
         if align > 1 && (!align.is_power_of_two() || offset % align != vaddr % align) {
             return Err(ElfError::BadAlignment);
         }
+
         let file = checked_range(offset, filesz)?;
         let memory = checked_range(vaddr, memsz)?;
-        if file.end > bytes.len() as u64 || memory.start < USER_MIN || memory.end > USER_MAX {
+        if file.end > bytes.len() as u64
+            || memory.start < USER_MIN
+            || memory.end > USER_MAX
+            || memory.start >= memory.end
+        {
             return Err(ElfError::SegmentOutOfRange);
         }
         for prior in plan.iter() {
@@ -177,10 +258,20 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
                 return Err(ElfError::SegmentOverlap);
             }
         }
-        plan.segments[plan.segment_count] = Some(Segment { file, memory, flags, alignment: align });
+        plan.segments[plan.segment_count] = Some(Segment {
+            file,
+            memory,
+            flags,
+            alignment: align,
+        });
         plan.segment_count += 1;
     }
-    if plan.segment_count == 0 || !plan.iter().any(|s| s.flags & 1 != 0 && entry >= s.memory.start && entry < s.memory.end) {
+
+    if plan.segment_count == 0
+        || !plan
+            .iter()
+            .any(|s| s.flags & 1 != 0 && entry >= s.memory.start && entry < s.memory.end)
+    {
         return Err(ElfError::EntryNotExecutable);
     }
     Ok(plan)
@@ -202,7 +293,7 @@ mod tests {
         b[54..56].copy_from_slice(&56u16.to_le_bytes());
         b[56..58].copy_from_slice(&1u16.to_le_bytes());
         b[64..68].copy_from_slice(&1u32.to_le_bytes());
-        b[68..72].copy_from_slice(&5u32.to_le_bytes()); // R-X
+        b[68..72].copy_from_slice(&5u32.to_le_bytes());
         b[72..80].copy_from_slice(&0x78u64.to_le_bytes());
         b[80..88].copy_from_slice(&0x4001_0000u64.to_le_bytes());
         b[96..104].copy_from_slice(&4u64.to_le_bytes());
@@ -214,8 +305,7 @@ mod tests {
 
     #[test]
     fn accepts_static_aarch64_load_image() {
-        let b = a64_fixture();
-        let plan = validate(&b, Machine::Aarch64).unwrap();
+        let plan = validate(&a64_fixture(), Machine::Aarch64).unwrap();
         assert_eq!(plan.entry, 0x4001_0000);
         assert_eq!(plan.segment_count, 1);
         assert_eq!(plan.iter().next().unwrap().memory.len(), 8);
@@ -227,29 +317,43 @@ mod tests {
         assert_eq!(validate(&b, Machine::Arm), Err(ElfError::WrongMachine));
         let mut bad = b;
         bad[24..32].copy_from_slice(&0x4002_0000u64.to_le_bytes());
-        assert_eq!(validate(&bad, Machine::Aarch64), Err(ElfError::EntryNotExecutable));
+        assert_eq!(
+            validate(&bad, Machine::Aarch64),
+            Err(ElfError::EntryNotExecutable)
+        );
     }
 
     #[test]
     fn rejects_writable_executable_segment() {
         let mut b = a64_fixture();
         b[68..72].copy_from_slice(&7u32.to_le_bytes());
-        assert_eq!(validate(&b, Machine::Aarch64), Err(ElfError::WritableExecutable));
+        assert_eq!(
+            validate(&b, Machine::Aarch64),
+            Err(ElfError::WritableExecutable)
+        );
     }
 
     #[test]
     fn rejects_out_of_file_and_out_of_user_ranges() {
         let mut b = a64_fixture();
         b[72..80].copy_from_slice(&0xffffu64.to_le_bytes());
-        assert_eq!(validate(&b, Machine::Aarch64), Err(ElfError::SegmentOutOfRange));
+        assert_eq!(
+            validate(&b, Machine::Aarch64),
+            Err(ElfError::SegmentOutOfRange)
+        );
         let mut b = a64_fixture();
         b[80..88].copy_from_slice(&0x7fff_fffcu64.to_le_bytes());
-        assert_eq!(validate(&b, Machine::Aarch64), Err(ElfError::SegmentOutOfRange));
+        assert_eq!(
+            validate(&b, Machine::Aarch64),
+            Err(ElfError::SegmentOutOfRange)
+        );
     }
 
     #[test]
     fn rejects_truncated_program_header() {
-        let b = a64_fixture();
-        assert_eq!(validate(&b[..100], Machine::Aarch64), Err(ElfError::Truncated));
+        assert_eq!(
+            validate(&a64_fixture()[..100], Machine::Aarch64),
+            Err(ElfError::Truncated)
+        );
     }
 }
