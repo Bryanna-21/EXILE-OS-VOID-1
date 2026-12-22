@@ -16,15 +16,21 @@ pub fn invoke(number: u64, arg0: u64, arg1: u64) u64 {
             : "memory"
         );
     } else if (comptime builtin.cpu.arch == .arm) {
-        const result = asm volatile ("svc #0"
-            : [lo] "={r0}" (-> u32),
-              [hi] "={r1}" (-> u32),
+        // The Rust trap frame returns the 64-bit result in r1:r0. Store both
+        // words through r2 because Zig inline assembly supports one output.
+        var result: u64 = undefined;
+        asm volatile (
+            \\svc #0
+            \\str r0, [r2]
+            \\str r1, [r2, #4]
+            :
             : [number] "{r7}" (@as(u32, @truncate(number))),
-              [arg0] "0" (@as(u32, @truncate(arg0))),
-              [arg1] "1" (@as(u32, @truncate(arg1))),
+              [arg0] "{r0}" (@as(u32, @truncate(arg0))),
+              [arg1] "{r1}" (@as(u32, @truncate(arg1))),
+              [result_ptr] "{r2}" (&result),
             : "memory"
         );
-        return (@as(u64, result.hi) << 32) | result.lo;
+        return result;
     } else {
         @compileError("Nebula userspace supports only AArch64 and ARMv7-A");
     }
@@ -34,8 +40,8 @@ pub fn yield() void {
     _ = invoke(abi.SYS_YIELD, 0, 0);
 }
 
-pub fn sleep(ticks: u64) void {
-    _ = invoke(abi.SYS_SLEEP, ticks, 0);
+pub fn sleep(duration_ticks: u64) void {
+    _ = invoke(abi.SYS_SLEEP, duration_ticks, 0);
 }
 
 pub fn ticks() u64 {
