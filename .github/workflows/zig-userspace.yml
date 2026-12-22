@@ -13,6 +13,9 @@ on:
       - 'zig/platform/**'
       - 'zig/platform_tests.zig'
       - 'zig/network/**'
+      - 'zig/runtime/**'
+      - 'zig/apps/**'
+      - 'zig/integration/**'
       - 'src/kernel.rs'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
@@ -23,6 +26,9 @@ on:
       - 'docs/graphics/**'
       - 'docs/input/**'
       - 'docs/network/**'
+      - 'docs/runtime/**'
+      - 'docs/applications/**'
+      - 'docs/integration/**'
       - 'docs/U4-U6-INTEGRATION-REPORT.md'
       - '.github/workflows/zig-userspace.yml'
   pull_request:
@@ -82,6 +88,12 @@ jobs:
         run: zig build platform-tests
       - name: Run U7 networking protocol and service tests
         run: zig build network-tests
+      - name: Run U8 application runtime tests
+        run: zig build runtime-tests
+      - name: Run U9 system application tests
+        run: zig build app-tests
+      - name: Run U10 integration tests
+        run: zig build integration-tests
       - name: Check Rust/Zig ABI constants
         run: python3 scripts/check-user-abi.py
       - name: Run Rust host compatibility tests
