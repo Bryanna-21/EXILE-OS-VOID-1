@@ -13,6 +13,8 @@ pub const NAME: &str = "AArch64";
 pub const FRAME_BYTES: usize = 288;
 pub const MAX_RAM: u64 = 1 << 30;
 const PAGE: u64 = 4096;
+const USER_IMAGE_BASE: u64 = 0x6000_0000;
+const USER_IMAGE_PAGES: usize = 256;
 
 #[repr(C)]
 pub struct Frame {
@@ -190,12 +192,14 @@ struct Space {
     l1: Table,
     l2: Table,
     l3: Table,
+    user_l3: Table,
 }
 const EMPTY: Table = Table([0; 512]);
 static mut SPACES: [Space; MAX_THREADS] = [Space {
     l1: EMPTY,
     l2: EMPTY,
     l3: EMPTY,
+    user_l3: EMPTY,
 }; MAX_THREADS];
 
 #[repr(C, align(4096))]
@@ -240,6 +244,44 @@ pub fn user_data_window() -> (u64, u64) {
         sym(&raw const __user_data_start),
         sym(&raw const __user_data_end),
     )
+}
+
+/// Map one private user-image page in the fixed 1 MiB ELF window.
+pub fn map_user_image_page(
+    slot: usize,
+    virtual_address: u64,
+    physical_address: u64,
+    kind: Kind,
+) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS
+        || virtual_address < USER_IMAGE_BASE
+        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
+        || !virtual_address.is_multiple_of(PAGE)
+        || !physical_address.is_multiple_of(PAGE)
+    {
+        return Err("invalid user ELF page mapping");
+    }
+    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
+    // SAFETY: caller serializes page-table edits with IRQs masked; user_l3 is per-slot.
+    unsafe {
+        let spaces = &mut *(&raw mut SPACES);
+        spaces[slot].user_l3.0[index] = pt::page_desc(physical_address, kind);
+        asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+    }
+    Ok(())
+}
+
+/// Remove all user ELF mappings for a slot before its backing frames are reclaimed.
+pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err("invalid user address-space slot");
+    }
+    // SAFETY: caller serializes page-table edits with IRQs masked.
+    unsafe {
+        (*(&raw mut SPACES))[slot].user_l3.0.fill(0);
+        asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+    }
+    Ok(())
 }
 
 pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
@@ -304,6 +346,10 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
                 } else {
                     pt::block_desc(pa, Kind::Data)
                 };
+            }
+            if n != 0 {
+                s.l2.0[((USER_IMAGE_BASE - RAM_BASE) / (2 << 20)) as usize] =
+                    pt::table_desc(s.user_l3.0.as_ptr() as u64);
             }
             let own = user_stack(n).0;
             for p in 0..512usize {
