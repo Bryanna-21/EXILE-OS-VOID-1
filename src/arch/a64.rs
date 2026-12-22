@@ -286,7 +286,13 @@ pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
         (*(&raw mut SPACES))[slot].user_l3.0.fill(0);
-        asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+        asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack)
+        );
     }
     Ok(())
 }
