@@ -16,9 +16,9 @@ truncate -s 16M "$disk"
 trap 'rm -f "$log" "$disk"' EXIT
 timeout 90 "${q[@]}" -display none -monitor none \
   -drive "if=none,format=raw,file=$disk,id=vd0" \
-  -device virtio-blk-device,drive=vd0 \
+  -device virtio-blk-device,drive=vd0,bus=virtio-mmio-bus.0 \
   -netdev user,id=net0 \
-  -device virtio-net-device,netdev=net0 \
+  -device virtio-net-device,netdev=net0,bus=virtio-mmio-bus.1 \
   -serial "file:$log" "$@" || { cat "$log"; echo "QEMU failed or timed out" >&2; exit 1; }
 cat "$log"
 grep -q "NEBULA-MOBILE SELFTEST: PASS" "$log"
