@@ -653,8 +653,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                     if mmio_count == MAX_MMIO_REGIONS {
                                         return Err(FdtError::TooManyRegions);
                                     }
-                                    mmio_regions[mmio_count] =
-                                        Some(MemoryRegion { base, size });
+                                    mmio_regions[mmio_count] = Some(MemoryRegion { base, size });
                                     mmio_count += 1;
                                     if index < first.len() {
                                         first[index] = base;
