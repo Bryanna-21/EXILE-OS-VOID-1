@@ -487,16 +487,42 @@ fn ttbr(n: usize) -> u32 {
     p | 0x4a
 }
 
-/// Identity map: 0..1 GiB Device sections, RAM Normal. The first 1 MiB of RAM (the image)
-/// uses 4 KiB pages: text R-X, rodata R--, user text read-only at PL0, everything else RW-.
-pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
-    if mem_base != RAM_BASE {
-        return Err("unsupported RAM base");
+/// Identity-map complete usable RAM sections only. Reserved overlays and bank gaps
+/// are left unmapped; the boot section uses 4 KiB leaves for fine-grained permissions.
+fn range_contains32(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
+    let Some(end) = base.checked_add(size) else { return false };
+    regions.iter().any(|&(start, len)| {
+        start.checked_add(len).is_some_and(|region_end| start <= base && end <= region_end)
+    })
+}
+
+fn range_overlaps32(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
+    let Some(end) = base.checked_add(size) else { return true };
+    regions.iter().any(|&(start, len)| {
+        start.checked_add(len).is_none_or(|region_end| base < region_end && start < end)
+    })
+}
+
+pub fn mmu_enable(
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+) -> Result<u64, &'static str> {
+    if banks.is_empty() {
+        return Err("no usable RAM banks");
     }
-    let size = mem_size.min(MAX_RAM) & !(MIB - 1);
-    if size < 4 * MIB {
-        return Err("RAM too small");
+    let aperture_end = RAM_BASE.checked_add(MAX_RAM).ok_or("RAM aperture overflow")?;
+    let mut highest = RAM_BASE;
+    for &(base, size) in banks {
+        let end = base.checked_add(size).ok_or("RAM bank overflow")?;
+        if size == 0 || base < RAM_BASE || end > aperture_end || end > u32::MAX as u64 + 1 {
+            return Err("RAM bank outside ARMv7 supported identity-map aperture");
+        }
+        highest = highest.max(end);
     }
+    if !range_contains32(banks, RAM_BASE, PAGE) {
+        return Err("kernel boot RAM does not include the image base");
+    }
+    let mapped = highest - RAM_BASE;
     let (ts, te) = (sym(&raw const __text_start), sym(&raw const __text_end));
     let (rs, re) = (sym(&raw const __rodata_start), sym(&raw const __rodata_end));
     let (us, ue) = user_text();
@@ -507,28 +533,36 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
         let l2s = &mut *(&raw mut L2S);
         for n in 0..MAX_THREADS {
             let l2 = &mut l2s[n].0;
-            for (i, e) in l1s[n].0.iter_mut().enumerate() {
-                let pa = i as u64 * MIB;
-                *e = if pa < RAM_BASE {
-                    pt32::section(pa as u32, Kind::Device)
-                } else if pa == RAM_BASE {
+            for (i, entry) in l1s[n].0.iter_mut().enumerate() {
+                let base = i as u64 * MIB;
+                let user_window = base == USER_IMAGE_BASE;
+                *entry = if base < RAM_BASE {
+                    pt32::section(base as u32, Kind::Device)
+                } else if user_window {
+                    if n == 0 {
+                        0
+                    } else {
+                        let user_l2 = &mut (*(&raw mut USER_L2S))[n].0;
+                        pt32::table(user_l2.as_ptr() as usize as u32)
+                    }
+                } else if base == RAM_BASE {
                     pt32::table(l2.as_ptr() as usize as u32)
-                } else if pa < RAM_BASE + size {
-                    pt32::section(pa as u32, Kind::Data)
+                } else if range_contains32(banks, base, MIB)
+                    && !range_overlaps32(reserved, base, MIB)
+                {
+                    pt32::section(base as u32, Kind::Data)
                 } else {
                     0
                 };
             }
-            if n != 0 {
-                let user_l2 = &mut (*(&raw mut USER_L2S))[n].0;
-                l1s[n].0[(USER_IMAGE_BASE / MIB) as usize] =
-                    pt32::table(user_l2.as_ptr() as usize as u32);
-            }
             let own = user_stack(n).0;
-            for (p, e) in l2.iter_mut().enumerate() {
+            for (p, entry) in l2.iter_mut().enumerate() {
                 let pa = RAM_BASE + p as u64 * PAGE;
-                if pa >= uds && pa < ude && n != 0 {
-                    *e = 0;
+                if !range_contains32(banks, pa, PAGE)
+                    || range_overlaps32(reserved, pa, PAGE)
+                    || (pa >= uds && pa < ude && n != 0)
+                {
+                    *entry = 0;
                     continue;
                 }
                 let kind = if pa >= ts && pa < te {
@@ -542,17 +576,17 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
                 } else {
                     Kind::Data
                 };
-                *e = pt32::small_page(pa as u32, kind);
+                *entry = pt32::small_page(pa as u32, kind);
             }
         }
         asm!(
             "dsb",
-            "mcr p15, 0, {zero}, c2, c0, 2",  // TTBCR
-            "mcr p15, 0, {ttbr}, c2, c0, 0",  // TTBR0
-            "mcr p15, 0, {dacr}, c3, c0, 0",  // DACR: domain 0 client
-            "mcr p15, 0, {zero}, c8, c7, 0",  // TLBIALL
-            "mcr p15, 0, {zero}, c7, c5, 0",  // ICIALLU
-            "mcr p15, 0, {zero}, c7, c5, 6",  // BPIALL
+            "mcr p15, 0, {zero}, c2, c0, 2",
+            "mcr p15, 0, {ttbr}, c2, c0, 0",
+            "mcr p15, 0, {dacr}, c3, c0, 0",
+            "mcr p15, 0, {zero}, c8, c7, 0",
+            "mcr p15, 0, {zero}, c7, c5, 0",
+            "mcr p15, 0, {zero}, c7, c5, 6",
             "dsb",
             "isb",
             "mrc p15, 0, {t}, c1, c0, 0",
@@ -562,12 +596,12 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
             zero = in(reg) 0u32,
             ttbr = in(reg) ttbr(0),
             dacr = in(reg) 1u32,
-            bits = in(reg) (1u32 | 1 << 2 | 1 << 11 | 1 << 12 | 1 << 19 | 1 << 20), // M C Z I WXN UWXN
+            bits = in(reg) (1u32 | 1 << 2 | 1 << 11 | 1 << 12 | 1 << 19 | 1 << 20),
             t = out(reg) _,
             options(nostack)
         );
     }
-    Ok(size)
+    Ok(mapped)
 }
 
 /// Switch to thread slot `n`'s address space and clear the PL0-writable thread register.
