@@ -61,6 +61,7 @@ __uaccess_copy_to_fixup:
 __uaccess_copy_to_end:
     .previous
     "#,
+    options(raw)
 );
 
 pub const NAME: &str = "ARMv7-A";
