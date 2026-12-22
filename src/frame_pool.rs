@@ -13,6 +13,24 @@ pub enum PoolError {
     Frame(FrameError),
     NotManaged,
     Reserved,
+    Owned,
+    StaleLease,
+    WrongOwner,
+}
+
+pub const MAX_FRAME_LEASES: usize = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameLease {
+    pub token: u64,
+    pub address: u64,
+}
+
+#[derive(Clone, Copy)]
+struct LeaseEntry {
+    token: u64,
+    address: u64,
+    owner: u64,
 }
 
 impl From<FrameError> for PoolError {
@@ -27,6 +45,8 @@ pub struct FramePool<'a> {
     reserved: &'a mut [u64],
     base: u64,
     frames: usize,
+    leases: [Option<LeaseEntry>; MAX_FRAME_LEASES],
+    lease_generations: [u32; MAX_FRAME_LEASES],
 }
 
 impl<'a> FramePool<'a> {
@@ -91,6 +111,8 @@ impl<'a> FramePool<'a> {
             reserved,
             base,
             frames,
+            leases: [None; MAX_FRAME_LEASES],
+            lease_generations: [1; MAX_FRAME_LEASES],
         })
     }
 
@@ -124,6 +146,85 @@ impl<'a> FramePool<'a> {
         Ok((start, end))
     }
 
+    fn lease_slot(&self, token: u64, address: u64) -> Result<(usize, LeaseEntry), PoolError> {
+        let slot = (token & 0xffff) as usize;
+        if slot >= MAX_FRAME_LEASES {
+            return Err(PoolError::StaleLease);
+        }
+        let entry = self.leases[slot].ok_or(PoolError::StaleLease)?;
+        if entry.token != token || entry.address != address {
+            return Err(PoolError::StaleLease);
+        }
+        Ok((slot, entry))
+    }
+
+    fn allocate_lease_slot(&mut self, address: u64, owner: u64) -> Option<FrameLease> {
+        let slot = self.leases.iter().position(Option::is_none)?;
+        let generation = self.lease_generations[slot].max(1);
+        let token = ((generation as u64) << 16) | slot as u64;
+        self.leases[slot] = Some(LeaseEntry { token, address, owner });
+        Some(FrameLease { token, address })
+    }
+
+    /// Allocate one frame and bind its first lease to a process or kernel owner.
+    pub fn alloc_owned(&mut self, owner: u64) -> Option<FrameLease> {
+        let slot_available = self.leases.iter().any(Option::is_none);
+        if !slot_available {
+            return None;
+        }
+        let address = self.allocator.alloc()?;
+        match self.allocate_lease_slot(address, owner) {
+            Some(lease) => Some(lease),
+            None => {
+                let _ = self.allocator.free_contig(address, 1);
+                None
+            }
+        }
+    }
+
+    /// Create a second ownership lease for a shared frame.
+    pub fn clone_lease(
+        &mut self,
+        owner: u64,
+        new_owner: u64,
+        lease: FrameLease,
+    ) -> Result<FrameLease, PoolError> {
+        let (_, entry) = self.lease_slot(lease.token, lease.address)?;
+        if entry.owner != owner {
+            return Err(PoolError::WrongOwner);
+        }
+        self.allocate_lease_slot(entry.address, new_owner)
+            .ok_or(PoolError::Owned)
+    }
+
+    /// Release one owner's lease. The physical frame returns to the pool only after the
+    /// final lease is released; stale and cross-owner releases are rejected.
+    pub fn release_lease(&mut self, owner: u64, lease: FrameLease) -> Result<(), PoolError> {
+        let (slot, entry) = self.lease_slot(lease.token, lease.address)?;
+        if entry.owner != owner {
+            return Err(PoolError::WrongOwner);
+        }
+        self.leases[slot] = None;
+        self.lease_generations[slot] = self.lease_generations[slot].wrapping_add(1).max(1);
+        if !self
+            .leases
+            .iter()
+            .flatten()
+            .any(|other| other.address == entry.address)
+        {
+            self.allocator.free_contig(entry.address, 1)?;
+        }
+        Ok(())
+    }
+
+    pub fn lease_count(&self, address: u64) -> usize {
+        self.leases
+            .iter()
+            .flatten()
+            .filter(|entry| entry.address == address)
+            .count()
+    }
+
     /// Exclude a physical range permanently from ordinary allocation.
     pub fn reserve(&mut self, addr: u64, len: u64) -> Result<(), PoolError> {
         if len == 0 {
@@ -144,6 +245,10 @@ impl<'a> FramePool<'a> {
             .min(self.frames as u64) as usize;
         for index in first..last {
             if Self::bit(self.managed, index) {
+                let address = self.base + index as u64 * PAGE;
+                if self.leases.iter().flatten().any(|entry| entry.address == address) {
+                    return Err(PoolError::Owned);
+                }
                 Self::set_bit(self.reserved, index, true);
             }
         }
@@ -168,6 +273,10 @@ impl<'a> FramePool<'a> {
             }
             if Self::bit(self.reserved, index) {
                 return Err(PoolError::Reserved);
+            }
+            let address = self.base + index as u64 * PAGE;
+            if self.leases.iter().flatten().any(|entry| entry.address == address) {
+                return Err(PoolError::Owned);
             }
         }
         self.allocator.free_contig(addr, count)?;
@@ -258,6 +367,52 @@ mod tests {
         assert_eq!(pool.free_frames(), 3);
         assert_eq!(pool.free_contig(0x1000, 1), Err(PoolError::NotManaged));
         assert_eq!(pool.free_contig(0x5000, 1), Err(PoolError::NotManaged));
+    }
+
+
+
+    #[test]
+    fn frame_leases_enforce_owner_and_reclaim_only_after_last_release() {
+        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut pool = FramePool::new(
+            &mut bits,
+            &mut managed,
+            &mut reserved,
+            0x1000,
+            8,
+            &[(0x1000, 8 * PAGE)],
+        )
+        .unwrap();
+        let first = pool.alloc_owned(10).unwrap();
+        assert_eq!(pool.free_contig(first.address, 1), Err(PoolError::Owned));
+        let shared = pool.clone_lease(10, 20, first).unwrap();
+        assert_eq!(pool.lease_count(first.address), 2);
+        assert_eq!(pool.release_lease(30, first), Err(PoolError::WrongOwner));
+        pool.release_lease(10, first).unwrap();
+        assert_eq!(pool.free_frames(), 7);
+        assert_eq!(pool.lease_count(first.address), 1);
+        pool.release_lease(20, shared).unwrap();
+        assert_eq!(pool.free_frames(), 8);
+        assert_eq!(pool.release_lease(20, shared), Err(PoolError::StaleLease));
+    }
+
+    #[test]
+    fn leases_cannot_be_reserved_while_owned() {
+        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut pool = FramePool::new(
+            &mut bits,
+            &mut managed,
+            &mut reserved,
+            0x1000,
+            8,
+            &[(0x1000, 8 * PAGE)],
+        )
+        .unwrap();
+        let lease = pool.alloc_owned(7).unwrap();
+        assert_eq!(pool.reserve(lease.address, PAGE), Err(PoolError::Owned));
+        pool.release_lease(7, lease).unwrap();
+        pool.reserve(lease.address, PAGE).unwrap();
+        assert_eq!(pool.is_reserved(lease.address), true);
     }
 
     #[test]
