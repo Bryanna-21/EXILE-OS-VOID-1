@@ -41,19 +41,19 @@ pub const Runtime = struct {
         return .{ .arena = arena };
     }
 
-    pub fn log(bytes: []const u8) Error!usize {
+    pub fn log(_: *Runtime, bytes: []const u8) Error!usize {
         return syscall.write(bytes);
     }
 
-    pub fn currentTicks() u64 {
+    pub fn currentTicks(_: *const Runtime) u64 {
         return syscall.ticks();
     }
 
-    pub fn pause(ticks: u64) void {
+    pub fn pause(_: *Runtime, ticks: u64) void {
         syscall.sleep(ticks);
     }
 
-    pub fn cooperativeYield() void {
+    pub fn cooperativeYield(_: *Runtime) void {
         syscall.yield();
     }
 
