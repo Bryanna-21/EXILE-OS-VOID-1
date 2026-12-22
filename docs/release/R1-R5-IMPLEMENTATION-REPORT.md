@@ -27,7 +27,7 @@ Added on this branch:
 - Parent-owned spawn/wait syscalls for entries already linked into the kernel's user-text section.
 - Bounded parent/child IPC queues and send/receive syscalls.
 
-**Not implemented yet:** wiring the PT_LOAD copy helper to kernel-owned frames and page-table mappings, loading ELF segments into new address spaces, dynamic page mapping, arbitrary independent executable images, general thread API, handle tables, general wait/reparent semantics, capability enforcement, and a complete versioned syscall surface.
+**Not implemented yet:** wiring the PT_LOAD copy helper to kernel-owned frames and page-table mappings, loading ELF segments into new address spaces, general multi-page/dynamic page mapping, arbitrary independent executable images, general thread API, handle tables, general wait/reparent semantics, capability enforcement, and a complete versioned syscall surface.
 
 ## R2 — Hardware
 
@@ -54,13 +54,13 @@ Existing MMU permission controls, W^X mappings, user pointer validation, bounded
 
 ## Latest verified revision
 
-Revision: `77391671b510368cc5a9f0bec3fac9fcf21a520b`
+Revision: `ee6254d50b53cb10e2d94b5427df1e10826bc854`
 
 All four hosted workflows passed on this exact commit:
-- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51058178573): Zig/Rust formatting and host tests.
-- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51058178523): Rust host tests, Clippy and formatting.
+- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51059587126): Zig/Rust formatting and host tests.
+- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51059587119): Rust host tests, Clippy and formatting.
 - [Zig userspace U1](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781244): AArch64 and ARMv7-A userspace/ABI checks passed on the preceding kernel-ABI-equivalent revision `4cb76a3c2b1d529cd852dbc3b71afedd0f609863`; the subsequent ELF copy-helper change did not alter the Zig ABI.
-- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51058178510): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
+- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51059586985): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
 
 ### QEMU evidence on both architectures
 
@@ -73,6 +73,7 @@ The hosted boot script ran QEMU `virt` with a blank VirtIO block backend, user-m
 - Keyboard and mouse transports identified as input device ID 18.
 - Parent process spawned a child, waited for its exit result and reaped it.
 - Parent and child exchanged bounded IPC messages.
+- Parent and child mapped the same user virtual page to distinct backing pages; the child could not observe the parent's data, and both mapping/unmapping paths passed.
 - `NEBULA-MOBILE SELFTEST: PASS`.
 
-This proves device-tree discovery and transport identification, not block I/O, packet transmission, display rendering, input-event delivery, or functional drivers. The process test proves scheduling and lifecycle for statically linked user-text entry points, not ELF image loading or dynamic address-space isolation.
+This proves device-tree discovery and transport identification, not block I/O, packet transmission, display rendering, input-event delivery, or functional drivers. The process test proves scheduling/lifecycle for statically linked user-text entry points and one-page private data isolation, not ELF image loading or general multi-page address spaces.
