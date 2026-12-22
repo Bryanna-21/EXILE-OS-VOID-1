@@ -461,15 +461,21 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                 payload[..WRITE_MARKER.len()].copy_from_slice(WRITE_MARKER);
                                 let mut verify = [0u8; 512];
                                 match crate::virtio_blk::write_sector(1, &payload) {
-                                    Ok(()) => match crate::virtio_blk::read_sector(1, &mut verify) {
-                                        Ok(()) if &verify[..WRITE_MARKER.len()] == WRITE_MARKER => {
-                                            kprintln!("virtio-blk: sector 1 write/readback OK");
+                                    Ok(()) => {
+                                        match crate::virtio_blk::read_sector(1, &mut verify) {
+                                            Ok(())
+                                                if &verify[..WRITE_MARKER.len()] == WRITE_MARKER =>
+                                            {
+                                                kprintln!("virtio-blk: sector 1 write/readback OK");
+                                            }
+                                            Ok(()) => kprintln!(
+                                                "virtio-blk: sector 1 write/readback mismatch"
+                                            ),
+                                            Err(error) => kprintln!(
+                                                "virtio-blk: sector 1 readback failed: {:?}", error
+                                            ),
                                         }
-                                        Ok(()) => kprintln!("virtio-blk: sector 1 write/readback mismatch"),
-                                        Err(error) => kprintln!(
-                                            "virtio-blk: sector 1 readback failed: {:?}", error
-                                        ),
-                                    },
+                                    }
                                     Err(error) => kprintln!(
                                         "virtio-blk: sector 1 write failed: {:?}", error
                                     ),
@@ -1082,12 +1088,7 @@ fn user_buffer_valid(
         && arch::user_range_access_ok(slot, address, length, write)
 }
 
-fn copy_from_user(
-    slot: usize,
-    address: u64,
-    output: &mut [u8],
-    allowed: &[(u64, u64)],
-) -> bool {
+fn copy_from_user(slot: usize, address: u64, output: &mut [u8], allowed: &[(u64, u64)]) -> bool {
     let Ok(length) = u64::try_from(output.len()) else {
         return false;
     };
@@ -1102,12 +1103,7 @@ fn copy_from_user(
     true
 }
 
-fn copy_to_user(
-    slot: usize,
-    address: u64,
-    input: &[u8],
-    allowed: &[(u64, u64)],
-) -> bool {
+fn copy_to_user(slot: usize, address: u64, input: &[u8], allowed: &[(u64, u64)]) -> bool {
     let Ok(length) = u64::try_from(input.len()) else {
         return false;
     };
