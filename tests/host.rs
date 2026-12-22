@@ -620,7 +620,6 @@ fn fdt_discovers_multiple_ram_banks_reserved_memory_and_cpu_ids() {
     assert_eq!(info.cpu_hardware_ids[..2], [Some(0), Some(1)]);
 }
 
-
 #[test]
 fn fdt_rejects_invalid_structure_tokens_and_unbalanced_nesting() {
     let mut token = A.to_vec();
