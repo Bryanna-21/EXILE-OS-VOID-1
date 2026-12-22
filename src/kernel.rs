@@ -2,7 +2,9 @@
 use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use nebula_core::boot::{AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel, MemoryHandoff, RegionKind};
+use nebula_core::boot::{
+    AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel, MemoryHandoff, RegionKind,
+};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::{FrameAlloc, PAGE};
@@ -153,7 +155,9 @@ fn early_console_init() {
 
 fn cpu_architecture_init() {
     if arch::privilege() != 1 || !arch::required_features_ok() {
-        fatal("CPU is not in the required EL1/SVC execution environment or lacks required timer/MMU features");
+        fatal(
+            "CPU is not in the required EL1/SVC execution environment or lacks required timer/MMU features",
+        );
     }
 }
 
@@ -195,8 +199,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if !dtb.is_multiple_of(8) || dtb < RAM_BASE || header_end > limit {
         fatal("invalid device tree handoff pointer");
     }
-    let image = AddressRange::from_base_size(arch::image_start(), arch::image_end() - arch::image_start())
-        .unwrap_or_else(|_| fatal("invalid kernel image range"));
+    let image =
+        AddressRange::from_base_size(arch::image_start(), arch::image_end() - arch::image_start())
+            .unwrap_or_else(|_| fatal("invalid kernel image range"));
     let header_range = AddressRange::from_base_size(dtb, 40)
         .unwrap_or_else(|_| fatal("invalid device tree header range"));
     let ram = AddressRange::from_base_size(RAM_BASE, arch::MAX_RAM)
@@ -219,29 +224,50 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if handoff.validate_level().is_err() {
         fatal("unsupported architecture boot level");
     }
-    let dtb_range = handoff.validate_dtb(ram, image)
+    let dtb_range = handoff
+        .validate_dtb(ram, image)
         .unwrap_or_else(|_| fatal("device tree range rejected"));
     // SAFETY: BootHandoff checked alignment, RAM containment, bounded size and image overlap.
     let blob = unsafe { core::slice::from_raw_parts(dtb_ptr as *const u8, total as usize) };
     let info = discover_platform(blob);
     let mut memory_map = MemoryHandoff::new();
     for bank in info.memory_banks.iter().flatten() {
-        if memory_map.push(bank.base, bank.size, RegionKind::UsableRam).is_err() {
+        if memory_map
+            .push(bank.base, bank.size, RegionKind::UsableRam)
+            .is_err()
+        {
             fatal("overlapping or invalid RAM banks in device tree");
         }
     }
     for reserved in info.reserved_regions.iter().flatten() {
-        if memory_map.push(reserved.base, reserved.size, RegionKind::ReservedRam).is_err() {
+        if memory_map
+            .push(reserved.base, reserved.size, RegionKind::ReservedRam)
+            .is_err()
+        {
             fatal("reserved-memory range conflicts with RAM topology");
         }
     }
-    if memory_map.push(image.start, image.end - image.start, RegionKind::KernelImage).is_err()
-        || memory_map.push(dtb_range.start, dtb_range.end - dtb_range.start, RegionKind::DeviceTree).is_err()
+    if memory_map
+        .push(
+            image.start,
+            image.end - image.start,
+            RegionKind::KernelImage,
+        )
+        .is_err()
+        || memory_map
+            .push(
+                dtb_range.start,
+                dtb_range.end - dtb_range.start,
+                RegionKind::DeviceTree,
+            )
+            .is_err()
     {
         fatal("kernel image or DTB conflicts with reserved memory");
     }
-    if !memory_map.is_in_ram(image) || !memory_map.is_in_ram(dtb_range)
-        || memory_map.is_usable(image) || memory_map.is_usable(dtb_range)
+    if !memory_map.is_in_ram(image)
+        || !memory_map.is_in_ram(dtb_range)
+        || memory_map.is_usable(image)
+        || memory_map.is_usable(dtb_range)
     {
         fatal("boot-owned memory was not safely classified");
     }
@@ -346,7 +372,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     let Some(end) = info.mem_base.checked_add(mapped) else {
         fatal("mapped RAM range overflow");
     };
-    if base >= end { fatal("no allocatable RAM after kernel image"); }
+    if base >= end {
+        fatal("no allocatable RAM after kernel image");
+    }
     let count = ((end - base) / PAGE) as usize;
     // SAFETY: single-threaded boot; BITMAP is used only through FRAMES afterwards.
     unsafe {
@@ -354,7 +382,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         let Ok(mut fa) = FrameAlloc::new(bits, base, count) else {
             fatal("frame bitmap")
         };
-        if dtb.checked_add(total).is_some_and(|dtb_end| dtb_end > base && dtb < end) {
+        if dtb
+            .checked_add(total)
+            .is_some_and(|dtb_end| dtb_end > base && dtb < end)
+        {
             fa.reserve(dtb, total);
         }
         for region in info.reserved_regions.iter().flatten() {
