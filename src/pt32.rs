@@ -132,3 +132,13 @@ mod dynamic_table_tests {
         );
     }
 }
+
+
+/// Check PL0 access permissions for a valid 4 KiB small-page descriptor.
+pub fn permits(desc: u32, write: bool) -> bool {
+    if desc & 0b10 == 0 {
+        return false;
+    }
+    let ap = ((desc >> 4) & 0b11) | (((desc >> 9) & 1) << 2);
+    ap & 0b11 == 0b11 && (!write || ap & 0b100 == 0)
+}
