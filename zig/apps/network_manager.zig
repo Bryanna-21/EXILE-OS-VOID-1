@@ -4,7 +4,8 @@ pub const Error = network.Error;
 pub const Manager = struct {
     service: *network.Manager,
     pub fn interface(self: *Manager, id: u8) Error!types.Interface {
-        return self.service.interfaceStatus(id);
+        const iface = self.service.interfaces.get(id) catch return error.InterfaceUnavailable;
+        return iface.*;
     }
     pub fn configure(self: *Manager, id: u8, config: network.Configuration) Error!void {
         return self.service.configureStatic(id, config);
