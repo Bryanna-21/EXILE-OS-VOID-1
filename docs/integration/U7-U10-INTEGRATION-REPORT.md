@@ -4,7 +4,7 @@
 
 - Base: merged U4–U6 mainline, merge commit `b7c0983c63cbba3400c1eb27bd8b58b9556745ae`.
 - Working branch: `zig/u7-u10-networking-apps-integration`.
-- Formatted source commit: `5026ed8304c40203479187f67aa8ad9d2c9b38c8`.
+- Formatted source commit: `0bf1dea665894c1280859db46493da243063012b` (includes restored U1–U6 Zig tree plus U7–U10 additions).
 - Architecture: Rust remains the privileged kernel; Zig implements userspace foundations; AArch64 primary and ARMv7-A compatibility.
 
 ## Implemented in this branch
