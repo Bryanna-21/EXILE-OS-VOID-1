@@ -7,7 +7,8 @@ use nebula_core::boot::{
 };
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
-use nebula_core::frame::{FrameAlloc, PAGE};
+use nebula_core::frame::PAGE;
+use nebula_core::frame_pool::FramePool;
 use nebula_core::handles::HandleTable;
 use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
@@ -56,8 +57,10 @@ pub enum Event {
 }
 
 static mut SCHED: Scheduler = Scheduler::new();
-static mut FRAMES: Option<FrameAlloc<'static>> = None;
+static mut FRAMES: Option<FramePool<'static>> = None;
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
+static mut MANAGED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
+static mut RESERVED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut KSTACKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
@@ -120,12 +123,12 @@ fn handle_table() -> &'static mut HandleTable {
     unsafe { &mut *(&raw mut HANDLE_TABLE) }
 }
 
-fn frames() -> &'static mut FrameAlloc<'static> {
+fn frames() -> &'static mut FramePool<'static> {
     // SAFETY: as for `sched`; FRAMES is set during boot before any use.
     unsafe { (*(&raw mut FRAMES)).as_mut().expect("frames") }
 }
 
-pub fn with_frames<R>(f: impl FnOnce(&mut FrameAlloc<'static>) -> R) -> R {
+pub fn with_frames<R>(f: impl FnOnce(&mut FramePool<'static>) -> R) -> R {
     locked(|| f(frames()))
 }
 
@@ -387,20 +390,32 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     // SAFETY: single-threaded boot; BITMAP is used only through FRAMES afterwards.
     unsafe {
         let bits: &'static mut [u64] = &mut *(&raw mut BITMAP);
-        let Ok(mut fa) = FrameAlloc::new(bits, base, count) else {
-            fatal("frame bitmap")
+        let managed: &'static mut [u64] = &mut *(&raw mut MANAGED_BITMAP);
+        let reserved: &'static mut [u64] = &mut *(&raw mut RESERVED_BITMAP);
+        let usable = [(info.mem_base, info.mem_size)];
+        let Ok(mut fa) = FramePool::new(bits, managed, reserved, base, count, &usable) else {
+            fatal("managed frame pool metadata or memory map invalid")
         };
         if dtb
             .checked_add(total)
             .is_some_and(|dtb_end| dtb_end > base && dtb < end)
         {
-            fa.reserve(dtb, total);
+            if fa.reserve(dtb, total).is_err() {
+                fatal("could not reserve device tree frames");
+            }
         }
         for region in info.reserved_regions.iter().flatten() {
-            fa.reserve(region.base, region.size);
+            if fa.reserve(region.base, region.size).is_err() {
+                fatal("could not reserve platform memory region");
+            }
         }
         // The fixed user ELF virtual window must never be reused as identity-mapped RAM.
-        fa.reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN);
+        if fa
+            .reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN)
+            .is_err()
+        {
+            fatal("could not reserve user ELF window");
+        }
         *(&raw mut FRAMES) = Some(fa);
     }
     let free = with_frames(|f| f.free_frames());

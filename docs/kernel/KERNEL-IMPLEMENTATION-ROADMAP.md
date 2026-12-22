@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-K1 branch base: main commit 024e2463e93d2b19d42f6c87e620748598336457
-Implementation branch: kernel/k0-rust-gap-assessment
+K1 merged into main at 3e3fee4afc1bec829e1533000262e707b066a244.
+K2–K8 implementation branch: kernel/k2-k8-complete-kernel-foundation (based on that main HEAD).
 Policy: Rust remains the kernel language. Assembly is limited to CPU entry, exception vectors and context-switch primitives. Zig remains outside the kernel.
 
 ## K0 — Gap assessment (current)
@@ -18,8 +18,10 @@ Scope:
 Primary files: src/arch/a64_boot.S, src/arch/a32_boot.S, src/arch/a64.rs, src/arch/a32.rs, src/fdt.rs, src/kernel.rs and linker scripts.
 Verification: both targets assemble/link/boot; EL1/EL2 and SVC/HYP paths; malformed/overlap/reserved DTB tests; no false success marker. K1 exit is not met until final branch CI and both QEMU regressions pass.
 
-## K2 — Memory management
-Scope:
+## K2 — Memory management (in progress)
+Implemented slice: managed frame pool with usable-bank membership, boot-reservation tracking, discontiguous-range unit coverage, and kernel boot integration. See K2-MEMORY-MANAGEMENT.md. This does not yet complete dynamic VM, page-table ownership, heap, reference counting or fault-safe user access. The boot MMU still requires one contiguous RAM bank.
+
+Remaining scope:
 - Represent multiple RAM banks and reserved regions.
 - Add explicit frame ownership/reservation APIs and harden arithmetic.
 - Add dynamic page-table allocation, map/unmap/protect, translation permissions and TLB maintenance.
