@@ -17,4 +17,4 @@
 - Driver sandboxing, controlled DMA/IOMMU policy, full MMIO ownership and interrupt-resource authorization are absent.
 - No systematic syscall fuzzing, fault-injection campaign or independent security review has been completed.
 
-**Status:** Partially implemented. The listed mechanisms are real, but they do not constitute complete kernel security qualification.
+Host tests, formatting and Clippy passed in runs `51146523440` and `51146523465`; AArch64/ARMv7-A QEMU regressions passed in run `51146523442`. **Status:** Partially implemented. The listed mechanisms are real, but they do not constitute complete kernel security qualification.
