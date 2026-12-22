@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(scheduler.threads[second].state, State::Ready);
         assert!(!scheduler.wake(second));
         assert_eq!(scheduler.ready_count(), 2);
-        assert!(scheduler.wake(first) == false);
+        assert!(!scheduler.wake(first));
     }
 
     #[test]
