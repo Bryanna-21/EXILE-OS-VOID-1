@@ -285,8 +285,13 @@ pub fn map_user_image_page(
     // SAFETY: caller serializes page-table edits with IRQs masked; user_l3 is per-slot.
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
-        pt::map_page(&mut spaces[slot].user_l3.0[..], index, physical_address, kind)
-            .map_err(|_| "user ELF mapping rejected")?;
+        pt::map_page(
+            &mut spaces[slot].user_l3.0[..],
+            index,
+            physical_address,
+            kind,
+        )
+        .map_err(|_| "user ELF mapping rejected")?;
         invalidate_user_page(virtual_address);
     }
     Ok(())
