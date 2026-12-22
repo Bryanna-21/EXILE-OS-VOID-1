@@ -44,7 +44,7 @@ pub fn ticks() u64 {
 
 pub fn write(bytes: []const u8) abi.Error!usize {
     if (bytes.len == 0 or bytes.len > abi.MAX_WRITE) return error.InvalidLength;
-    const result = try abi.decode(invoke(abi.SYS_WRITE, @intFromPtr(bytes.ptr), bytes.len));
+    const result = try abi.decode(invoke(abi.SYS_WRITE, @intCast(@intFromPtr(bytes.ptr)), @intCast(bytes.len)));
     return @intCast(result);
 }
 
