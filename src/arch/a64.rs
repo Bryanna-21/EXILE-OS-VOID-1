@@ -417,7 +417,13 @@ pub fn remove_user_image_table(slot: usize) -> Result<(), &'static str> {
         }
         (*(&raw mut SPACES))[slot].l2.0[index] = 0;
         pointers[slot] = core::ptr::null_mut();
-        asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+        asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack)
+        );
     }
     Ok(())
 }
