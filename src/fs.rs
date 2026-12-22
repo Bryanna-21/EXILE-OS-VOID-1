@@ -75,7 +75,7 @@ impl<D: BlockDevice> NebulaFs<D> {
             || recorded_sectors < DATA_START + (MAX_FILES as u64 * 4) {
             return Err(FsError::CorruptMetadata);
         }
-        let fs = Self { device };
+        let mut fs = Self { device };
         for slot in 0..MAX_FILES { let _ = fs.read_record(slot)?; }
         Ok(fs)
     }
@@ -168,7 +168,10 @@ impl<D: BlockDevice> NebulaFs<D> {
 
     fn write_record(&mut self, slot: usize, record: &[u8; RECORD_BYTES]) -> Result<(), FsError<D::Error>> {
         let mut value = *record;
-        if value[0] == USED { value[32..36].copy_from_slice(&checksum(&value[..32]).to_le_bytes()); }
+        if value[0] == USED {
+            let record_checksum = checksum(&value[..32]);
+            value[32..36].copy_from_slice(&record_checksum.to_le_bytes());
+        }
         let sector_no = INODE_START + (slot / RECORDS_PER_SECTOR) as u64;
         let mut sector = [0u8; SECTOR_SIZE];
         self.device.read_sector(sector_no, &mut sector).map_err(FsError::Device)?;
