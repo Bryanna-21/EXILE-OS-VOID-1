@@ -262,7 +262,10 @@ pub fn user_stack(slot: usize) -> (u64, u64) {
     (base, base + PAGE)
 }
 pub fn user_data_window() -> (u64, u64) {
-    (sym(&raw const __user_data_start), sym(&raw const __user_data_end))
+    (
+        sym(&raw const __user_data_start),
+        sym(&raw const __user_data_end),
+    )
 }
 
 pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
