@@ -108,6 +108,10 @@ fn cells(b: &[u8], n: u32) -> Option<(u64, usize)> {
     Some((v, n as usize * 4))
 }
 
+fn one_cell(data: &[u8]) -> Option<u32> {
+    if data.len() == 4 { be32(data, 0) } else { None }
+}
+
 fn be64(b: &[u8], off: usize) -> Option<u64> {
     Some(((be32(b, off)? as u64) << 32) | be32(b, off.checked_add(4)?)? as u64)
 }
@@ -412,7 +416,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 let pname = cstr(strs, nameoff).ok_or(FdtError::BadPropertyName)?;
                 if depth == 1 {
                     if pname == b"#address-cells" {
-                        addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                        addr_cells = one_cell(data).ok_or(FdtError::Truncated)?;
                         root_addr_cells = addr_cells;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
