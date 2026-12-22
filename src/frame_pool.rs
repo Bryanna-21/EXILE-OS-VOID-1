@@ -333,13 +333,14 @@ impl<'a> FramePool<'a> {
             return Ok(());
         }
         let rounded_start = lo & !(PAGE - 1);
-        let rounded_end = hi
-            .checked_add(PAGE - 1)
-            .ok_or(PoolError::InvalidRegion)?
-            & !(PAGE - 1);
-        if self.lease_store.entries.iter().flatten().any(|entry| {
-            entry.address >= rounded_start && entry.address < rounded_end
-        }) {
+        let rounded_end = hi.checked_add(PAGE - 1).ok_or(PoolError::InvalidRegion)? & !(PAGE - 1);
+        if self
+            .lease_store
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.address >= rounded_start && entry.address < rounded_end)
+        {
             return Err(PoolError::Owned);
         }
         self.add_reserved_range(rounded_start, rounded_end)?;
