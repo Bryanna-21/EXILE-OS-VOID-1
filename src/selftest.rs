@@ -315,6 +315,28 @@ pub extern "C" fn supervisor(_: usize) {
     check("200 yields return and time is monotonic", ticks() >= before);
     let v = arch::psci(psci_conduit(), 0x8400_0000);
     check("PSCI_VERSION reports >= 1.0", v != u32::MAX && v >> 16 >= 1);
+    let init_result = if let Some(pid) = crate::kernel::spawn_embedded_init() {
+        kprintln!("init: spawned Zig userspace PID {:#x}", pid);
+        let parent = sched().current;
+        let mut result = None;
+        for _ in 0..1000 {
+            match crate::kernel::wait_child(parent, pid) {
+                Some(0) => sleep(1),
+                Some(value) => {
+                    result = Some(value);
+                    break;
+                }
+                None => break,
+            }
+        }
+        result
+    } else {
+        None
+    };
+    check(
+        "embedded Zig init ELF executes in user mode and exits cleanly",
+        init_result == Some(EXITED),
+    );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
     kprintln!("-- done: {p} passed, {f} failed --");
     kprintln!(
