@@ -45,7 +45,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: zig-userspace-${{ github.ref }}
@@ -67,18 +67,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install ELF inspection tools
         run: sudo apt-get update && sudo apt-get install --yes llvm
-      - name: Format Zig sources and commit formatter changes
-        shell: bash
-        run: |
-          set -euo pipefail
-          zig fmt build.zig zig
-          if ! git diff --quiet -- build.zig zig; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add build.zig zig
-            git commit -m "U4-U6: apply Zig formatter"
-            git push
-          fi
       - name: Check Zig formatting
         run: zig fmt --check build.zig zig
       - name: Run Zig ABI and runtime tests
