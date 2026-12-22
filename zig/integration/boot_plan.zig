@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const Service = enum(u8) { kernel_handoff, userspace_init, service_manager, device_services, storage, graphics, input, network, app_runtime, system_ui, launcher, settings, file_manager, terminal, monitor };
-pub const max_services: usize = @typeInfo(Service).@"enum".fields.len;
+pub const max_services: usize = 15;
 pub const Error = error{ DuplicateService, MissingDependency, DependencyCycle, OutputTooSmall };
 const Node = struct { present: bool = false, dependencies: u32 = 0 };
 pub const Plan = struct {
