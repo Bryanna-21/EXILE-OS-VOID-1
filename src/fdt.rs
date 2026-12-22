@@ -139,7 +139,7 @@ enum DeviceKind {
 #[derive(Clone, Copy)]
 struct PendingDevice {
     kind: Option<DeviceKind>,
-    reg: [u8; 16],
+    reg: [u8; 128],
     reg_len: usize,
     irq: Option<u32>,
     interrupt_parent: Option<u32>,
@@ -390,8 +390,11 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             device.reg_len = data.len();
                         }
                         b"status" => {
-                            if !matches!(data, b"okay\0" | b"ok\0" | b"disabled\0") { return Err(FdtError::BadHeader); }
-                            device.enabled = data == b"okay\0" || data == b"ok\0";
+                            device.enabled = match cstr(data, 0) {
+                                Some(b"okay") | Some(b"ok") => true,
+                                Some(b"disabled") | Some(b"reserved") | Some(b"fail") => false,
+                                _ => return Err(FdtError::BadHeader),
+                            };
                         }
                         _ => {}
                     }
