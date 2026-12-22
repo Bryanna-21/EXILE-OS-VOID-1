@@ -20,6 +20,6 @@ Syscall buffers now pass both the existing range policy and per-page translation
 
 ## Validation
 
-The ABI version/constants check, Rust host tests, dual-architecture kernel build and QEMU Zig-init path are the current baseline. Invalid pointer, permission, overflow and cross-page tests are being expanded.
+The ABI version/constants check, Rust host tests, dual-architecture kernel build and QEMU Zig-init path passed in runs `51146523465`, `51146523440` and `51146523442`. Zig userspace U1 passed in run `51146523448`. Invalid pointer, permission, overflow and cross-page tests are being expanded.
 
 **Status:** Partially implemented; ABI v1 exists, but K5 is not complete.
