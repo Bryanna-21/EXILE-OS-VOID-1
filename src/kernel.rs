@@ -442,10 +442,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 for i in 0..a1 {
                     // SAFETY: the whole range was validated against the caller's mappings.
                     let b = unsafe { core::ptr::read_volatile((a0 + i) as usize as *const u8) };
-                    if b == b'\\n' {
-                        virt::uart_put(b'\\r');
+                    if b == b'\n' {
+                        virt::uart_put(b'\r');
                     }
-                    virt::uart_put(if b == b'\\n' || (0x20..0x7f).contains(&b) {
+                    virt::uart_put(if b == b'\n' || (0x20..0x7f).contains(&b) {
                         b
                     } else {
                         b'?'
