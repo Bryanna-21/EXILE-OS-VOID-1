@@ -8,6 +8,7 @@ pub mod frame;
 pub mod frame_pool;
 pub mod fs;
 pub mod handles;
+pub mod heap;
 pub mod interrupt;
 pub mod ipc;
 pub mod process;
