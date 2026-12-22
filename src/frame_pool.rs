@@ -236,7 +236,8 @@ impl<'a> FramePool<'a> {
         }
         self.lease_store.entries[slot] = None;
         self.lease_store.active -= 1;
-        self.lease_store.generations[slot] = self.lease_store.generations[slot].wrapping_add(1).max(1);
+        self.lease_store.generations[slot] =
+            self.lease_store.generations[slot].wrapping_add(1).max(1);
         if !self
             .leases
             .iter()
@@ -249,7 +250,8 @@ impl<'a> FramePool<'a> {
     }
 
     pub fn lease_count(&self, address: u64) -> usize {
-        self.lease_store.entries
+        self.lease_store
+            .entries
             .iter()
             .flatten()
             .filter(|entry| entry.address == address)
@@ -364,16 +366,16 @@ mod tests {
         let (mut bits, mut managed, mut reserved) = ([0; 2], [0; 2], [0; 2]);
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 3 * PAGE), (0x6000, 2 * PAGE)];
-        let mut pool =
-            FramePool::new(
-                &mut bits,
-                &mut managed,
-                &mut reserved,
-                &mut lease_store,
-                0x1000,
-                8,
-                &banks,
-            ).unwrap();
+        let mut pool = FramePool::new(
+            &mut bits,
+            &mut managed,
+            &mut reserved,
+            &mut lease_store,
+            0x1000,
+            8,
+            &banks,
+        )
+        .unwrap();
         assert_eq!(pool.free_frames(), 5);
         let mut allocated = [0; 5];
         for address in &mut allocated {
@@ -503,7 +505,8 @@ mod tests {
                 0x1000,
                 8,
                 &[],
-            ).err(),
+            )
+            .err(),
             Some(PoolError::BitmapTooSmall)
         );
     }
