@@ -571,8 +571,8 @@ pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &
         if table.is_null() {
             return Err("user page table is not installed");
         }
-        let physical = pt32::unmap_page(&mut (*table).0, index)
-            .map_err(|_| "user ELF page is not mapped")?;
+        let physical =
+            pt32::unmap_page(&mut (*table).0, index).map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
         Ok(physical as u64)
     }
@@ -717,11 +717,7 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                 *entry = if base < RAM_BASE {
                     pt32::section(base as u32, Kind::Device)
                 } else if user_window {
-                    if n == 0 {
-                        0
-                    } else {
-                        0
-                    }
+                    0
                 } else if base == RAM_BASE {
                     pt32::table(l2.as_ptr() as usize as u32)
                 } else if range_contains32(banks, base, MIB)
