@@ -455,6 +455,26 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                     kprintln!("virtio-blk: sector 0 read failed: {:?}", error)
                                 }
                             }
+                            if capacity > 1 {
+                                const WRITE_MARKER: &[u8] = b"NEBULA-VIRTIO-WRITE-OK";
+                                let mut payload = [0u8; 512];
+                                payload[..WRITE_MARKER.len()].copy_from_slice(WRITE_MARKER);
+                                let mut verify = [0u8; 512];
+                                match crate::virtio_blk::write_sector(1, &payload) {
+                                    Ok(()) => match crate::virtio_blk::read_sector(1, &mut verify) {
+                                        Ok(()) if &verify[..WRITE_MARKER.len()] == WRITE_MARKER => {
+                                            kprintln!("virtio-blk: sector 1 write/readback OK");
+                                        }
+                                        Ok(()) => kprintln!("virtio-blk: sector 1 write/readback mismatch"),
+                                        Err(error) => kprintln!(
+                                            "virtio-blk: sector 1 readback failed: {:?}", error
+                                        ),
+                                    },
+                                    Err(error) => kprintln!(
+                                        "virtio-blk: sector 1 write failed: {:?}", error
+                                    ),
+                                }
+                            }
                         }
                         Err(error) => {
                             kprintln!("virtio-blk: initialization failed: {:?}", error)
