@@ -40,7 +40,6 @@ pub fn table(l2: u32) -> u32 {
     (l2 & 0xffff_fc00) | 0b01
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapError {
     IndexOutOfRange,
@@ -118,9 +117,18 @@ mod dynamic_table_tests {
     #[test]
     fn rejects_conflicts_alignment_and_address_width() {
         let mut entries = [0u32; 1];
-        assert_eq!(map_page(&mut entries, 0, 0x1001, Kind::UserData), Err(MapError::Unaligned));
-        assert_eq!(map_page(&mut entries, 0, 0x1_0000_0000, Kind::UserData), Err(MapError::AddressOutOfRange));
+        assert_eq!(
+            map_page(&mut entries, 0, 0x1001, Kind::UserData),
+            Err(MapError::Unaligned)
+        );
+        assert_eq!(
+            map_page(&mut entries, 0, 0x1_0000_0000, Kind::UserData),
+            Err(MapError::AddressOutOfRange)
+        );
         map_page(&mut entries, 0, 0x2000, Kind::UserData).unwrap();
-        assert_eq!(map_page(&mut entries, 0, 0x3000, Kind::UserData), Err(MapError::AlreadyMapped));
+        assert_eq!(
+            map_page(&mut entries, 0, 0x3000, Kind::UserData),
+            Err(MapError::AlreadyMapped)
+        );
     }
 }
