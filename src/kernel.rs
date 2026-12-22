@@ -803,13 +803,16 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let sector_bytes = 512u64;
+        kprintln!("syscall: block-read pid={:#x} sector={} dst={:#x}", process_id(slot), a0, a1);
         if !uaccess::range_ok_limit(a1, sector_bytes, &writable_user_ranges(slot), sector_bytes) {
+            kprintln!("syscall: block-read rejected user range");
             fr.set_ret(ERR);
             return f;
         }
         let mut sector = [0u8; 512];
         let read = locked(|| crate::virtio_blk::read_sector(a0, &mut sector));
         if read.is_ok() {
+            kprintln!("syscall: block-read completed");
             // SAFETY: the full 512-byte destination was validated against this process's
             // writable mappings above; the temporary sector buffer is kernel-owned.
             unsafe {
@@ -821,6 +824,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             }
             fr.set_ret(sector_bytes);
         } else {
+            kprintln!("syscall: block-read failed: {:?}", read.err());
             fr.set_ret(ERR);
         }
         return f;
