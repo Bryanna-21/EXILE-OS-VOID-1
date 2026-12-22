@@ -12,6 +12,11 @@ pub enum FdtError {
     Truncated,
     BadToken,
     NoMemory,
+    BadVersion,
+    OverlappingBlocks,
+    BadNesting,
+    TooManyRegions,
+    AddressOverflow,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -29,6 +34,15 @@ pub enum GicKind {
 }
 
 pub const MAX_VIRTIO_MMIO: usize = 8;
+pub const MAX_MEMORY_BANKS: usize = 8;
+pub const MAX_RESERVED_REGIONS: usize = 32;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct MemoryRegion { pub base: u64, pub size: u64 }
+
+impl MemoryRegion {
+    pub fn end(self) -> Option<u64> { self.base.checked_add(self.size) }
+}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct VirtioMmio {
@@ -41,6 +55,10 @@ pub struct VirtioMmio {
 pub struct BootInfo {
     pub mem_base: u64,
     pub mem_size: u64,
+    pub memory_banks: [Option<MemoryRegion>; MAX_MEMORY_BANKS],
+    pub memory_count: usize,
+    pub reserved_regions: [Option<MemoryRegion>; MAX_RESERVED_REGIONS],
+    pub reserved_count: usize,
     pub cpus: u32,
     pub psci: PsciConduit,
     pub gic: GicKind,
@@ -72,6 +90,10 @@ fn cells(b: &[u8], n: u32) -> Option<(u64, usize)> {
         v = (v << 32) | be32(b, i * 4)? as u64;
     }
     Some((v, n as usize * 4))
+}
+
+fn be64(b: &[u8], off: usize) -> Option<u64> {
+    Some(((be32(b, off)? as u64) << 32) | be32(b, off.checked_add(4)?)? as u64)
 }
 
 fn cstr(b: &[u8], off: usize) -> Option<&[u8]> {
