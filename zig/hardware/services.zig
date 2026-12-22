@@ -2,7 +2,7 @@ const std = @import("std");
 const devices = @import("device.zig");
 
 pub const max_services: usize = 16;
-pub const Error = error{ EmptyName, DuplicateName, CapacityExceeded, UnknownDependency, DependencyNotReady, InvalidState };
+pub const Error = error{ EmptyName, DuplicateName, CapacityExceeded, UnknownDependency, DuplicateDependency, DependencyNotReady, InvalidState };
 pub const State = enum { registered, starting, running, stopped, failed };
 const Slot = struct { name: []const u8, deps: u32, state: State = .registered, device_id: ?u32 = null };
 
@@ -20,7 +20,7 @@ pub const Manager = struct {
         for (dependencies) |dep| {
             if (dep >= self.count or self.slots[dep] == null) return error.UnknownDependency;
             const bit = @as(u32, 1) << @intCast(dep);
-            if ((mask & bit) != 0) return error.UnknownDependency;
+            if ((mask & bit) != 0) return error.DuplicateDependency;
             mask |= bit;
         }
         const id: u8 = @intCast(self.count);
