@@ -33,7 +33,7 @@ pub const Surface = struct {
         if (left >= right or top >= bottom) return;
         const c = normalize(self.format, color);
         for (@as(usize, @intCast(top))..@as(usize, @intCast(bottom))) |row|
-            @memset(self.pixels[row * @as(usize, self.stride) + @as(usize, @intCast(left)) .. row * self.stride + @as(usize, @intCast(right))], c);
+            @memset(self.pixels[row * @as(usize, self.stride) + @as(usize, @intCast(left)) .. row * @as(usize, self.stride) + @as(usize, @intCast(right))], c);
     }
 
     pub fn blit(self: *Surface, source: *const Surface, dst_x: i32, dst_y: i32) void {
@@ -43,7 +43,7 @@ pub const Surface = struct {
             for (0..source.width) |sx| {
                 const dx = @as(i64, dst_x) + @as(i64, @intCast(sx));
                 if (dx < 0 or dx >= @as(i64, self.width)) continue;
-                const src = source.pixels[sy * source.stride + sx];
+                const src = source.pixels[sy * @as(usize, source.stride) + sx];
                 self.pixels[@as(usize, @intCast(dy)) * @as(usize, self.stride) + @as(usize, @intCast(dx))] = normalize(self.format, src);
             }
         }
