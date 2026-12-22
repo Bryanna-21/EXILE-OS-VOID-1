@@ -1,110 +1,69 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-K1 merged into main at 3e3fee4afc1bec829e1533000262e707b066a244.
-K2–K8 implementation branch: kernel/k2-k8-complete-kernel-foundation (based on that main HEAD).
-Policy: Rust remains the kernel language. Assembly is limited to CPU entry, exception vectors and context-switch primitives. Zig remains outside the kernel.
+**Verified main base for this programme:** `16b91784d0c4b12752161edeb9e9d618c36f8d82`  
+**Implementation branch:** `kernel/k2-k8-accelerated-completion`
 
-## K0 — Gap assessment (current)
-Inventory source, assembly, linkers, tests, scripts, CI and docs. Classify evidence honestly. Produce the three K0 documents. Exit only when the inventory and dependency order are reviewed; no implementation is implied.
+Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
-## K1 — Boot and architecture foundations (implementation in progress on kernel/k1-boot-architecture-foundations)
-Scope:
-- Define explicit AArch64 and ARMv7-A boot contracts, DTB input registers and supported EL transitions.
-- Separate CPU feature discovery, early console, architecture setup and platform discovery.
-- Harden FDT handoff and reserved-region handling before memory ownership transfer. Current branch validates the DTB pointer before slice construction, checks header/block layout, and exposes bounded memory/reservation records; multi-bank allocation remains deferred to K2.
-- Define cache-line-aligned per-CPU records and secondary CPU offline topology groundwork; keep SMP disabled. No secondary-core startup is enabled.
-- Retain current QEMU boot path as fallback.
+## K1 — Boot and architecture foundations
 
-Primary files: src/arch/a64_boot.S, src/arch/a32_boot.S, src/arch/a64.rs, src/arch/a32.rs, src/fdt.rs, src/kernel.rs and linker scripts.
-Verification: both targets assemble/link/boot; EL1/EL2 and SVC/HYP paths; malformed/overlap/reserved DTB tests; no false success marker. K1 exit is not met until final branch CI and both QEMU regressions pass.
+K1 and its FDT/boot-contract hardening are present in the verified main baseline. AArch64 and ARMv7-A QEMU boot paths remain the supported integration baseline. Secondary CPU execution remains disabled.
 
-## K2 — Memory management (in progress)
-Implemented slice: managed frame pool with usable-bank membership, boot-reservation tracking, discontiguous-range unit coverage, and kernel boot integration. See K2-MEMORY-MANAGEMENT.md. This does not yet complete dynamic VM, page-table ownership, heap, reference counting or fault-safe user access. The boot MMU still requires one contiguous RAM bank.
+## K2 — Dynamic memory management (partially implemented)
 
-Remaining scope:
-- Represent multiple RAM banks and reserved regions.
-- Add explicit frame ownership/reservation APIs and harden arithmetic.
-- Add dynamic page-table allocation, map/unmap/protect, translation permissions and TLB maintenance.
-- Add kernel heap only after allocator/mapping lifecycle is reliable.
-- Add process address-space construction/destruction and rollback.
-- Add guard pages and enforce W^X on both architectures.
+Implemented in this branch:
+- Managed frame-pool reservations and usable-page membership.
+- Generational owner-bound frame leases, including shared lease lifetime and final-release reclamation.
+- Process ELF frames allocated/released through owner leases.
+- Checked AArch64 and ARMv7-A leaf mapping, walk, unmap and permission-update helpers, wired into user ELF page mapping with TLB invalidation.
+- Page-by-page user-buffer mapping/permission checks and bounded kernel copy-in/copy-out for current syscall buffers.
 
-Primary files: src/frame.rs, src/pt.rs, src/pt32.rs, architecture MMU code and src/kernel.rs.
-Verification: boundary/overflow/exhaustion tests; page-table walk/mapping tests; permission matrix; map/unmap/reuse; isolation; QEMU stress and allocation-failure injection.
+Remaining:
+- Multi-bank boot mapping and allocator handoff.
+- Dynamic page-table allocation/reclamation and general address-space creation/destruction.
+- Kernel heap, guard pages, full page-table ownership and exception-fixup-safe user copies.
+- General shared-memory mappings and allocation-pressure stress.
 
-## K3 — Interrupts and timers
-Scope:
-- Define architecture-independent interrupt-controller and handler contracts.
-- Retain GICv2 for QEMU; add GICv3 distributor/redistributor support only with validated discovery and system-register access.
-- Add interrupt registration, dispatch, masking, EOI/deactivation and routing.
-- Add timer abstraction, monotonic time and missed-tick behavior.
-- Establish interrupt-safe critical-section and lock policy.
+See K2-MEMORY-MANAGEMENT.md.
 
-Primary files: src/virt.rs, src/fdt.rs, src/kernel.rs and architecture files.
-Verification: GICv2 regression; GICv3 QEMU tests where supported; spurious/shared IRQ tests; timer accuracy and interrupt-storm stress. GICv3 is not complete until exercised.
+## K3 — Interrupts and timers (partially implemented)
 
-## K4 — Multitasking
-Scope:
-- Separate process and thread objects, lifecycle, kernel stacks and per-CPU state.
-- Specify context-switch contracts and register-preservation tests.
-- Add synchronization primitives, wait queues and scheduler preemption rules.
-- Enable SMP only after per-CPU interrupt and synchronization prerequisites.
-- Ensure deterministic cleanup on exit and partial construction.
+Added a bounded interrupt registry, GICv2 SPI enable/disable, monotonic time conversion, deadline queue and deferred-work queue. Kernel trap dispatch uses the registry for non-timer IRQs. GICv3, callback-driven deadline wakeups, a dedicated deferred worker, FIQ policy and SMP-safe routing remain outstanding.
 
-Primary files: src/sched.rs, src/kernel.rs and architecture trap/context code.
-Verification: scheduler property/stress tests, slot reuse, register preservation, preemption, sleep/wake, and race tests before SMP defaults.
+See K3-INTERRUPT-TIMER-SUBSYSTEM.md.
 
-## K5 — Kernel interfaces
-Scope:
-- Version and document the syscall ABI for Zig userspace.
-- Add validated syscall dispatch and structured errors.
-- Implement fault-safe copyin/copyout using address-space metadata and fault recovery.
-- Add process/thread, time, memory and resource calls as backing services land.
-- Define handles, ownership and permission checks.
+## K4 — Multitasking and synchronization (partially implemented)
 
-Primary files: src/kernel.rs, src/uaccess.rs, architecture syscall entry code and docs/kernel ABI specifications.
-Verification: both-architecture ABI conformance; invalid number/argument/pointer tests; overflow/cross-boundary cases; separately built userspace caller.
+Existing architecture context switching, fixed-slot preemption, process IDs, ELF process lifecycle and cleanup remain. Scheduler state now includes blocked/wake and priority controls with host tests. General wait queues, mutexes, spinlocks, blocking IPC/wait integration and SMP are not complete.
 
-## K6 — Essential drivers
-Scope:
-- Put QEMU PL011/GIC behind explicit driver/HAL interfaces.
-- Add device discovery and driver matching.
-- Prioritize serial and timer, then storage/block foundations, display/framebuffer and input.
-- Isolate SoC drivers and require a selected physical target plus hardware documentation.
-- Do not infer phone support from QEMU models.
+See K4-MULTITASKING.md.
 
-Primary files: src/virt.rs, src/fdt.rs and new src/hal/ and src/drivers/ modules.
-Verification: QEMU device tests, MMIO model tests where useful, error/timeout tests, separate physical-device validation.
+## K5 — Syscall ABI and kernel services (partially implemented)
 
-## K7 — Security and isolation
-Scope:
-- Enforce privilege boundaries, process address-space separation and W^X.
-- Add capability/permission model and resource validation.
-- Add kernel/user stack protection, guarded mappings and safe user-memory APIs.
-- Define fault containment and panic policy; audit unsafe code.
-- Evaluate ASIDs, KASLR and architecture mitigations without claiming absent protections.
+ABI v1, process spawn/wait, bounded IPC, handles, one-page data mapping and block sector read/write syscall numbers exist. Syscall user buffers now receive page-by-page permission checks and bounded copy-in/copy-out. A complete capability syscall family, blocking IPC, exception-table fault recovery and complete Zig ABI contract remain outstanding.
 
-Verification: negative permission/isolation tests, syscall fuzz/property tests, fault injection, static analysis and independent review.
+See K5-SYSCALL-AND-KERNEL-ABI.md.
 
-## K8 — Integration and reliability
-Scope:
-- Integrate Zig userspace against the versioned Rust syscall ABI.
-- Run end-to-end boot, memory, scheduler, interrupt, driver and fault regressions.
-- Add long-running and resource-pressure tests.
-- Maintain reproducible artifacts and an explicit hardware support matrix.
+## K6 — Driver framework and devices (partially implemented)
 
-Verification: hosted CI for host/AArch64/ARMv7-A; QEMU boot/runtime; stress; ELF/raw images/map files/serial logs and hashes; physical-device tests for every claimed device.
+PL011, GICv2, architectural timer and VirtIO block sector reads are used on QEMU virt. A block sector write path exists but still needs a QEMU read-back regression. Network, GPU and input are discovery-only. A generic driver lifecycle, DMA ownership, request queues, mounted filesystem, network packet I/O and display/input delivery remain outstanding.
 
-## CI and release gates
+See K6-DRIVER-FRAMEWORK.md.
 
-Every implementation branch and pull request should run formatting, host tests, Clippy with warnings denied, AArch64 compile/link, ARMv7-A compile/link, linker/header validation, QEMU boot/runtime tests and artifact upload.
+## K7 — Security and isolation (partially implemented)
 
-Compilation is not boot. QEMU boot is not physical hardware verification. Every report must state which layer passed.
+ELF W^X checks, page-kind permissions, owner-bound frame leases, generational handles and per-page syscall buffer permission checks are present. Driver sandboxing, DMA/IOMMU policy, full capability enforcement, guard pages, fault fixups and systematic fuzz/fault campaigns remain outstanding.
 
-## Branch discipline
-- Work only on the dedicated Rust-kernel branch.
-- Do not modify or merge main without explicit authorization.
-- Do not modify migration/zig-dual-arch-foundation.
-- Make small coherent commits; update roadmap and dependency map as dependencies change.
-- Keep fallback paths until replacement passes CI and runtime regression.
-- A milestone is complete only when implementation, tests, documentation and CI evidence exist.
+See K7-SECURITY-AND-ISOLATION.md.
+
+## K8 — Integration and qualification (not complete)
+
+Existing Rust/Zig hosted workflows and QEMU boot tests remain enabled. Full-system storage write, network, display, input, process/thread/IPC stress, failure recovery and physical-device qualification are not complete. No production-readiness claim is made.
+
+See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
+
+## CI and branch policy
+
+Every milestone must pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
+
+Keep K2/K3 contracts compatible, then validate K4 before widening K5/K6 integration. Do not enable SMP. Do not merge without explicit user authorization. Preserve the existing U-series/R-series work and report only tested functionality.
