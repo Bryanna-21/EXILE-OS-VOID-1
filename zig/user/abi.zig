@@ -1,0 +1,36 @@
+/// ABI currently implemented by the Rust kernel (src/kernel.rs).
+/// Keep these values synchronized with the kernel's SYS_* constants.
+pub const version: u32 = 1;
+pub const SYS_YIELD: u64 = 1;
+pub const SYS_SLEEP: u64 = 2;
+pub const SYS_EXIT: u64 = 3;
+pub const SYS_TICKS: u64 = 4;
+pub const SYS_WRITE: u64 = 5;
+pub const ERR: u64 = 0xffff_ffff_ffff_ffff;
+pub const MAX_WRITE: usize = 128;
+
+pub const Error = error{
+    InvalidLength,
+    KernelRejected,
+};
+
+pub fn decode(result: u64) Error!u64 {
+    if (result == ERR) return error.KernelRejected;
+    return result;
+}
+
+test "kernel ABI syscall numbers remain stable" {
+    const std = @import("std");
+    try std.testing.expectEqual(@as(u64, 1), SYS_YIELD);
+    try std.testing.expectEqual(@as(u64, 2), SYS_SLEEP);
+    try std.testing.expectEqual(@as(u64, 3), SYS_EXIT);
+    try std.testing.expectEqual(@as(u64, 4), SYS_TICKS);
+    try std.testing.expectEqual(@as(u64, 5), SYS_WRITE);
+    try std.testing.expectEqual(@as(usize, 128), MAX_WRITE);
+}
+
+test "kernel error sentinel is decoded" {
+    const std = @import("std");
+    try std.testing.expectError(error.KernelRejected, decode(ERR));
+    try std.testing.expectEqual(@as(u64, 7), try decode(7));
+}
