@@ -490,6 +490,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let parent = sched().current;
         match wait_child(parent, a0) {
+            Some(0) => {
+                fr.set_ret(0);
+                return reschedule(f);
+            }
             Some(result) => fr.set_ret(result),
             None => {
                 kprintln!("process: wait rejected parent slot {} pid {:#x}, child pid {:#x}", parent, process_id(parent), a0);
@@ -553,6 +557,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(message.len as u64);
         } else {
             fr.set_ret(0);
+            return reschedule(f);
         }
         return f;
     }
