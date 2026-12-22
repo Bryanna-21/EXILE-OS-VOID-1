@@ -123,9 +123,16 @@ pub fn privilege() -> u64 {
 
 
 pub fn required_features_ok() -> bool {
-    // The ARMv7-A target establishes the A-profile/MMU contract; CNTFRQ is
-    // the optional architectural facility this kernel actively depends on.
-    timer_freq() >= 100
+    let pfr1: u32;
+    let mmfr0: u32;
+    // SAFETY: ARMv7 identification registers are read-only in privileged mode.
+    unsafe {
+        asm!("mrc p15, 0, {0}, c0, c1, 1", out(reg) pfr1, options(nomem, nostack));
+        asm!("mrc p15, 0, {0}, c0, c1, 4", out(reg) mmfr0, options(nomem, nostack));
+    }
+    let generic_timer = (pfr1 >> 16) & 0xf != 0;
+    let vmsa_mmu = mmfr0 & 0xf != 0;
+    generic_timer && vmsa_mmu && timer_freq() >= 100
 }
 
 pub fn hardware_cpu_id() -> u64 {
