@@ -142,3 +142,16 @@ pub fn permits(desc: u32, write: bool) -> bool {
     let ap = ((desc >> 4) & 0b11) | (((desc >> 9) & 1) << 2);
     ap & 0b11 == 0b11 && (!write || ap & 0b100 == 0)
 }
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn user_permissions_enforce_read_only_text_and_kernel_separation() {
+        assert!(permits(small_page(0x1000, Kind::UserData), true));
+        assert!(permits(small_page(0x2000, Kind::UserText), false));
+        assert!(!permits(small_page(0x2000, Kind::UserText), true));
+        assert!(!permits(small_page(0x3000, Kind::Data), false));
+    }
+}
