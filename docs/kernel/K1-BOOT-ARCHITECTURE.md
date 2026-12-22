@@ -5,7 +5,7 @@ Status: **implementation in progress; not release-complete**.
 ## Implemented in this branch
 - The boot path validates the DTB pointer with checked arithmetic before constructing a raw slice. It requires 8-byte alignment, a bounded FDT size, containment in the currently supported RAM window, and no overlap with the linked kernel image.
 - The validation logic is host-testable in `src/boot.rs`.
-- The FDT reader now checks supported header versions, block bounds and overlap, reservation-map termination, token alignment, nesting depth, property-name string boundaries, and bounded RAM-bank/reservation capacities.
+- The FDT reader now checks supported header versions, block bounds and overlap, reservation-map termination, token alignment, nesting depth, property-name string boundaries, exact single-cell property widths, and bounded RAM-bank/reservation capacities. It discovers CPU hardware IDs and GIC phandle/interrupt-cell metadata, associates device IRQ tuples with the declared interrupt parent, and validates device compatible/status strings.
 - Multiple RAM banks and reserved ranges are represented explicitly by the parser. The current architecture MMU and bitmap allocator still accept one contiguous RAM bank; boot rejects a multi-bank description instead of silently treating it as contiguous.
 - Firmware reservation-map entries and `/reserved-memory` ranges are passed to the existing allocator's reserve operation.
 - Fixed-size per-CPU state and explicit offline secondary CPU records exist as groundwork. K1 does not release secondary CPUs.
@@ -17,8 +17,8 @@ Status: **implementation in progress; not release-complete**.
 
 ## Current limitations
 - The allocator and static identity maps remain single-bank and QEMU-virt oriented. Multiple RAM banks are detected but deliberately rejected by the boot path until K2 supplies multi-region allocation and mapping.
-- FDT interrupt-parent/phandle routing is not yet a complete generic interrupt topology. GICv3 remains explicitly unsupported.
-- CPU feature probing is limited to requirements already exercised by the current architecture setup and timer-frequency check; no phone-SoC feature matrix is claimed.
+- Interrupt-parent/phandle discovery is groundwork for the currently supported GICv2 path, not a complete generic interrupt-domain implementation. GICv3 remains explicitly unsupported.
+- CPU feature probing checks AArch64 EL1/physical-address support or ARMv7 VMSA/generic-timer presence before dependent setup; it is not a phone-SoC feature matrix.
 - Per-CPU records do not imply secondary-core startup or SMP safety.
 - QEMU regressions do not establish physical-device compatibility.
 
