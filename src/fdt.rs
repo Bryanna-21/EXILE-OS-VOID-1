@@ -257,7 +257,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         Top::Psci
                     } else if name == b"cpus" {
                         Top::Cpus
-                    } else if name.starts_with(b"intc") {
+                    } else if name.starts_with(b"intc") || name.starts_with(b"interrupt-controller") {
                         Top::Intc
                     } else if name == b"reserved-memory" {
                         reserved_memory = true;
@@ -305,10 +305,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         && let Some((size, _)) = cells(&reg[used..], size_cells)
                     {
                         match kind {
-                            DeviceKind::Pl011 if uart_base.is_none() => {
+                            DeviceKind::Pl011 if uart_base.is_none() && size != 0 => {
                                 uart_base = Some(base);
                             }
-                            DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
+                            DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO && size != 0 => {
                                 virtio[virtio_count] = Some(VirtioMmio {
                                     base,
                                     size,
@@ -422,12 +422,17 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             };
                         }
                         (Top::Intc, b"phandle") | (Top::Intc, b"linux,phandle") => {
-                            gic_phandle = be32(data, 0);
+                            let phandle = be32(data, 0).ok_or(FdtError::Truncated)?;
+                            if phandle == 0 { return Err(FdtError::BadHeader); }
+                            gic_phandle = Some(phandle);
                         }
                         (Top::Intc, b"#interrupt-cells") => {
-                            gic_interrupt_cells = be32(data, 0);
+                            let cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                            if !(1..=4).contains(&cells) { return Err(FdtError::BadHeader); }
+                            gic_interrupt_cells = Some(cells);
                         }
                         (Top::Intc, b"compatible") => {
+                            if !valid_string_list(data) { return Err(FdtError::BadHeader); }
                             if has_compat(data, b"arm,gic-v3") {
                                 gic = GicKind::V3Unsupported;
                             } else if (has_compat(data, b"arm,cortex-a15-gic")
@@ -438,6 +443,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             }
                         }
                         (Top::Device, b"compatible") => {
+                            if !valid_string_list(data) { return Err(FdtError::BadHeader); }
                             if has_compat(data, b"arm,pl011") {
                                 device.kind = Some(DeviceKind::Pl011);
                             } else if has_compat(data, b"virtio,mmio") {
@@ -450,10 +456,11 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             device.reg_len = data.len();
                         }
                         (Top::Device, b"status") => {
-                            if !matches!(data, b"okay\0" | b"ok\0" | b"disabled\0") {
-                                return Err(FdtError::BadHeader);
-                            }
-                            device.enabled = data == b"okay\0" || data == b"ok\0";
+                            device.enabled = match cstr(data, 0) {
+                                Some(b"okay") | Some(b"ok") => true,
+                                Some(b"disabled") | Some(b"reserved") | Some(b"fail") => false,
+                                _ => return Err(FdtError::BadHeader),
+                            };
                         }
                         (Top::Device, b"interrupts") if data.len() == 12 => {
                             let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
