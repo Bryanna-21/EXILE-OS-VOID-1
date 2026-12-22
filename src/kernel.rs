@@ -567,7 +567,11 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             USER_DATA_MAPPED[slot].store(true, SeqCst);
             true
         });
-        fr.set_ret(if mapped { arch::user_data_window().0 } else { ERR });
+        fr.set_ret(if mapped {
+            arch::user_data_window().0
+        } else {
+            ERR
+        });
         return f;
     }
     if n == SYS_MUNMAP {
