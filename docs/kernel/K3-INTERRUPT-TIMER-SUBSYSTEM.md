@@ -20,6 +20,6 @@
 
 ## Validation
 
-Host tests cover registration/dispatch, invalid and spurious identifiers, bounded deferred work, monotonic conversion, counter wrap, deadline ordering/cancellation and capacity. QEMU GICv2/timer regression remains the hardware-in-emulator gate.
+Host tests cover registration/dispatch, invalid and spurious identifiers, bounded deferred work, monotonic conversion, counter wrap, deadline ordering/cancellation and capacity. The GICv2/timer boot regression passed in QEMU run `51146523442` on commit `9837a21aefca475c1f9e25581c1375c2de6dedd8`.
 
 **Status:** Partially implemented; GICv2 timer operation exists, but K3 is not complete.
