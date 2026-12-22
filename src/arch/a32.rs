@@ -228,6 +228,10 @@ static mut L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
 struct UserStacks([[u8; 4096]; MAX_THREADS]);
 static mut USTACKS: UserStacks = UserStacks([[0; 4096]; MAX_THREADS]);
 
+#[repr(C, align(4096))]
+struct UserDataPages([[u8; 4096]; MAX_THREADS]);
+static mut UDATA: UserDataPages = UserDataPages([[0; 4096]; MAX_THREADS]);
+
 unsafe extern "C" {
     static __text_start: u8;
     static __text_end: u8;
@@ -235,6 +239,8 @@ unsafe extern "C" {
     static __rodata_end: u8;
     static __user_start: u8;
     static __user_end: u8;
+    static __user_data_start: u8;
+    static __user_data_end: u8;
     static __kernel_start: u8;
     static __kernel_end: u8;
 }
@@ -254,6 +260,37 @@ pub fn user_text() -> (u64, u64) {
 pub fn user_stack(slot: usize) -> (u64, u64) {
     let base = (&raw const USTACKS) as usize as u64 + slot as u64 * PAGE;
     (base, base + PAGE)
+}
+pub fn user_data_window() -> (u64, u64) {
+    (sym(&raw const __user_data_start), sym(&raw const __user_data_end))
+}
+
+pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err("invalid user address-space slot");
+    }
+    let (base, end) = user_data_window();
+    if end - base != PAGE || base < RAM_BASE || base >= RAM_BASE + MIB {
+        return Err("user data window is outside the mapped page-table region");
+    }
+    let index = ((base - RAM_BASE) / PAGE) as usize;
+    // SAFETY: the caller is operating on the current process's address space with IRQs masked.
+    unsafe {
+        let backing = core::ptr::addr_of_mut!(UDATA.0[slot]) as *mut u8;
+        let l2s = &mut *(&raw mut L2S);
+        if enabled {
+            core::ptr::write_bytes(backing, 0, PAGE as usize);
+            l2s[slot].0[index] = pt32::small_page(backing as usize as u32, Kind::UserData);
+        } else {
+            l2s[slot].0[index] = 0;
+        }
+        asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
+             zero = in(reg) 0u32, options(nostack));
+        if !enabled {
+            core::ptr::write_bytes(backing, 0, PAGE as usize);
+        }
+    }
+    Ok(())
 }
 
 /// TTBR0 value: inner/outer write-back write-allocate, shareable table walks.
@@ -276,6 +313,7 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
     let (ts, te) = (sym(&raw const __text_start), sym(&raw const __text_end));
     let (rs, re) = (sym(&raw const __rodata_start), sym(&raw const __rodata_end));
     let (us, ue) = user_text();
+    let (uds, ude) = user_data_window();
     // SAFETY: single-CPU early boot, MMU off, tables not yet visible to hardware.
     unsafe {
         let l1s = &mut *(&raw mut L1S);
@@ -297,6 +335,10 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
             let own = user_stack(n).0;
             for (p, e) in l2.iter_mut().enumerate() {
                 let pa = RAM_BASE + p as u64 * PAGE;
+                if pa >= uds && pa < ude && n != 0 {
+                    *e = 0;
+                    continue;
+                }
                 let kind = if pa >= ts && pa < te {
                     Kind::Text
                 } else if pa >= rs && pa < re {
