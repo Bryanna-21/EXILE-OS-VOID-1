@@ -470,10 +470,20 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             device.reg_len = data.len();
                         }
                         b"status" => {
-                            device.enabled = match cstr(data, 0) {
-                                Some(b"okay") | Some(b"ok") => true,
-                                Some(b"disabled") | Some(b"reserved") | Some(b"fail") => false,
-                                _ => return Err(FdtError::BadHeader),
+                            if !data.ends_with(&[0]) || data[..data.len() - 1].contains(&0) {
+                                return Err(FdtError::BadHeader);
+                            }
+                            let status = &data[..data.len() - 1];
+                            device.enabled = if status == b"okay" || status == b"ok" {
+                                true
+                            } else if status == b"disabled"
+                                || status == b"reserved"
+                                || status == b"fail"
+                                || status.starts_with(b"fail-")
+                            {
+                                false
+                            } else {
+                                return Err(FdtError::BadHeader);
                             };
                         }
                         _ => {}
@@ -572,10 +582,20 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             device.reg_len = data.len();
                         }
                         (Top::Device, b"status") => {
-                            device.enabled = match cstr(data, 0) {
-                                Some(b"okay") | Some(b"ok") => true,
-                                Some(b"disabled") | Some(b"reserved") | Some(b"fail") => false,
-                                _ => return Err(FdtError::BadHeader),
+                            if !data.ends_with(&[0]) || data[..data.len() - 1].contains(&0) {
+                                return Err(FdtError::BadHeader);
+                            }
+                            let status = &data[..data.len() - 1];
+                            device.enabled = if status == b"okay" || status == b"ok" {
+                                true
+                            } else if status == b"disabled"
+                                || status == b"reserved"
+                                || status == b"fail"
+                                || status.starts_with(b"fail-")
+                            {
+                                false
+                            } else {
+                                return Err(FdtError::BadHeader);
                             };
                         }
                         (Top::Device, b"interrupt-parent") => {
