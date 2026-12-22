@@ -6,15 +6,27 @@ pub const max_version = 15;
 pub const max_executable = 127;
 pub const Permission = enum(u8) { network = 1, display = 2, input = 4, storage = 8 };
 pub const Manifest = struct {
-    id: [max_id]u8 = [_]u8{0} ** max_id, id_len: u8 = 0,
-    name: [max_name]u8 = [_]u8{0} ** max_name, name_len: u8 = 0,
-    version: [max_version]u8 = [_]u8{0} ** max_version, version_len: u8 = 0,
-    executable: [max_executable]u8 = [_]u8{0} ** max_executable, executable_len: u8 = 0,
+    id: [max_id]u8 = [_]u8{0} ** max_id,
+    id_len: u8 = 0,
+    name: [max_name]u8 = [_]u8{0} ** max_name,
+    name_len: u8 = 0,
+    version: [max_version]u8 = [_]u8{0} ** max_version,
+    version_len: u8 = 0,
+    executable: [max_executable]u8 = [_]u8{0} ** max_executable,
+    executable_len: u8 = 0,
     permissions: u8 = 0,
-    pub fn idSlice(self: *const Manifest) []const u8 { return self.id[0..self.id_len]; }
-    pub fn nameSlice(self: *const Manifest) []const u8 { return self.name[0..self.name_len]; }
-    pub fn versionSlice(self: *const Manifest) []const u8 { return self.version[0..self.version_len]; }
-    pub fn executableSlice(self: *const Manifest) []const u8 { return self.executable[0..self.executable_len]; }
+    pub fn idSlice(self: *const Manifest) []const u8 {
+        return self.id[0..self.id_len];
+    }
+    pub fn nameSlice(self: *const Manifest) []const u8 {
+        return self.name[0..self.name_len];
+    }
+    pub fn versionSlice(self: *const Manifest) []const u8 {
+        return self.version[0..self.version_len];
+    }
+    pub fn executableSlice(self: *const Manifest) []const u8 {
+        return self.executable[0..self.executable_len];
+    }
 };
 
 fn validId(value: []const u8) bool {
@@ -26,7 +38,10 @@ fn validVersion(value: []const u8) bool {
     if (value.len == 0 or value.len > max_version) return false;
     var dots: u8 = 0;
     for (value) |c| {
-        if (c == '.') { dots += 1; continue; }
+        if (c == '.') {
+            dots += 1;
+            continue;
+        }
         if (!std.ascii.isDigit(c)) return false;
     }
     return dots == 2;

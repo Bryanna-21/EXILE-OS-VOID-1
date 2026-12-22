@@ -11,7 +11,9 @@ pub const Manager = struct {
     entries: [max_running]Entry = undefined,
     count: usize = 0,
     backend: ?Backend = null,
-    pub fn attachBackend(self: *Manager, backend: Backend) void { self.backend = backend; }
+    pub fn attachBackend(self: *Manager, backend: Backend) void {
+        self.backend = backend;
+    }
     pub fn register(self: *Manager, manifest: manifest_mod.Manifest) Error!u8 {
         for (self.entries[0..self.count]) |entry| if (@import("std").mem.eql(u8, entry.id, manifest.idSlice())) return error.DuplicateApp;
         if (self.count == max_running) return error.CapacityExceeded;
@@ -26,7 +28,10 @@ pub const Manager = struct {
         if (entry.state != .registered and entry.state != .stopped and entry.state != .crashed) return error.InvalidState;
         const backend = self.backend orelse return error.ExecutionUnavailable;
         entry.state = .launch_requested;
-        const process = backend.launch_fn(backend.context, &entry.manifest) catch { entry.state = .crashed; return error.LaunchFailed; };
+        const process = backend.launch_fn(backend.context, &entry.manifest) catch {
+            entry.state = .crashed;
+            return error.LaunchFailed;
+        };
         entry.process = process;
         entry.state = .running;
         return process;
@@ -37,11 +42,17 @@ pub const Manager = struct {
         if (entry.state != .running or entry.process == null) return error.InvalidState;
         const backend = self.backend orelse return error.ExecutionUnavailable;
         entry.state = .stopping;
-        backend.stop_fn(backend.context, entry.process.?) catch { entry.state = .crashed; return error.LaunchFailed; };
+        backend.stop_fn(backend.context, entry.process.?) catch {
+            entry.state = .crashed;
+            return error.LaunchFailed;
+        };
         entry.process = null;
         entry.state = .stopped;
     }
-    pub fn state(self: *const Manager, id: u8) ?State { if (id >= self.count) return null; return self.entries[id].state; }
+    pub fn state(self: *const Manager, id: u8) ?State {
+        if (id >= self.count) return null;
+        return self.entries[id].state;
+    }
 };
 test "runtime refuses to claim process launch without a kernel execution backend" {
     const t = @import("std").testing;

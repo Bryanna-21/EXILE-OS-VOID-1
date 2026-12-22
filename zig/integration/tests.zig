@@ -1,1 +1,3 @@
-test { _ = @import("boot_plan.zig"); }
+test {
+    _ = @import("boot_plan.zig");
+}

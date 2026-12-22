@@ -8,12 +8,18 @@ pub const Registry = struct {
         for (self.entries) |entry| if (entry) |old| {
             if (old.installed and @import("std").mem.eql(u8, old.manifest.idSlice(), manifest.idSlice())) return error.DuplicateApp;
         };
-        for (&self.entries) |*entry| if (entry.* == null) { entry.* = .{ .manifest = manifest }; return; };
+        for (&self.entries) |*entry| if (entry.* == null) {
+            entry.* = .{ .manifest = manifest };
+            return;
+        };
         return error.CapacityExceeded;
     }
     pub fn remove(self: *Registry, id: []const u8) Error!void {
         for (&self.entries) |*entry| if (entry.*) |old| {
-            if (@import("std").mem.eql(u8, old.manifest.idSlice(), id)) { entry.* = null; return; }
+            if (@import("std").mem.eql(u8, old.manifest.idSlice(), id)) {
+                entry.* = null;
+                return;
+            }
         };
         return error.AppNotFound;
     }
@@ -25,7 +31,9 @@ pub const Registry = struct {
     }
     pub fn count(self: *const Registry) usize {
         var n: usize = 0;
-        for (self.entries) |entry| if (entry != null) { n += 1; };
+        for (self.entries) |entry| if (entry != null) {
+            n += 1;
+        };
         return n;
     }
 };

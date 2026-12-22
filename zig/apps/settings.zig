@@ -8,7 +8,9 @@ const Entry = struct { key: [max_key]u8, key_len: u8, value: [max_value]u8, valu
 pub const Store = struct {
     entries: [max_entries]?Entry = [_]?Entry{null} ** max_entries,
     backend: ?Backend = null,
-    pub fn attach(self: *Store, backend: Backend) void { self.backend = backend; }
+    pub fn attach(self: *Store, backend: Backend) void {
+        self.backend = backend;
+    }
     pub fn set(self: *Store, key: []const u8, value: []const u8) Error!void {
         if (key.len == 0 or key.len > max_key or value.len > max_value) return error.InvalidKey;
         for (&self.entries) |*slot| if (slot.*) |*entry| {

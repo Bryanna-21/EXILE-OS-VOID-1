@@ -6,7 +6,9 @@ pub const ReadFn = *const fn (context: *anyopaque, path: []const u8, output: []u
 pub const Backend = struct { context: *anyopaque, list_fn: ListFn, read_fn: ReadFn };
 pub const Manager = struct {
     backend: ?Backend = null,
-    pub fn attach(self: *Manager, backend: Backend) void { self.backend = backend; }
+    pub fn attach(self: *Manager, backend: Backend) void {
+        self.backend = backend;
+    }
     pub fn list(self: *const Manager, path: []const u8, output: []Entry) Error!usize {
         var canonical: [vfs.max_path_bytes]u8 = undefined;
         const safe_path = vfs.canonicalize(path, &canonical) catch return error.InvalidPath;

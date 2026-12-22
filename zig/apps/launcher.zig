@@ -12,7 +12,9 @@ pub const Catalog = struct {
         };
         return count;
     }
-    pub fn find(self: *const Catalog, id: []const u8) ?manifest_mod.Manifest { return self.registry.find(id); }
+    pub fn find(self: *const Catalog, id: []const u8) ?manifest_mod.Manifest {
+        return self.registry.find(id);
+    }
 };
 test "launcher catalog lists registered metadata without claiming to launch processes" {
     const t = @import("std").testing;

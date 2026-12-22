@@ -14,7 +14,10 @@ pub const Provider = *const fn (context: *anyopaque) Snapshot;
 pub const Monitor = struct {
     context: ?*anyopaque = null,
     provider: ?Provider = null,
-    pub fn attach(self: *Monitor, context: *anyopaque, provider: Provider) void { self.context = context; self.provider = provider; }
+    pub fn attach(self: *Monitor, context: *anyopaque, provider: Provider) void {
+        self.context = context;
+        self.provider = provider;
+    }
     pub fn read(self: *const Monitor) ?Snapshot {
         const provider = self.provider orelse return null;
         return provider(self.context.?);

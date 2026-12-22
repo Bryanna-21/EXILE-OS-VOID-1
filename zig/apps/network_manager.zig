@@ -3,8 +3,12 @@ const types = @import("../network/types.zig");
 pub const Error = network.Error;
 pub const Manager = struct {
     service: *network.Manager,
-    pub fn interface(self: *Manager, id: u8) Error!types.Interface { return self.service.interfaceStatus(id); }
-    pub fn configure(self: *Manager, id: u8, config: network.Configuration) Error!void { return self.service.configureStatic(id, config); }
+    pub fn interface(self: *Manager, id: u8) Error!types.Interface {
+        return self.service.interfaceStatus(id);
+    }
+    pub fn configure(self: *Manager, id: u8, config: network.Configuration) Error!void {
+        return self.service.configureStatic(id, config);
+    }
 };
 test "network settings facade uses registered interface information" {
     const t = @import("std").testing;

@@ -20,7 +20,8 @@ pub fn build(b: *std.Build) void {
         b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .freestanding, .abi = .none })
     else if (std.mem.eql(u8, user_arch_name, "armv7"))
         b.resolveTargetQuery(.{ .cpu_arch = .arm, .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 }, .os_tag = .freestanding, .abi = .eabi })
-    else @panic("unsupported -Duser-arch; choose aarch64 or armv7");
+    else
+        @panic("unsupported -Duser-arch; choose aarch64 or armv7");
     const userspace = b.addExecutable(.{ .name = "nebula-init-u1", .root_source_file = b.path("zig/user/main.zig"), .target = user_target, .optimize = optimize, .linkage = .static });
     userspace.entry = .{ .symbol_name = "_start" };
     userspace.root_module.strip = false;
