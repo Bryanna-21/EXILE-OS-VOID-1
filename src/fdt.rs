@@ -428,9 +428,6 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if pos > st.len() {
                     return Err(FdtError::Truncated);
                 }
-                if nameoff != 0 && strs.get(nameoff - 1) != Some(&0) {
-                    return Err(FdtError::BadPropertyName);
-                }
                 let pname = cstr(strs, nameoff).ok_or(FdtError::BadPropertyName)?;
                 if depth == 1 {
                     if pname == b"#address-cells" {
