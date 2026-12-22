@@ -13,6 +13,7 @@ esac
 log="$(mktemp)"
 disk="$(mktemp)"
 truncate -s 16M "$disk"
+printf 'NEBULA-VIRTIO-BLOCK-OK' | dd of="$disk" bs=1 conv=notrunc status=none
 trap 'rm -f "$log" "$disk"' EXIT
 timeout 90 "${q[@]}" -display none -monitor none \
   -drive "if=none,format=raw,file=$disk,id=vd0" \
@@ -29,3 +30,4 @@ grep -q "virtio-mmio: Block" "$log"
 grep -q "virtio-mmio: Network" "$log"
 grep -q "virtio-mmio: Gpu" "$log"
 grep -q "virtio-mmio: Input" "$log"
+grep -q "virtio-blk: sector 0 read OK" "$log"
