@@ -1,6 +1,6 @@
 # Nebula Mobile Rust Kernel — K0 Gap Assessment
 
-Audit base: main at 331434c73d64f2c6a4364dca4d439074b19d4ce8
+Audit base: main at 024e2463e93d2b19d42f6c87e620748598336457 (K1 branch starting point)
 Assessment branch: kernel/k0-rust-gap-assessment
 Scope: complete recursive tree, Rust source, assembly, linkers, scripts, workflows, tests and documentation.
 This is a source and CI-record audit, not a fresh local build or physical-device validation.
@@ -118,6 +118,10 @@ Required checks for later milestones:
 - Hardware: separate device/SoC matrix; do not infer from QEMU.
 - Safety: document unsafe invariants and regression-test changes to unsafe code.
 
-## 11. Audit limitations
+## 11. K1 branch delta (in progress)
+
+The K1 branch adds checked DTB handoff validation before raw-slice creation; bounded FDT header/block/token/property validation; multi-bank and reserved-region descriptions; allocator reservation of firmware and reserved-memory ranges; explicit boot/memory/per-CPU contract types; and regression tests. The current boot allocator still rejects multiple RAM banks because the architecture mapping and allocator are single-region. The parser's interrupt-parent/phandle work and complete architectural feature discovery remain incomplete. Final CI/QEMU evidence is pending.
+
+## 12. Audit limitations
 
 This review used GitHub source and workflow metadata. It did not perform a fresh local build, QEMU run, physical-hardware test, formal verification, cache-coherency validation or independent security review.
