@@ -2,7 +2,7 @@
 use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use nebula_core::boot::{AddressRange, Architecture, BootHandoff, ExceptionLevel};
+use nebula_core::boot::{AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::{FrameAlloc, PAGE};
@@ -198,6 +198,20 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             fatal("device tree rejected");
         }
     };
+    let mut cpu_topology = CpuTopology::new(arch::hardware_cpu_id());
+    for hardware_id in info.cpu_hardware_ids.iter().flatten().copied() {
+        if hardware_id != arch::hardware_cpu_id()
+            && cpu_topology.add_secondary(hardware_id).is_err()
+        {
+            fatal("invalid or excessive CPU topology in device tree");
+        }
+    }
+    let parked_cpus = cpu_topology.iter().filter(|cpu| !cpu.boot_cpu).count();
+    kprintln!(
+        "cpu topology: boot MPIDR {:#x}; {} secondary CPUs discovered and parked (SMP disabled)",
+        arch::hardware_cpu_id(),
+        parked_cpus
+    );
     // SAFETY: single-threaded boot.
     unsafe { PSCI = info.psci };
     if let Some(base) = info.uart_base {
