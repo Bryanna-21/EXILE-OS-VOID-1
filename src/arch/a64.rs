@@ -125,7 +125,6 @@ pub fn hardware_cpu_id() -> u64 {
     value & 0x00ff_ffff
 }
 
-
 pub fn protection_ok() -> bool {
     let want = 1 | 1 << 2 | 1 << 12 | 1 << 19; // M C I WXN
     sctlr() & want == want
