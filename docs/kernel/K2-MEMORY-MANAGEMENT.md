@@ -32,7 +32,9 @@ The existing `FramePool` overlap validation remains a second line of defense. FD
 
 The existing per-slot process lifecycle and fixed 1 MiB ELF virtual window remain in place. ELF page frames and the new leaf-table frame use genuine owner-bound leases, and the current loader rolls back mappings and frame ownership on failure.
 
-A reusable general-purpose address-space object is not yet complete. General create/destroy APIs, arbitrary validated map/unmap ranges, permission transitions across arbitrary ranges, and a public shared-frame mapping interface are still required. The frame lease primitive supports multiple owners, but that alone is not a shared-memory mapping implementation. Existing process identifiers, ELF loading rules, syscall ABI v1, and userspace compatibility are preserved.
+The kernel now has internal page-level `map_shared_user_page`, `unmap_user_page`, and `protect_user_page` operations within the existing fixed ELF window. Shared mapping clones the source frame's owner-bound lease for the target process, records the target mapping, and rolls back the cloned lease if table installation or mapping fails. Teardown releases each mapping lease independently, so a shared physical frame is returned only after its final owner releases it.
+
+A reusable general-purpose address-space object is still not complete. General create/destroy APIs, arbitrary validated map/unmap ranges beyond the fixed ELF window, permission transitions across arbitrary ranges, and process/ELF lifecycle integration through a single address-space abstraction remain required. Existing process identifiers, ELF loading rules, syscall ABI v1, and userspace compatibility are preserved.
 
 ## Fault-contained user access
 
@@ -59,7 +61,8 @@ PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 
 ## Validation record
 
 - Base commit `f0fefcbf1b4b9c551e9b70cb1fb46ee87acc3c37`: Host checks and Quality passed; ARM/QEMU run on that baseline was cancelled when the implementation branch was created.
-- Implementation commit `acbb4749a472dcbfc8ca2230a1345b6b3d00f920`: Host checks run **51172682253** passed. Quality run **51172682245**, ARM build/QEMU run **51172682209**, and Zig userspace run **51172682216** were still pending/in progress at the time this record was written.
+- Implementation commit `acbb4749a472dcbfc8ca2230a1345b6b3d00f920`: Host checks run **51172682253** passed. Quality run **51172682245**, ARM build/QEMU run **51172682209**, and Zig userspace run **51172682216** did not complete before subsequent commits superseded that SHA.
+- Latest code commit before this documentation update: `2e802f1bfb14850f0436e8380bcf146e8338a09c`. Its Host checks run **51173105830**, Quality run **51173105787**, ARM build/QEMU run **51173105716**, and Zig userspace run **51173105758** were queued or in progress; none is recorded as passing here.
 - Validation references are commit-specific. A later code or documentation commit must have its own complete workflow results before it can be called green.
 
 ## Remaining K2 completion gates
