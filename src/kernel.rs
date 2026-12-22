@@ -147,10 +147,35 @@ fn fatal(why: &str) -> ! {
     poweroff()
 }
 
+fn early_console_init() {
+    virt::uart_init();
+}
+
+fn cpu_architecture_init() {
+    cpu_architecture_init();
+}
+
+fn discover_platform(blob: &[u8]) -> fdt::BootInfo {
+    match fdt::parse(blob) {
+        Ok(info) => info,
+        Err(error) => {
+            kprintln!("device tree error: {error:?}");
+            fatal("device tree rejected");
+        }
+    }
+}
+
+fn architecture_mmu_init(mem_base: u64, mem_size: u64) -> u64 {
+    match arch::mmu_enable(mem_base, mem_size) {
+        Ok(mapped) => mapped,
+        Err(error) => fatal(error),
+    }
+}
+
 // ---- boot ---------------------------------------------------------------------------
 #[unsafe(no_mangle)]
 pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
-    virt::uart_init();
+    early_console_init();
     kprintln!(
         "Nebula Mobile {} ({}) - privilege level {}",
         env!("CARGO_PKG_VERSION"),
@@ -198,13 +223,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         .unwrap_or_else(|_| fatal("device tree range rejected"));
     // SAFETY: BootHandoff checked alignment, RAM containment, bounded size and image overlap.
     let blob = unsafe { core::slice::from_raw_parts(dtb_ptr as *const u8, total as usize) };
-    let info = match fdt::parse(blob) {
-        Ok(i) => i,
-        Err(e) => {
-            kprintln!("device tree error: {e:?}");
-            fatal("device tree rejected");
-        }
-    };
+    let info = discover_platform(blob);
     let mut memory_map = MemoryHandoff::new();
     for bank in info.memory_banks.iter().flatten() {
         if memory_map.push(bank.base, bank.size, RegionKind::UsableRam).is_err() {
@@ -271,10 +290,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         kprintln!("gic: {:?}", info.gic);
         fatal("only GICv2 is supported");
     };
-    let mapped = match arch::mmu_enable(info.mem_base, info.mem_size) {
-        Ok(m) => m,
-        Err(e) => fatal(e),
-    };
+    let mapped = architecture_mmu_init(info.mem_base, info.mem_size);
     kprintln!(
         "mmu: on, {} MiB mapped; image {:#x}..{:#x}",
         mapped >> 20,
