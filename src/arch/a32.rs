@@ -211,10 +211,27 @@ unsafe fn recover_uaccess_fault(frame: &mut Frame) -> bool {
     let from_end = core::ptr::addr_of!(__uaccess_copy_from_end) as usize;
     let to_start = __uaccess_copy_to_start as *const () as usize;
     let to_end = core::ptr::addr_of!(__uaccess_copy_to_end) as usize;
+    let fault_address: u32;
+    // SAFETY: DFAR is a read-only register identifying the data-abort address.
+    unsafe {
+        asm!(
+            "mrc p15, 0, {0}, c6, c0, 0",
+            out(reg) fault_address,
+            options(nomem, nostack)
+        );
+    }
     if (from_start..from_end).contains(&pc) {
+        let expected = frame.r[1].checked_add(frame.r[4]);
+        if expected != Some(fault_address) {
+            return false;
+        }
         frame.pc = core::ptr::addr_of!(__uaccess_copy_from_fixup) as usize as u32;
         true
     } else if (to_start..to_end).contains(&pc) {
+        let expected = frame.r[0].checked_add(frame.r[4]);
+        if expected != Some(fault_address) {
+            return false;
+        }
         frame.pc = core::ptr::addr_of!(__uaccess_copy_to_fixup) as usize as u32;
         true
     } else {
