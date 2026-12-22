@@ -458,9 +458,14 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     }
                 } else if depth == 3 && top == Top::Cpus {
                     if pname == b"reg" {
-                        let (hardware_id, used) = cells(data, cpu_addr_cells).ok_or(FdtError::BadMemoryReg)?;
-                        if used != data.len() { return Err(FdtError::BadMemoryReg); }
-                        if cpu_id_count == MAX_CPUS { return Err(FdtError::TooManyCpus); }
+                        let (hardware_id, used) =
+                            cells(data, cpu_addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        if used != data.len() {
+                            return Err(FdtError::BadMemoryReg);
+                        }
+                        if cpu_id_count == MAX_CPUS {
+                            return Err(FdtError::TooManyCpus);
+                        }
                         cpu_hardware_ids[cpu_id_count] = Some(hardware_id);
                         cpu_id_count += 1;
                     }
@@ -472,17 +477,22 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 return Err(FdtError::BadMemoryReg);
                             }
                             for chunk in data.chunks_exact(tuple) {
-                                let (a, n) = cells(chunk, addr_cells).ok_or(FdtError::BadMemoryReg)?;
-                                let (s, _) = cells(&chunk[n..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                                let (a, n) =
+                                    cells(chunk, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                                let (s, _) =
+                                    cells(&chunk[n..], size_cells).ok_or(FdtError::BadMemoryReg)?;
                                 if s == 0 || a.checked_add(s).is_none() {
                                     return Err(FdtError::AddressOverflow);
                                 }
                                 if memory_count == MAX_MEMORY_BANKS {
                                     return Err(FdtError::TooManyRegions);
                                 }
-                                memory_banks[memory_count] = Some(MemoryRegion { base: a, size: s });
+                                memory_banks[memory_count] =
+                                    Some(MemoryRegion { base: a, size: s });
                                 memory_count += 1;
-                                if mem.is_none() { mem = Some((a, s)); }
+                                if mem.is_none() {
+                                    mem = Some((a, s));
+                                }
                             }
                         }
                         (Top::Psci, b"method") => {
@@ -494,16 +504,22 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         }
                         (Top::Intc, b"phandle") | (Top::Intc, b"linux,phandle") => {
                             let phandle = be32(data, 0).ok_or(FdtError::Truncated)?;
-                            if phandle == 0 { return Err(FdtError::BadHeader); }
+                            if phandle == 0 {
+                                return Err(FdtError::BadHeader);
+                            }
                             gic_phandle = Some(phandle);
                         }
                         (Top::Intc, b"#interrupt-cells") => {
                             let cells = be32(data, 0).ok_or(FdtError::Truncated)?;
-                            if !(1..=4).contains(&cells) { return Err(FdtError::BadHeader); }
+                            if !(1..=4).contains(&cells) {
+                                return Err(FdtError::BadHeader);
+                            }
                             gic_interrupt_cells = Some(cells);
                         }
                         (Top::Intc, b"compatible") => {
-                            if !valid_string_list(data) { return Err(FdtError::BadHeader); }
+                            if !valid_string_list(data) {
+                                return Err(FdtError::BadHeader);
+                            }
                             if has_compat(data, b"arm,gic-v3") {
                                 gic = GicKind::V3Unsupported;
                             } else if (has_compat(data, b"arm,cortex-a15-gic")
@@ -522,7 +538,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             }
                         }
                         (Top::Device, b"reg") => {
-                            if data.len() > device.reg.len() { return Err(FdtError::BadMemoryReg); }
+                            if data.len() > device.reg.len() {
+                                return Err(FdtError::BadMemoryReg);
+                            }
                             device.reg[..data.len()].copy_from_slice(data);
                             device.reg_len = data.len();
                         }
