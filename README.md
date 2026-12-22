@@ -1,105 +1,68 @@
-# Nebula Mobile 0.1.0
+# Nebula Mobile
 
-A small, self-contained kernel in Rust for **AArch64** and **ARMv7-A**, with no
-third-party crates. It boots in QEMU's `virt` machine and tests itself on every boot.
+Nebula Mobile is an experimental operating-system kernel and Zig userspace foundation. The authoritative bare-metal kernel is Rust; Zig is used for userspace, services, networking libraries, graphics abstractions and applications. Assembly is limited to architecture entry/trap and context-switch code.
 
-**It does not run on a phone yet, and it cannot replace the Linux kernel in
-EXILE-OS-MOBILE.** The shell, apps and Waydroid there need Linux. See "Limits".
+**Current platform:** QEMU `virt`, AArch64 primary and ARMv7-A compatibility.
 
-## What it does
+## Current kernel capabilities
 
-| Area | Implementation |
-|---|---|
-| Boot | arm64 `Image` / ARM `zImage` headers, entry from EL2/HYP or EL1/SVC |
-| Hardware discovery | Bounded device-tree parser (memory, CPUs, GIC, PSCI) |
-| Memory | Bitmap frame allocator; MMU on; kernel code read-only, data non-executable |
-| Processes | EL0/PL0 user mode, one address space per process, faulting process is killed |
-| Scheduling | Preemptive, strict priority with round-robin, 100 Hz tick, sleep |
-| Syscalls | yield, sleep, exit, ticks, write (with pointer validation) |
-| Power | `wfi` when idle, PSCI power-off |
+- Rust `no_std` kernel boot for AArch64 and ARMv7-A.
+- Flattened device-tree parsing for RAM, CPU, PSCI and GIC topology.
+- MMU enablement, physical frame allocator, kernel/user permission separation and W^X checks.
+- GICv2 interrupt controller, generic timer and PL011 serial on the QEMU `virt` baseline.
+- Fixed-capacity priority scheduler, EL0/PL0 transitions, per-task user stacks and fault containment.
+- Bounded syscalls for scheduling, sleep, exit, ticks and UART output.
+- On the R1–R5 development branch: ELF executable validation, parent/child process spawn/wait, and bounded parent/child IPC. The ELF validator is **not yet an ELF segment loader**; SPAWN only accepts code already linked into the kernel's user-text section.
 
-## Build and run
+## Zig userspace foundation
 
-Needs Rust 1.85 or newer (tested with 1.97.0) with `rust-src`, `llvm-objcopy`, and QEMU
-(`qemu-system-aarch64`, `qemu-system-arm`; tested with 8.2.2).
+The repository contains Zig modules for:
+- U1 runtime and syscall bindings.
+- U2 service manager.
+- U3 storage/VFS abstractions.
+- U4–U6 hardware service, graphics/window and input abstractions.
+- U7 network protocol and service foundations.
+- U8 application metadata/package/lifecycle foundations.
+- U9 system application service foundations.
+- U10 boot dependency planning.
+
+These modules are not yet a complete booted userspace. The Rust kernel does not yet load the separate Zig init ELF.
+
+## Build and QEMU validation
+
+The hosted GitHub Actions workflows build the Rust kernel for both supported architectures, run host tests and boot QEMU acceptance checks. The local scripts are provided for developers who already have the toolchains; no local installation is required to review hosted CI evidence.
 
 ```sh
-rustup component add rust-src
-./build.sh              # dist/aarch64/Image and dist/armv7/zImage
-cargo test --lib --tests
-./run.sh aarch64        # exits non-zero unless the self-test passes
+./build.sh all
+./run.sh aarch64
 ./run.sh armv7
-./matrix.sh             # several CPUs, RAM sizes, core counts, hypervisor entry
+./matrix.sh
+cargo test --locked --lib --tests
 ```
 
-The first build may download the standard library's own dependencies from crates.io.
-`build.sh` sets `RUSTC_BOOTSTRAP=1` so that a stable compiler can use `-Zbuild-std`.
-Prebuilt images are in `prebuilt/` (checksums in `SHA256SUMS`). If the scripts are not
-executable after unzipping, run `chmod +x *.sh`.
+The Rust kernel uses `linker-a64.ld` and `linker-a32.ld`; the produced raw kernel images are `dist/aarch64/Image` and `dist/armv7/zImage`.
 
-## Layout
+## Current limitations
 
-```
-src/{fdt,frame,pt,pt32,sched,uaccess}.rs   portable logic, unit-tested on the host
-src/kernel.rs                              boot, threads, processes, traps, syscalls
-src/virt.rs                                QEMU virt UART and GICv2
-src/arch/a64*, src/arch/a32*               per-architecture entry, MMU, user programs
-src/selftest.rs                            on-boot self-test
-```
+- QEMU `virt` is the supported integration platform; no phone port is claimed.
+- GICv2 is supported; GICv3 is rejected.
+- Storage, display, touchscreen, keyboard, USB, modem, Wi-Fi, audio and battery drivers are not yet operational.
+- There is no production filesystem mount path, general dynamic virtual-memory mapping, ELF segment loader, independent Zig init execution, full process handle/capability system, or integrated root filesystem/system image.
+- The current boot supervisor runs kernel and static user-mode self-tests and then powers off.
+- No performance measurements or independent security review are claimed.
 
-## Syscall ABI (`svc #0`)
+## Experimental Zig kernel bring-up
 
-| Number | Call | Arguments | Returns |
-|---|---|---|---|
-| 1 | yield | | |
-| 2 | sleep | ticks | |
-| 3 | exit | code | does not return |
-| 4 | ticks | | ticks since boot |
-| 5 | write | pointer, length (1..=128) | length, or all ones if rejected |
+`build.zig` retains a small historical Zig freestanding bring-up target for experiments and host tests. It is **not** the production kernel and is not booted by the Rust boot path. The `Legacy Zig bring-up (non-production)` workflow only compiles that experimental target. Do not treat its ELF artifact as a bootable Nebula kernel.
 
-Number in `x8` (AArch64) or `r7` (ARMv7); arguments in `x0,x1` / `r0,r1`. On ARMv7 the
-return value is 64-bit, in `r0:r1`.
+## Release engineering
 
-## Limits
+R1–R5 work is tracked on `release/r1-r5-integrated-system`. See:
+- `docs/release/R1-R5-IMPLEMENTATION-REPORT.md`
+- `docs/release/BOOT-TO-USERSPACE.md`
+- `docs/release/SYSTEM-IMAGE-FORMAT.md`
+- `docs/release/SECURITY-HARDENING.md`
+- `docs/release/PERFORMANCE-REPORT.md`
+- `docs/release/RELEASE-READINESS.md`
 
-- **QEMU `virt` only.** UART address and RAM base (0x40000000) are fixed. GICv2 only; a
-  GICv3 machine is refused at boot.
-- **No phone drivers:** no display, touch, storage, USB, modem, Wi-Fi, audio or battery.
-- **Real hardware needs more boot work:** full D-cache invalidation before enabling
-  caches, `reserved-memory` / memreserve handling, and per-SoC CPU bring-up (the Lumia
-  735 port in EXILE-OS-MOBILE patches in its own parking protocol for this).
-- **One CPU.** Other cores are left off.
-- **No** filesystem, IPC, capabilities, heap allocator or program loader. User programs
-  are linked into the image and share one read-only code section. At most 7 threads plus
-  idle; each process has a 4 KiB stack.
-- **Hardening not done:** no kernel stack guard pages, KASLR, ASIDs or speculative
-  execution mitigations. On ARMv7 the kernel is not blocked from executing user code
-  (which is read-only).
-- The kernel has had no independent security review. Its tests were written by the same
-  author as the code.
-
-## Next steps toward a real device
-
-Pick one phone with an accessible serial console; take UART, GIC and RAM layout from its
-device tree; add GICv3 if it needs it; honour reserved memory; then bring up storage.
-
-
-## Zig migration (in progress)
-
-A parallel Zig foundation is being introduced for **AArch64 and x86_64**. The
-existing Rust AArch64/ARMv7 implementation remains intact and remains the only
-currently documented QEMU-bootable kernel.
-
-With Zig 0.13.0 installed:
-
-```sh
-zig build kernel -Darch=aarch64
-zig build kernel -Darch=x86_64
-zig build test
-```
-
-These commands currently compile freestanding ELF bring-up targets and run a
-small host-side test. The Zig entry point is not yet a bootable kernel: serial
-output, platform initialization, bootloader integration, userland, rootfs, and
-ISO generation are future implementation gates. See
-[`docs/ZIG-MIGRATION.md`](docs/ZIG-MIGRATION.md) for the staged plan.
+Nebula Mobile is **not release ready** until the documented boot-to-userspace, filesystem, device and system-image gates pass on the current commit.
