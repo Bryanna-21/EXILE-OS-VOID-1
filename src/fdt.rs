@@ -107,7 +107,12 @@ struct PendingDevice {
 }
 
 impl PendingDevice {
-    const EMPTY: Self = Self { kind: None, base: None, size: None, irq: None };
+    const EMPTY: Self = Self {
+        kind: None,
+        base: None,
+        size: None,
+        irq: None,
+    };
 }
 
 /// Parse `blob` (the bytes at the DTB pointer, at least `totalsize` long).
@@ -188,11 +193,17 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     return Err(FdtError::BadToken);
                 }
                 if (depth == 2 && top == Top::Device) || (depth == 3 && top == Top::Device) {
-                    if let (Some(kind), Some(base), Some(size)) = (device.kind, device.base, device.size) {
+                    if let (Some(kind), Some(base), Some(size)) =
+                        (device.kind, device.base, device.size)
+                    {
                         match kind {
                             DeviceKind::Pl011 if uart_base.is_none() => uart_base = Some(base),
                             DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
-                                virtio[virtio_count] = Some(VirtioMmio { base, size, irq: device.irq });
+                                virtio[virtio_count] = Some(VirtioMmio {
+                                    base,
+                                    size,
+                                    irq: device.irq,
+                                });
                                 virtio_count += 1;
                             }
                             _ => {}
@@ -263,8 +274,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         }
                         (Top::Device, b"reg") => {
                             let (base, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
-                            let (size, _) = cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                .ok_or(FdtError::BadHeader)?;
+                            let (size, _) =
+                                cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
+                                    .ok_or(FdtError::BadHeader)?;
                             device.base = Some(base);
                             device.size = Some(size);
                         }
