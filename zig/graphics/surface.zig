@@ -61,7 +61,10 @@ pub const GlyphFn = *const fn (codepoint: u21, row: u3) u8;
 pub fn drawText(surface: *Surface, x: i32, y: i32, text: []const u8, color: u32, glyph: GlyphFn) void {
     var cursor = x;
     for (text) |byte| {
-        if (byte == '\n') { cursor = x; continue; }
+        if (byte == '\n') {
+            cursor = x;
+            continue;
+        }
         for (0..7) |row| {
             const bits = glyph(byte, @intCast(row));
             for (0..5) |col| if ((bits & (@as(u8, 1) << @intCast(4 - col))) != 0) {

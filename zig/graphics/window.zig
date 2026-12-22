@@ -21,7 +21,11 @@ pub const Manager = struct {
 
     pub fn close(self: *Manager, id: u16) Error!void {
         for (&self.windows) |*slot| if (slot.*) |w| {
-            if (w.id == id) { slot.* = null; if (self.focused_id == id) self.focused_id = null; return; }
+            if (w.id == id) {
+                slot.* = null;
+                if (self.focused_id == id) self.focused_id = null;
+                return;
+            }
         };
         return error.InvalidWindow;
     }
@@ -37,13 +41,26 @@ pub const Manager = struct {
     }
 
     pub fn move(self: *Manager, id: u16, x: i32, y: i32) Error!void {
-        for (&self.windows) |*slot| if (slot.*) |*w| { if (w.id == id) { w.x = x; w.y = y; return; } };
+        for (&self.windows) |*slot| if (slot.*) |*w| {
+            if (w.id == id) {
+                w.x = x;
+                w.y = y;
+                return;
+            }
+        };
         return error.InvalidWindow;
     }
 
     pub fn resize(self: *Manager, id: u16, width: u32, height: u32) Error!void {
         if (width == 0 or height == 0) return error.InvalidSize;
-        for (&self.windows) |*slot| if (slot.*) |*w| { if (w.id == id) { if (width > w.surface.width or height > w.surface.height) return error.InvalidSize; w.width = width; w.height = height; return; } };
+        for (&self.windows) |*slot| if (slot.*) |*w| {
+            if (w.id == id) {
+                if (width > w.surface.width or height > w.surface.height) return error.InvalidSize;
+                w.width = width;
+                w.height = height;
+                return;
+            }
+        };
         return error.InvalidWindow;
     }
 
@@ -54,7 +71,8 @@ pub const Manager = struct {
             if (!w.visible) continue;
             const old_w = w.surface.width;
             const old_h = w.surface.height;
-            _ = old_w; _ = old_h;
+            _ = old_w;
+            _ = old_h;
             for (0..@as(usize, w.height)) |row| {
                 const dy = @as(i64, w.y) + @as(i64, @intCast(row));
                 if (dy < 0 or dy >= @as(i64, target.height)) continue;
