@@ -515,8 +515,15 @@ mod tests {
         let banks = [(0x1000, 3 * PAGE), (0x3000, 2 * PAGE)];
         assert_eq!(
             FramePool::new(
-                &mut bits, &mut managed, &mut reserved, &mut lease_store, 0x1000, 8, &banks,
-            ).err(),
+                &mut bits,
+                &mut managed,
+                &mut reserved,
+                &mut lease_store,
+                0x1000,
+                8,
+                &banks,
+            )
+            .err(),
             Some(PoolError::OverlappingRegion)
         );
     }
@@ -527,10 +534,19 @@ mod tests {
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 2 * PAGE), (0x3000, 2 * PAGE)];
         let mut pool = FramePool::new(
-            &mut bits, &mut managed, &mut reserved, &mut lease_store, 0x1000, 4, &banks,
-        ).unwrap();
+            &mut bits,
+            &mut managed,
+            &mut reserved,
+            &mut lease_store,
+            0x1000,
+            4,
+            &banks,
+        )
+        .unwrap();
         assert_eq!(pool.free_frames(), 4);
-        for _ in 0..4 { assert!(pool.alloc().is_some()); }
+        for _ in 0..4 {
+            assert!(pool.alloc().is_some());
+        }
         assert_eq!(pool.alloc(), None);
     }
 
