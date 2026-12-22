@@ -398,11 +398,8 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                     if count >= MAX_USER_SEGMENTS {
                         return Err(());
                     }
-                    USER_ELF_SEGMENTS[slot][count] = (
-                        segment.memory.start,
-                        segment.memory.end,
-                        segment.flags,
-                    );
+                    USER_ELF_SEGMENTS[slot][count] =
+                        (segment.memory.start, segment.memory.end, segment.flags);
                     USER_ELF_SEGMENT_COUNT[slot] = count + 1;
                 }
                 let page_start = segment.memory.start & !(PAGE - 1);
