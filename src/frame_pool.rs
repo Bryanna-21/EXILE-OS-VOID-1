@@ -10,6 +10,7 @@ use crate::frame::{FrameAlloc, FrameError, PAGE};
 pub enum PoolError {
     BitmapTooSmall,
     InvalidRegion,
+    OverlappingRegion,
     Frame(FrameError),
     NotManaged,
     Reserved,
@@ -93,6 +94,25 @@ impl<'a> FramePool<'a> {
             .checked_mul(PAGE)
             .ok_or(PoolError::InvalidRegion)?;
         let end = base.checked_add(span).ok_or(PoolError::InvalidRegion)?;
+
+        // Validate every bank before touching allocator metadata. Duplicate or overlapping
+        // FDT banks are malformed input, not a harmless second contribution to the pool.
+        for (index, &(region_base, region_size)) in usable.iter().enumerate() {
+            if region_size == 0 {
+                return Err(PoolError::InvalidRegion);
+            }
+            let region_end = region_base
+                .checked_add(region_size)
+                .ok_or(PoolError::InvalidRegion)?;
+            for &(other_base, other_size) in &usable[..index] {
+                let other_end = other_base
+                    .checked_add(other_size)
+                    .ok_or(PoolError::InvalidRegion)?;
+                if region_base < other_end && other_base < region_end {
+                    return Err(PoolError::OverlappingRegion);
+                }
+            }
+        }
         managed.fill(0);
         reserved.fill(0);
         lease_store.entries.fill(None);
@@ -486,6 +506,32 @@ mod tests {
         pool.release_lease(7, lease).unwrap();
         pool.reserve(lease.address, PAGE).unwrap();
         assert!(pool.is_reserved(lease.address));
+    }
+
+    #[test]
+    fn overlapping_banks_are_rejected() {
+        let (mut bits, mut managed, mut reserved) = ([0; 2], [0; 2], [0; 2]);
+        let mut lease_store = FrameLeaseStore::new();
+        let banks = [(0x1000, 3 * PAGE), (0x3000, 2 * PAGE)];
+        assert_eq!(
+            FramePool::new(
+                &mut bits, &mut managed, &mut reserved, &mut lease_store, 0x1000, 8, &banks,
+            ).err(),
+            Some(PoolError::OverlappingRegion)
+        );
+    }
+
+    #[test]
+    fn adjacent_banks_are_valid_and_exhaustion_is_deterministic() {
+        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut lease_store = FrameLeaseStore::new();
+        let banks = [(0x1000, 2 * PAGE), (0x3000, 2 * PAGE)];
+        let mut pool = FramePool::new(
+            &mut bits, &mut managed, &mut reserved, &mut lease_store, 0x1000, 4, &banks,
+        ).unwrap();
+        assert_eq!(pool.free_frames(), 4);
+        for _ in 0..4 { assert!(pool.alloc().is_some()); }
+        assert_eq!(pool.alloc(), None);
     }
 
     #[test]
