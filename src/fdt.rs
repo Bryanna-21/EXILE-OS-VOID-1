@@ -25,7 +25,6 @@ pub enum GicKind {
     V3Unsupported,
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub const MAX_VIRTIO_MMIO: usize = 8;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -35,6 +34,7 @@ pub struct VirtioMmio {
     pub irq: Option<u32>,
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct BootInfo {
     pub mem_base: u64,
     pub mem_size: u64,
