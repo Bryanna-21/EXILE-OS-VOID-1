@@ -518,8 +518,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         let reserved: &'static mut [u64] = &mut *(&raw mut RESERVED_BITMAP);
         let lease_store: &'static mut FrameLeaseStore = &mut *(&raw mut FRAME_LEASE_STORE);
         let usable = [(info.mem_base, info.mem_size)];
-        let Ok(mut fa) =
-            FramePool::new(bits, managed, reserved, lease_store, base, count, &usable)
+        let Ok(mut fa) = FramePool::new(bits, managed, reserved, lease_store, base, count, &usable)
         else {
             fatal("managed frame pool metadata or memory map invalid")
         };
