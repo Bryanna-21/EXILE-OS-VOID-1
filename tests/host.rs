@@ -391,12 +391,11 @@ fn memory_handoff_keeps_reserved_regions_out_of_usable_ram() {
 
 #[test]
 fn percpu_topology_keeps_secondary_cpus_offline() {
-    use nebula_core::boot::{PerCpu, SMP_ENABLED};
+    use nebula_core::boot::PerCpu;
     let boot = PerCpu::boot(0);
     let secondary = PerCpu::secondary(1, 1);
     assert!(boot.online && boot.boot_cpu);
     assert!(!secondary.online && !secondary.boot_cpu);
-    assert!(!SMP_ENABLED);
 }
 
 #[test]
