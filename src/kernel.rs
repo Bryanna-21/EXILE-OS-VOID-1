@@ -272,8 +272,11 @@ fn discover_platform(blob: &[u8]) -> fdt::BootInfo {
     }
 }
 
-fn architecture_mmu_init(mem_base: u64, mem_size: u64) -> u64 {
-    match arch::mmu_enable(mem_base, mem_size) {
+fn architecture_mmu_init(
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+) -> u64 {
+    match arch::mmu_enable(banks, reserved) {
         Ok(mapped) => mapped,
         Err(error) => fatal(error),
     }
@@ -418,14 +421,30 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if dtb + total > arch::image_start() && dtb < arch::image_end() {
         fatal("device tree overlaps the kernel image");
     }
-    if info.memory_count != 1 {
-        fatal("multiple RAM banks discovered; current allocator requires K2 multi-region support");
+    if info.memory_count == 0 {
+        fatal("device tree contains no usable RAM banks");
     }
     let GicKind::V2 { dist, cpu } = info.gic else {
         kprintln!("gic: {:?}", info.gic);
         fatal("only GICv2 is supported");
     };
-    let mapped = architecture_mmu_init(info.mem_base, info.mem_size);
+    let mut bank_ranges = [(0u64, 0u64); fdt::MAX_MEMORY_BANKS];
+    let mut bank_count = 0usize;
+    for bank in info.memory_banks.iter().flatten() {
+        bank_ranges[bank_count] = (bank.base, bank.size);
+        bank_count += 1;
+    }
+    let mut reserved_ranges = [(0u64, 0u64); fdt::MAX_RESERVED_REGIONS + 1];
+    let mut reserved_count = 0usize;
+    for region in info.reserved_regions.iter().flatten() {
+        reserved_ranges[reserved_count] = (region.base, region.size);
+        reserved_count += 1;
+    }
+    reserved_ranges[reserved_count] = (dtb_range.start, dtb_range.end - dtb_range.start);
+    reserved_count += 1;
+    let banks = &bank_ranges[..bank_count];
+    let reserved = &reserved_ranges[..reserved_count];
+    let mapped = architecture_mmu_init(banks, reserved);
     kprintln!(
         "mmu: on, {} MiB mapped; image {:#x}..{:#x}",
         mapped >> 20,
@@ -506,8 +525,15 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         fatal("kernel image alignment overflow");
     };
     let base = image_aligned & !(PAGE - 1);
-    let Some(end) = info.mem_base.checked_add(mapped) else {
+    let Some(end) = RAM_BASE.checked_add(mapped) else {
         fatal("mapped RAM range overflow");
+    };
+    let Some(end) = info.memory_banks.iter().flatten()
+        .filter_map(|bank| bank.base.checked_add(bank.size))
+        .max()
+        .map(|bank_end| bank_end.min(end))
+    else {
+        fatal("invalid maximum RAM bank end");
     };
     if base >= end {
         fatal("no allocatable RAM after kernel image");
@@ -519,8 +545,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         let managed: &'static mut [u64] = &mut *(&raw mut MANAGED_BITMAP);
         let reserved: &'static mut [u64] = &mut *(&raw mut RESERVED_BITMAP);
         let lease_store: &'static mut FrameLeaseStore = &mut *(&raw mut FRAME_LEASE_STORE);
-        let usable = [(info.mem_base, info.mem_size)];
-        let Ok(mut fa) = FramePool::new(bits, managed, reserved, lease_store, base, count, &usable)
+        let Ok(mut fa) = FramePool::new(bits, managed, reserved, lease_store, base, count, banks)
         else {
             fatal("managed frame pool metadata or memory map invalid")
         };
