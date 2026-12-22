@@ -90,7 +90,7 @@ impl MemoryHandoff {
         let range = AddressRange::from_base_size(base, size)?;
         if self.len == MAX_BOOT_REGIONS { return Err(BootError::TooManyRegions); }
         if self.regions[..self.len].iter().flatten().any(|r| r.range.overlaps(range)) {
-            return Err(BootError::DtbOverlapsImage);
+            return Err(BootError::RegionOverlap);
         }
         self.regions[self.len] = Some(MemoryRegion { range, kind });
         self.len += 1;
@@ -149,3 +149,35 @@ impl CpuFeatures {
 
 /// K1 records the boot CPU and topology but deliberately never starts secondary CPUs.
 pub const SMP_ENABLED: bool = false;
+
+
+pub struct CpuTopology {
+    cpus: [Option<PerCpu>; MAX_CPUS],
+    len: usize,
+}
+
+impl CpuTopology {
+    pub const fn new(boot_hardware_id: u64) -> Self {
+        let mut cpus = [None; MAX_CPUS];
+        cpus[0] = Some(PerCpu::boot(boot_hardware_id));
+        Self { cpus, len: 1 }
+    }
+
+    pub fn add_secondary(&mut self, hardware_id: u64) -> Result<u32, BootError> {
+        if self.cpus[..self.len].iter().flatten().any(|cpu| cpu.hardware_id == hardware_id) {
+            return Err(BootError::InvalidCpuId);
+        }
+        if self.len == MAX_CPUS { return Err(BootError::TooManyRegions); }
+        let logical_id = self.len as u32;
+        self.cpus[self.len] = Some(PerCpu::secondary(logical_id, hardware_id));
+        self.len += 1;
+        Ok(logical_id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &PerCpu> {
+        self.cpus[..self.len].iter().filter_map(Option::as_ref)
+    }
+
+    pub const fn len(&self) -> usize { self.len }
+    pub const fn is_empty(&self) -> bool { self.len == 0 }
+}
