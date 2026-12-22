@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(pool.reserve(lease.address, PAGE), Err(PoolError::Owned));
         pool.release_lease(7, lease).unwrap();
         pool.reserve(lease.address, PAGE).unwrap();
-        assert_eq!(pool.is_reserved(lease.address), true);
+        assert!(pool.is_reserved(lease.address));
     }
 
     #[test]
