@@ -119,6 +119,6 @@ trap_common:
 
 .section .bss.boot_stack, "aw", %nobits
 .balign 4096
-.skip 32768
+.skip 262144
 .global __boot_stack_top
 __boot_stack_top:
