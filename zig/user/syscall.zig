@@ -53,6 +53,15 @@ pub fn wait(pid: u64) abi.Error!?u64 {
     return if (result == 0) null else result;
 }
 
+pub fn mmap() abi.Error![*]u8 {
+    const result = try abi.decode(invoke(abi.SYS_MMAP, 0, 0));
+    return @ptrFromInt(@as(usize, @intCast(result)));
+}
+
+pub fn munmap() abi.Error!void {
+    _ = try abi.decode(invoke(abi.SYS_MUNMAP, 0, 0));
+}
+
 pub fn currentPid() u64 {
     return invoke(abi.SYS_GETPID, 0, 0);
 }
