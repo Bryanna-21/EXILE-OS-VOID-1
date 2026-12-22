@@ -17,7 +17,7 @@ pub fn invoke(number: u64, arg0: u64, arg1: u64) u64 {
         );
     } else if (comptime builtin.cpu.arch == .arm) {
         // The Rust trap frame returns the 64-bit result in r1:r0. Store both
-        // words through r2 because Zig inline assembly supports one output.
+        // words through a caller-provided pointer because Zig inline assembly supports one output.
         var result: u64 = undefined;
         asm volatile (
             \\mov r0, r4
