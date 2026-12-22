@@ -4,6 +4,7 @@
 pub mod elf;
 pub mod fdt;
 pub mod frame;
+pub mod ipc;
 pub mod pt;
 pub mod pt32;
 pub mod sched;
