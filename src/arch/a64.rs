@@ -146,9 +146,17 @@ unsafe fn recover_uaccess_fault(frame: &mut Frame) -> bool {
     let to_start = __uaccess_copy_to_start as *const () as usize;
     let to_end = core::ptr::addr_of!(__uaccess_copy_to_end) as usize;
     if (from_start..from_end).contains(&pc) {
+        let expected = frame.x[1].checked_add(frame.x[3]);
+        if expected != Some(far()) {
+            return false;
+        }
         frame.elr = core::ptr::addr_of!(__uaccess_copy_from_fixup) as u64;
         true
     } else if (to_start..to_end).contains(&pc) {
+        let expected = frame.x[0].checked_add(frame.x[3]);
+        if expected != Some(far()) {
+            return false;
+        }
         frame.elr = core::ptr::addr_of!(__uaccess_copy_to_fixup) as u64;
         true
     } else {
