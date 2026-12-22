@@ -17,6 +17,7 @@ static mut XPROBE: [u32; 2] = [arch::RETURN_INSN, arch::RETURN_INSN];
 
 unsafe extern "C" {
     fn u_hello();
+    fn u_spawn_wait();
     fn u_read_kernel();
     fn u_write_text();
     fn u_peek_peer();
@@ -77,8 +78,10 @@ fn state(id: usize) -> State {
 /// Wait (bounded) for a thread to finish.
 fn join(id: usize) -> bool {
     for _ in 0..500 {
-        if state(id) == State::Dead {
-            return true;
+        match state(id) {
+            State::Dead => return true,
+            State::Zombie => return crate::kernel::reap_user_for_test(id),
+            _ => {}
         }
         sleep(1);
     }
@@ -221,6 +224,12 @@ fn user_mode() {
         u_hello,
         0,
         EXITED | 42,
+    );
+    run_user(
+        "user process spawns, waits for, and reaps its child",
+        u_spawn_wait,
+        0,
+        EXITED,
     );
     run_user(
         "user read of kernel memory kills the process",
