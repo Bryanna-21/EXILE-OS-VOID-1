@@ -62,7 +62,7 @@ PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 
 
 - Base commit `f0fefcbf1b4b9c551e9b70cb1fb46ee87acc3c37`: Host checks and Quality passed; ARM/QEMU run on that baseline was cancelled when the implementation branch was created.
 - Implementation commit `acbb4749a472dcbfc8ca2230a1345b6b3d00f920`: Host checks run **51172682253** passed. Quality run **51172682245**, ARM build/QEMU run **51172682209**, and Zig userspace run **51172682216** did not complete before subsequent commits superseded that SHA.
-- Latest code commit before this documentation update: `2e802f1bfb14850f0436e8380bcf146e8338a09c`. Its Host checks run **51173105830**, Quality run **51173105787**, ARM build/QEMU run **51173105716**, and Zig userspace run **51173105758** were queued or in progress; none is recorded as passing here.
+- Code commit `9890e81f86ea0c7cd5dbb5294a5053d2498a43fc`: Host checks run **51173421987** passed; Quality run **51173421806** passed. ARM build/QEMU run **51173421822** and Zig userspace run **51173421900** were still in progress when this record was updated.
 - Validation references are commit-specific. A later code or documentation commit must have its own complete workflow results before it can be called green.
 
 ## Remaining K2 completion gates
