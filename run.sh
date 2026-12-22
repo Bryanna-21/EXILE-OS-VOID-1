@@ -33,4 +33,5 @@ grep -q "virtio-mmio: Input" "$log"
 grep -q "virtio-blk: sector 0 read OK" "$log"
 if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-INIT: Zig userspace entered" "$log"
+  grep -q "NEBULA-INIT: validated block read" "$log"
 fi
