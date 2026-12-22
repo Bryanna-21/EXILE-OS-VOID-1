@@ -549,8 +549,15 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         let managed: &'static mut [u64] = &mut *(&raw mut MANAGED_BITMAP);
         let reserved_bitmap: &'static mut [u64] = &mut *(&raw mut RESERVED_BITMAP);
         let lease_store: &'static mut FrameLeaseStore = &mut *(&raw mut FRAME_LEASE_STORE);
-        let Ok(mut fa) = FramePool::new(bits, managed, reserved_bitmap, lease_store, base, count, banks)
-        else {
+        let Ok(mut fa) = FramePool::new(
+            bits,
+            managed,
+            reserved_bitmap,
+            lease_store,
+            base,
+            count,
+            banks,
+        ) else {
             fatal("managed frame pool metadata or memory map invalid")
         };
         if dtb
