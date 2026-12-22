@@ -244,6 +244,8 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         if dtb + total > base && dtb < end {
             fa.reserve(dtb, total);
         }
+        // The fixed user ELF virtual window must never be reused as identity-mapped RAM.
+        fa.reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN);
         *(&raw mut FRAMES) = Some(fa);
     }
     let free = with_frames(|f| f.free_frames());
@@ -374,13 +376,14 @@ fn release_user_image_locked(slot: usize) {
 /// Map and populate validated PT_LOAD segments in a process-private 1 MiB window.
 fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(), ()> {
     locked(|| {
-        // SAFETY: all process image ownership is serialized by the kernel lock.
-        unsafe {
-            if USER_ELF_PAGE_COUNT[slot] != 0 {
-                return Err(());
+        let result = (|| {
+            // SAFETY: all process image ownership is serialized by the kernel lock.
+            unsafe {
+                if USER_ELF_PAGE_COUNT[slot] != 0 {
+                    return Err(());
+                }
             }
-        }
-        for segment in plan.iter() {
+            for segment in plan.iter() {
             let page_start = segment.memory.start & !(PAGE - 1);
             let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
             let file_virtual_end = segment.memory.start.checked_add(segment.file.len()).ok_or(())?;
@@ -423,14 +426,16 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                         );
                     }
                 }
-                if arch::map_user_image_page(slot, virtual_page, frame, kind).is_err() {
-                    unsafe { release_user_image_locked(slot) };
-                    return Err(());
-                }
+                arch::map_user_image_page(slot, virtual_page, frame, kind)?;
                 virtual_page += PAGE;
             }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            release_user_image_locked(slot);
         }
-        Ok(())
+        result
     })
 }
 
