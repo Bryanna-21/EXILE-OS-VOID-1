@@ -44,7 +44,8 @@ primary_entry:
 2:
     ldr     x9, =0x30d00800
     msr     sctlr_el1, x9
-    msr     cpacr_el1, xzr              // FP/SIMD traps: the kernel is soft-float
+    mov     x9, #(3 << 20)              // Enable FP/SIMD at EL0 for compiled Zig userspace.
+    msr     cpacr_el1, x9
     msr     cntkctl_el1, xzr            // no EL0 counter/timer access
     msr     tpidr_el0, xzr
     isb
