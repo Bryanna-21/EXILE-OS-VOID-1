@@ -32,5 +32,10 @@ test "IPv4 parser validates lengths checksum and fragmentation policy" {
     try t.expectEqual(@as(u8, 17), parsed.protocol);
     try t.expectError(error.Truncated, parse(packet[0..10]));
     packet[6] = 0x20;
+    packet[10] = 0;
+    packet[11] = 0;
+    const fragment_sum = checksum.internet(&packet);
+    packet[10] = @truncate(fragment_sum >> 8);
+    packet[11] = @truncate(fragment_sum);
     try t.expectError(error.FragmentUnsupported, parse(&packet));
 }
