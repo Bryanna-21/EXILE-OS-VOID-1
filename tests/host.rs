@@ -558,7 +558,6 @@ fn synthetic_memory_fdt() -> Vec<u8> {
     blob
 }
 
-
 #[test]
 fn fdt_discovers_multiple_ram_banks_reserved_memory_and_cpu_ids() {
     let blob = synthetic_memory_fdt();
@@ -579,8 +578,20 @@ fn fdt_discovers_multiple_ram_banks_reserved_memory_and_cpu_ids() {
         })
     );
     assert_eq!(info.reserved_count, 2);
-    assert_eq!(info.reserved_regions[0], Some(fdt::MemoryRegion { base: 0x4000_3000, size: 0x1000 }));
-    assert_eq!(info.reserved_regions[1], Some(fdt::MemoryRegion { base: 0x4000_1000, size: 0x2000 }));
+    assert_eq!(
+        info.reserved_regions[0],
+        Some(fdt::MemoryRegion {
+            base: 0x4000_3000,
+            size: 0x1000
+        })
+    );
+    assert_eq!(
+        info.reserved_regions[1],
+        Some(fdt::MemoryRegion {
+            base: 0x4000_1000,
+            size: 0x2000
+        })
+    );
     assert_eq!(
         info.reserved_regions[0],
         Some(fdt::MemoryRegion {
