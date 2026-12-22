@@ -2,8 +2,6 @@
 //!
 //! This module produces a checked load plan. It does not map pages or start a process;
 //! those operations remain kernel responsibilities and are deliberately separate.
-use core::ops::Range;
-
 pub const MAX_SEGMENTS: usize = 16;
 pub const USER_MIN: u64 = 0x1_0000;
 pub const USER_MAX: u64 = 0x4000_0000;
@@ -153,7 +151,7 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
         } else {
             (u32le(bytes, p)?, u32le(bytes, p + 24)?, u32le(bytes, p + 4)? as u64, u32le(bytes, p + 8)? as u64, u32le(bytes, p + 16)? as u64, u32le(bytes, p + 20)? as u64, u32le(bytes, p + 28)? as u64)
         };
-        if kind != 1 { continue; } // PT_LOAD only
+        if kind == 2 || kind == 3 || kind == 7 || kind == 0x6474_e551 {\n            return Err(ElfError::BadProgramHeader);\n        }\n        if kind != 1 { continue; } // Ignore non-load metadata headers.
         if filesz > memsz || memsz == 0 {
             return Err(ElfError::BadProgramHeader);
         }
@@ -190,7 +188,7 @@ mod tests {
     use super::*;
 
     fn a64_fixture() -> [u8; 120] {
-        let mut b = [0u8; 120];
+        let mut b = [0u8; 124];
         b[..7].copy_from_slice(b"\\x7fELF\\x02\\x01\\x01");
         b[16..18].copy_from_slice(&2u16.to_le_bytes());
         b[18..20].copy_from_slice(&183u16.to_le_bytes());
