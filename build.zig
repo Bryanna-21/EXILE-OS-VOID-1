@@ -30,12 +30,13 @@ pub fn build(b: *std.Build) void {
     const kernel_step = b.step("kernel", "Build the freestanding kernel ELF");
     kernel_step.dependOn(&b.addInstallArtifact(kernel, .{}).step);
 
-    const test_module = b.createModule(.{
+    // Zig 0.13 TestOptions takes root_source_file directly; it does not
+    // accept a pre-created root_module.
+    const tests = b.addTest(.{
         .root_source_file = b.path("zig/host_tests.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const tests = b.addTest(.{ .root_module = test_module });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run Zig host-side tests");
     test_step.dependOn(&run_tests.step);
