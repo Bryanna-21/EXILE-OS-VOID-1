@@ -62,7 +62,6 @@ pub fn is_wx(desc: u64) -> bool {
     desc & AP_RO == 0 && (desc & PXN == 0 || desc & UXN == 0)
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapError {
     IndexOutOfRange,
@@ -140,9 +139,18 @@ mod dynamic_table_tests {
     #[test]
     fn rejects_conflicts_alignment_and_invalid_indices() {
         let mut entries = [0u64; 1];
-        assert_eq!(map_page(&mut entries, 0, 0x1001, Kind::UserData), Err(MapError::Unaligned));
+        assert_eq!(
+            map_page(&mut entries, 0, 0x1001, Kind::UserData),
+            Err(MapError::Unaligned)
+        );
         map_page(&mut entries, 0, 0x2000, Kind::UserData).unwrap();
-        assert_eq!(map_page(&mut entries, 0, 0x3000, Kind::UserData), Err(MapError::AlreadyMapped));
-        assert_eq!(map_page(&mut entries, 1, 0x3000, Kind::UserData), Err(MapError::IndexOutOfRange));
+        assert_eq!(
+            map_page(&mut entries, 0, 0x3000, Kind::UserData),
+            Err(MapError::AlreadyMapped)
+        );
+        assert_eq!(
+            map_page(&mut entries, 1, 0x3000, Kind::UserData),
+            Err(MapError::IndexOutOfRange)
+        );
     }
 }
