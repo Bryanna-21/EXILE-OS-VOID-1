@@ -109,7 +109,8 @@ mod tests {
     fn fifo_and_wraparound() {
         let mut q = Queue::new();
         for value in 0..QUEUE_CAPACITY {
-            q.enqueue(Message::new(7, &[value as u8 + 1]).unwrap()).unwrap();
+            q.enqueue(Message::new(7, &[value as u8 + 1]).unwrap())
+                .unwrap();
         }
         assert!(q.is_full());
         assert_eq!(q.dequeue().unwrap().payload(), &[1]);
@@ -127,7 +128,10 @@ mod tests {
         for _ in 0..QUEUE_CAPACITY {
             q.enqueue(Message::new(1, &[1]).unwrap()).unwrap();
         }
-        assert_eq!(q.enqueue(Message::new(1, &[2]).unwrap()), Err(QueueError::Full));
+        assert_eq!(
+            q.enqueue(Message::new(1, &[2]).unwrap()),
+            Err(QueueError::Full)
+        );
         assert!(Message::new(1, &[]).is_none());
         assert!(Message::new(1, &[0; MESSAGE_CAPACITY + 1]).is_none());
     }
