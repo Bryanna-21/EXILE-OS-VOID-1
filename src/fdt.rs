@@ -40,14 +40,22 @@ pub const MAX_RESERVED_REGIONS: usize = 32;
 pub const MAX_CPUS: usize = 8;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub struct MemoryRegion { pub base: u64, pub size: u64 }
+pub struct MemoryRegion {
+    pub base: u64,
+    pub size: u64,
+}
 
 impl MemoryRegion {
-    pub fn end(self) -> Option<u64> { self.base.checked_add(self.size) }
+    pub fn end(self) -> Option<u64> {
+        self.base.checked_add(self.size)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub struct InterruptController { pub phandle: u32, pub interrupt_cells: u32 }
+pub struct InterruptController {
+    pub phandle: u32,
+    pub interrupt_cells: u32,
+}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct VirtioMmio {
@@ -111,8 +119,7 @@ fn cstr(b: &[u8], off: usize) -> Option<&[u8]> {
 }
 
 fn valid_string_list(data: &[u8]) -> bool {
-    !data.is_empty() && data.last() == Some(&0)
-        && data.split(|&c| c == 0).all(|s| !s.is_empty())
+    !data.is_empty() && data.last() == Some(&0) && data.split(|&c| c == 0).all(|s| !s.is_empty())
 }
 
 fn has_compat(data: &[u8], want: &[u8]) -> bool {
@@ -182,12 +189,22 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let sz_struct = if version >= 17 {
         declared_sz_struct
     } else {
-        off_strings.checked_sub(off_struct).ok_or(FdtError::BadHeader)?
+        off_strings
+            .checked_sub(off_struct)
+            .ok_or(FdtError::BadHeader)?
     };
-    let st_end = off_struct.checked_add(sz_struct).ok_or(FdtError::BadHeader)?;
-    let sr_end = off_strings.checked_add(sz_strings).ok_or(FdtError::BadHeader)?;
-    if off_struct < 40 || off_strings < 40 || off_reserve < 40
-        || st_end > total || sr_end > total || !off_struct.is_multiple_of(4)
+    let st_end = off_struct
+        .checked_add(sz_struct)
+        .ok_or(FdtError::BadHeader)?;
+    let sr_end = off_strings
+        .checked_add(sz_strings)
+        .ok_or(FdtError::BadHeader)?;
+    if off_struct < 40
+        || off_strings < 40
+        || off_reserve < 40
+        || st_end > total
+        || sr_end > total
+        || !off_struct.is_multiple_of(4)
         || !off_reserve.is_multiple_of(8)
     {
         return Err(FdtError::BadHeader);
@@ -205,14 +222,27 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         let size = be64(blob, reserve_pos.checked_add(8).ok_or(FdtError::BadHeader)?)
             .ok_or(FdtError::BadHeader)?;
         reserve_pos = reserve_pos.checked_add(16).ok_or(FdtError::BadHeader)?;
-        if address == 0 && size == 0 { reserve_end = reserve_pos; break; }
-        if size == 0 || address.checked_add(size).is_none() { return Err(FdtError::AddressOverflow); }
-        if reserved_count == MAX_RESERVED_REGIONS { return Err(FdtError::TooManyRegions); }
-        reserved_regions[reserved_count] = Some(MemoryRegion { base: address, size });
+        if address == 0 && size == 0 {
+            reserve_end = reserve_pos;
+            break;
+        }
+        if size == 0 || address.checked_add(size).is_none() {
+            return Err(FdtError::AddressOverflow);
+        }
+        if reserved_count == MAX_RESERVED_REGIONS {
+            return Err(FdtError::TooManyRegions);
+        }
+        reserved_regions[reserved_count] = Some(MemoryRegion {
+            base: address,
+            size,
+        });
         reserved_count += 1;
-        if reserve_pos > total { return Err(FdtError::BadHeader); }
+        if reserve_pos > total {
+            return Err(FdtError::BadHeader);
+        }
     }
-    if reserve_end > total || overlaps(off_reserve, reserve_end, off_struct, st_end)
+    if reserve_end > total
+        || overlaps(off_reserve, reserve_end, off_struct, st_end)
         || overlaps(off_reserve, reserve_end, off_strings, sr_end)
     {
         return Err(FdtError::OverlappingBlocks);
@@ -256,9 +286,13 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 }
                 let name_end = pos.checked_add(name.len() + 1).ok_or(FdtError::Truncated)?;
                 pos = name_end.checked_add(3).ok_or(FdtError::Truncated)? & !3;
-                if pos > st.len() { return Err(FdtError::Truncated); }
+                if pos > st.len() {
+                    return Err(FdtError::Truncated);
+                }
                 depth += 1;
-                if depth > 64 { return Err(FdtError::BadNesting); }
+                if depth > 64 {
+                    return Err(FdtError::BadNesting);
+                }
                 if depth == 2 {
                     top = if name.starts_with(b"memory") {
                         Top::Memory
@@ -266,7 +300,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         Top::Psci
                     } else if name == b"cpus" {
                         Top::Cpus
-                    } else if name.starts_with(b"intc") || name.starts_with(b"interrupt-controller") {
+                    } else if name.starts_with(b"intc") || name.starts_with(b"interrupt-controller")
+                    {
                         Top::Intc
                     } else if name == b"reserved-memory" {
                         reserved_memory = true;
@@ -297,12 +332,20 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 3 && reserved_memory && device.enabled && device.reg_len != 0 {
                     let reg = &device.reg[..device.reg_len];
                     let tuple = (addr_cells as usize + size_cells as usize) * 4;
-                    if tuple == 0 || !reg.len().is_multiple_of(tuple) { return Err(FdtError::BadMemoryReg); }
+                    if tuple == 0 || !reg.len().is_multiple_of(tuple) {
+                        return Err(FdtError::BadMemoryReg);
+                    }
                     for chunk in reg.chunks_exact(tuple) {
-                        let (base, used) = cells(chunk, addr_cells).ok_or(FdtError::BadMemoryReg)?;
-                        let (size, _) = cells(&chunk[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
-                        if size == 0 || base.checked_add(size).is_none() { return Err(FdtError::AddressOverflow); }
-                        if reserved_count == MAX_RESERVED_REGIONS { return Err(FdtError::TooManyRegions); }
+                        let (base, used) =
+                            cells(chunk, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        let (size, _) =
+                            cells(&chunk[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                        if size == 0 || base.checked_add(size).is_none() {
+                            return Err(FdtError::AddressOverflow);
+                        }
+                        if reserved_count == MAX_RESERVED_REGIONS {
+                            return Err(FdtError::TooManyRegions);
+                        }
                         reserved_regions[reserved_count] = Some(MemoryRegion { base, size });
                         reserved_count += 1;
                     }
@@ -316,14 +359,19 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             return Err(FdtError::BadMemoryReg);
                         }
                         let (base, used) = cells(reg, addr_cells).ok_or(FdtError::BadMemoryReg)?;
-                        let (size, _) = cells(&reg[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                        let (size, _) =
+                            cells(&reg[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
                         if size == 0 || base.checked_add(size).is_none() {
                             return Err(FdtError::AddressOverflow);
                         }
                         match kind {
                             DeviceKind::Pl011 if uart_base.is_none() => uart_base = Some(base),
                             DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
-                                virtio[virtio_count] = Some(VirtioMmio { base, size, irq: device.irq });
+                                virtio[virtio_count] = Some(VirtioMmio {
+                                    base,
+                                    size,
+                                    irq: device.irq,
+                                });
                                 virtio_count += 1;
                             }
                             _ => {}
@@ -345,7 +393,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 depth -= 1;
             }
             PROP => {
-                if depth == 0 { return Err(FdtError::BadToken); }
+                if depth == 0 {
+                    return Err(FdtError::BadToken);
+                }
                 let len = be32(st, pos).ok_or(FdtError::Truncated)? as usize;
                 let nameoff = be32(st, pos.checked_add(4).ok_or(FdtError::Truncated)?)
                     .ok_or(FdtError::Truncated)? as usize;
@@ -353,7 +403,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 let dend = pos.checked_add(len).ok_or(FdtError::Truncated)?;
                 let data = st.get(pos..dend).ok_or(FdtError::Truncated)?;
                 pos = dend.checked_add(3).ok_or(FdtError::Truncated)? & !3;
-                if pos > st.len() { return Err(FdtError::Truncated); }
+                if pos > st.len() {
+                    return Err(FdtError::Truncated);
+                }
                 if nameoff != 0 && strs.get(nameoff - 1) != Some(&0) {
                     return Err(FdtError::BadPropertyName);
                 }
@@ -389,7 +441,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 } else if depth == 3 && reserved_memory {
                     match pname {
                         b"reg" => {
-                            if data.len() > device.reg.len() { return Err(FdtError::BadMemoryReg); }
+                            if data.len() > device.reg.len() {
+                                return Err(FdtError::BadMemoryReg);
+                            }
                             device.reg[..data.len()].copy_from_slice(data);
                             device.reg_len = data.len();
                         }
@@ -480,11 +534,13 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             };
                         }
                         (Top::Device, b"interrupt-parent") => {
-                            device.interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
+                            device.interrupt_parent =
+                                Some(be32(data, 0).ok_or(FdtError::Truncated)?);
                         }
-                        (Top::Device, b"interrupts") if data.len() == 12
-                            && gic_interrupt_cells == Some(3)
-                            && device.interrupt_parent == gic_phandle =>
+                        (Top::Device, b"interrupts")
+                            if data.len() == 12
+                                && gic_interrupt_cells == Some(3)
+                                && device.interrupt_parent == gic_phandle =>
                         {
                             let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
                             let number = be32(data, 4).ok_or(FdtError::Truncated)?;
@@ -523,9 +579,11 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
             }
             NOP => {}
             END => {
-                if depth != 0 { return Err(FdtError::BadNesting); }
+                if depth != 0 {
+                    return Err(FdtError::BadNesting);
+                }
                 break;
-            },
+            }
             _ => return Err(FdtError::BadToken),
         }
     }
@@ -545,7 +603,12 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         cpu_id_count,
         psci,
         gic,
-        interrupt_controller: gic_phandle.zip(gic_interrupt_cells).map(|(phandle, interrupt_cells)| InterruptController { phandle, interrupt_cells }),
+        interrupt_controller: gic_phandle.zip(gic_interrupt_cells).map(
+            |(phandle, interrupt_cells)| InterruptController {
+                phandle,
+                interrupt_cells,
+            },
+        ),
         uart_base,
         virtio,
         virtio_count,
