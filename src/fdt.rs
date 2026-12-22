@@ -229,6 +229,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         match tok {
             BEGIN_NODE => {
                 let name = cstr(st, pos).ok_or(FdtError::Truncated)?;
+                if (depth == 0 && !name.is_empty()) || (depth != 0 && name.is_empty()) {
+                    return Err(FdtError::BadNesting);
+                }
                 let name_end = pos.checked_add(name.len() + 1).ok_or(FdtError::Truncated)?;
                 pos = name_end.checked_add(3).ok_or(FdtError::Truncated)? & !3;
                 if pos > st.len() { return Err(FdtError::Truncated); }
@@ -319,6 +322,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 depth -= 1;
             }
             PROP => {
+                if depth == 0 { return Err(FdtError::BadToken); }
                 let len = be32(st, pos).ok_or(FdtError::Truncated)? as usize;
                 let nameoff = be32(st, pos.checked_add(4).ok_or(FdtError::Truncated)?)
                     .ok_or(FdtError::Truncated)? as usize;
@@ -327,6 +331,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 let data = st.get(pos..dend).ok_or(FdtError::Truncated)?;
                 pos = dend.checked_add(3).ok_or(FdtError::Truncated)? & !3;
                 if pos > st.len() { return Err(FdtError::Truncated); }
+                if nameoff != 0 && strs.get(nameoff - 1) != Some(&0) {
+                    return Err(FdtError::BadPropertyName);
+                }
                 let pname = cstr(strs, nameoff).ok_or(FdtError::BadPropertyName)?;
                 if depth == 1 {
                     if pname == b"#address-cells" {
@@ -417,7 +424,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             }
                             device.enabled = data == b"okay\0" || data == b"ok\0";
                         }
-                        (Top::Device, b"interrupts") if data.len() >= 12 => {
+                        (Top::Device, b"interrupts") if data.len() == 12 => {
                             let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
                             let number = be32(data, 4).ok_or(FdtError::Truncated)?;
                             device.irq = match kind {
