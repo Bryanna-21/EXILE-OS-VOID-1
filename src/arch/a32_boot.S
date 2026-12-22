@@ -44,6 +44,7 @@ primary_entry:
     mcr     p15, 0, r0, c1, c0, 2       // CPACR: permit VFP/NEON instructions
     mov     r0, #(1 << 30)
     vmsr    fpexc, r0                   // Enable the VFP/NEON register bank
+    mov     r0, #0                      // Keep control registers and BSS initialization zeroed
     mcr     p15, 0, r0, c14, c1, 0      // CNTKCTL: no PL0 timer access
     mcr     p15, 0, r0, c13, c0, 2      // TPIDRURW
     mcr     p15, 0, r0, c13, c0, 3      // TPIDRURO
