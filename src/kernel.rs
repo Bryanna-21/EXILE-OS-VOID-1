@@ -2,6 +2,7 @@
 use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use nebula_core::boot::{AddressRange, Architecture, BootHandoff, ExceptionLevel};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::{FrameAlloc, PAGE};
@@ -157,16 +158,38 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         arch::privilege()
     );
     let dtb = dtb_ptr as u64;
-    let limit = RAM_BASE + arch::MAX_RAM;
-    if !dtb.is_multiple_of(4) || dtb < RAM_BASE || dtb + 40 > limit {
-        fatal("no usable device tree pointer");
+    let Some(limit) = RAM_BASE.checked_add(arch::MAX_RAM) else {
+        fatal("platform RAM range overflow");
+    };
+    let Some(header_end) = dtb.checked_add(40) else {
+        fatal("device tree pointer overflow");
+    };
+    if !dtb.is_multiple_of(8) || dtb < RAM_BASE || header_end > limit {
+        fatal("invalid device tree handoff pointer");
     }
-    // SAFETY: dtb is aligned and inside RAM (checked above).
+    // SAFETY: the aligned 40-byte FDT header lies within the supported RAM window.
     let total = u32::from_be(unsafe { core::ptr::read((dtb_ptr + 4) as *const u32) }) as u64;
-    if !(40..=2 << 20).contains(&total) || dtb + total > limit {
-        fatal("device tree size out of range");
+    #[cfg(target_arch = "aarch64")]
+    let (boot_arch, boot_level) = (Architecture::Aarch64, ExceptionLevel::El1);
+    #[cfg(target_arch = "arm")]
+    let (boot_arch, boot_level) = (Architecture::Armv7A, ExceptionLevel::Svc);
+    let handoff = BootHandoff {
+        architecture: boot_arch,
+        entry_level: boot_level,
+        dtb_address: dtb,
+        dtb_size: total,
+    };
+    let ram = AddressRange::from_base_size(RAM_BASE, arch::MAX_RAM)
+        .unwrap_or_else(|_| fatal("invalid platform RAM range"));
+    let image = AddressRange::from_base_size(arch::image_start(), arch::image_end() - arch::image_start())
+        .unwrap_or_else(|_| fatal("invalid kernel image range"));
+    if handoff.validate_level().is_err() {
+        fatal("unsupported architecture boot level");
     }
-    // SAFETY: range validated; the DTB is not modified during boot.
+    if handoff.validate_dtb(ram, image).is_err() {
+        fatal("device tree range rejected");
+    }
+    // SAFETY: BootHandoff checked alignment, RAM containment, bounded size and image overlap.
     let blob = unsafe { core::slice::from_raw_parts(dtb_ptr as *const u8, total as usize) };
     let info = match fdt::parse(blob) {
         Ok(i) => i,
