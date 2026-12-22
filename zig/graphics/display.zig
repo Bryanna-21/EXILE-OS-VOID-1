@@ -18,7 +18,7 @@ pub const Display = struct {
 
     pub fn present(self: *const Display, pixels: []const u32) Error!void {
         if (!self.initialized) return error.NotInitialized;
-        const needed = @as(usize, self.mode.stride) * self.mode.height;
+        const needed = std.math.mul(usize, self.mode.stride, self.mode.height) catch return error.InvalidMode;
         if (pixels.len < needed) return error.BufferTooSmall;
         self.present_fn(self.context, pixels[0..needed], self.mode) catch return error.BackendFailure;
     }
