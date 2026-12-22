@@ -19,6 +19,6 @@
 
 ## Validation
 
-Existing QEMU process spawn/exit/reap and timer-preemption regressions remain required. New scheduler state tests cover blocking, wakeup, priority updates and saturating tick accounting.
+Existing QEMU process spawn/exit/reap and timer-preemption regressions remain required. New scheduler state tests cover blocking, wakeup, priority updates and saturating tick accounting. Host tests passed in run `51146523440`; the dual-architecture process/runtime QEMU acceptance matrix passed in run `51146523442`.
 
 **Status:** Partially implemented; not a complete general multitasking or synchronization subsystem.
