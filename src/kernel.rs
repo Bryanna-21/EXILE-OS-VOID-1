@@ -410,7 +410,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             }
         }
         // The fixed user ELF virtual window must never be reused as identity-mapped RAM.
-        if fa.reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN).is_err() {
+        if fa
+            .reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN)
+            .is_err()
+        {
             fatal("could not reserve user ELF window");
         }
         *(&raw mut FRAMES) = Some(fa);
