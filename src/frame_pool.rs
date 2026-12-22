@@ -55,6 +55,12 @@ impl FrameLeaseStore {
     }
 }
 
+impl Default for FrameLeaseStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct FramePool<'a> {
     allocator: FrameAlloc<'a>,
     managed: &'a mut [u64],
