@@ -468,9 +468,18 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         }
+        let parent = sched().current;
         match spawn_user(a0 as usize, a1 as usize, 5) {
-            Some(id) => fr.set_ret(process_id(id)),
-            None => fr.set_ret(ERR),
+            Some(id) => {
+                let pid = process_id(id);
+                kprintln!("process: parent slot {} spawned slot {} pid {:#x}", parent, id, pid);
+                fr.set_ret(pid);
+            }
+            None => {
+                let (lo, hi) = arch::user_text();
+                kprintln!("process: rejected entry {:#x}, user text {:#x}..{:#x}", a0, lo, hi);
+                fr.set_ret(ERR);
+            }
         }
         return f;
     }
@@ -480,7 +489,13 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let parent = sched().current;
-        fr.set_ret(wait_child(parent, a0).unwrap_or(ERR));
+        match wait_child(parent, a0) {
+            Some(result) => fr.set_ret(result),
+            None => {
+                kprintln!("process: wait rejected parent slot {} pid {:#x}, child pid {:#x}", parent, process_id(parent), a0);
+                fr.set_ret(ERR);
+            }
+        }
         return f;
     }
     if n == SYS_GETPID {
