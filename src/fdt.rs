@@ -38,6 +38,7 @@ pub const MAX_VIRTIO_MMIO: usize = 8;
 pub const MAX_MEMORY_BANKS: usize = 8;
 pub const MAX_RESERVED_REGIONS: usize = 32;
 pub const MAX_CPUS: usize = 8;
+pub const MAX_MMIO_REGIONS: usize = 16;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct MemoryRegion {
@@ -72,6 +73,8 @@ pub struct BootInfo {
     pub memory_count: usize,
     pub reserved_regions: [Option<MemoryRegion>; MAX_RESERVED_REGIONS],
     pub reserved_count: usize,
+    pub mmio_regions: [Option<MemoryRegion>; MAX_MMIO_REGIONS],
+    pub mmio_count: usize,
     pub cpus: u32,
     pub cpu_hardware_ids: [Option<u64>; MAX_CPUS],
     pub cpu_id_count: usize,
@@ -219,6 +222,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     }
     let mut reserved_regions = [None; MAX_RESERVED_REGIONS];
     let mut reserved_count = 0usize;
+    let mut mmio_regions = [None; MAX_MMIO_REGIONS];
+    let mut mmio_count = 0usize;
     let mut reserve_pos = off_reserve;
     let reserve_end;
     loop {
@@ -370,7 +375,14 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             return Err(FdtError::AddressOverflow);
                         }
                         match kind {
-                            DeviceKind::Pl011 if uart_base.is_none() => uart_base = Some(base),
+                            DeviceKind::Pl011 if uart_base.is_none() => {
+                                uart_base = Some(base);
+                                if mmio_count == MAX_MMIO_REGIONS {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                mmio_regions[mmio_count] = Some(MemoryRegion { base, size });
+                                mmio_count += 1;
+                            }
                             DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
                                 virtio[virtio_count] = Some(VirtioMmio {
                                     base,
@@ -378,6 +390,11 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                     irq: device.irq,
                                 });
                                 virtio_count += 1;
+                                if mmio_count == MAX_MMIO_REGIONS {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                mmio_regions[mmio_count] = Some(MemoryRegion { base, size });
+                                mmio_count += 1;
                             }
                             _ => {}
                         }
@@ -585,7 +602,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                     size_cells,
                                     data.len(),
                                 ))?;
-                                let (_, n2) =
+                                let (dist_size, n2) =
                                     cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
                                         .ok_or(FdtError::BadGicReg(
                                             addr_cells,
@@ -593,11 +610,42 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                             data.len(),
                                         ))?;
                                 let rest = data.get(n + n2..).ok_or(FdtError::Truncated)?;
-                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadGicReg(
+                                let (c, n3) = cells(rest, addr_cells).ok_or(FdtError::BadGicReg(
                                     addr_cells,
                                     size_cells,
                                     data.len(),
                                 ))?;
+                                let (cpu_size, used) =
+                                    cells(rest.get(n3..).ok_or(FdtError::Truncated)?, size_cells)
+                                        .ok_or(FdtError::BadGicReg(
+                                            addr_cells,
+                                            size_cells,
+                                            data.len(),
+                                        ))?;
+                                if used + n + n2 + n3 != data.len()
+                                    || dist_size == 0
+                                    || cpu_size == 0
+                                    || d.checked_add(dist_size).is_none()
+                                    || c.checked_add(cpu_size).is_none()
+                                {
+                                    return Err(FdtError::BadGicReg(
+                                        addr_cells,
+                                        size_cells,
+                                        data.len(),
+                                    ));
+                                }
+                                if mmio_count + 2 > MAX_MMIO_REGIONS {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                mmio_regions[mmio_count] = Some(MemoryRegion {
+                                    base: d,
+                                    size: dist_size,
+                                });
+                                mmio_regions[mmio_count + 1] = Some(MemoryRegion {
+                                    base: c,
+                                    size: cpu_size,
+                                });
+                                mmio_count += 2;
                                 gic = GicKind::V2 { dist: d, cpu: c };
                             }
                         }
@@ -629,6 +677,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         memory_count,
         reserved_regions,
         reserved_count,
+        mmio_regions,
+        mmio_count,
         cpus,
         cpu_hardware_ids,
         cpu_id_count,
