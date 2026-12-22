@@ -29,3 +29,5 @@ mod selftest;
 mod virt;
 #[cfg(target_os = "none")]
 mod virtio;
+#[cfg(target_os = "none")]
+mod virtio_blk;
