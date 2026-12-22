@@ -121,7 +121,6 @@ pub fn privilege() -> u64 {
     if v & 0x1f == 0x13 { 1 } else { 0 }
 }
 
-
 pub fn required_features_ok() -> bool {
     let pfr1: u32;
     let mmfr0: u32;
