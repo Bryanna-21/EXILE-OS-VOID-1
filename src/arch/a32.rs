@@ -14,6 +14,7 @@ global_asm!(include_str!("a32_user.S"), options(raw));
 pub const NAME: &str = "ARMv7-A";
 pub const FRAME_BYTES: usize = 72;
 pub const MAX_RAM: u64 = 1 << 30;
+pub const MMU_BLOCK_SIZE: u64 = 1 << 20;
 /// Encoding of `bx lr`, used by the execute-from-data probe.
 pub const RETURN_INSN: u32 = 0xe12f_ff1e;
 const PAGE: u64 = 4096;
