@@ -279,6 +279,45 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
     Ok(plan)
 }
 
+/// Copy a previously validated load plan into a caller-owned contiguous image window.
+/// File-backed bytes are copied and the remainder of each PT_LOAD memory range is zeroed.
+/// The caller remains responsible for mapping the destination with the segment permissions.
+pub fn load_into(
+    bytes: &[u8],
+    plan: &LoadPlan,
+    destination_base: u64,
+    destination: &mut [u8],
+) -> Result<(), ElfError> {
+    let destination_end = destination_base
+        .checked_add(destination.len() as u64)
+        .ok_or(ElfError::SegmentOutOfRange)?;
+    for segment in plan.iter() {
+        if segment.file.end > bytes.len() as u64
+            || segment.file.start > segment.file.end
+            || segment.memory.start < destination_base
+            || segment.memory.end > destination_end
+            || segment.memory.start >= segment.memory.end
+        {
+            return Err(ElfError::SegmentOutOfRange);
+        }
+        let file_start = usize::try_from(segment.file.start).map_err(|_| ElfError::SegmentOutOfRange)?;
+        let file_end = usize::try_from(segment.file.end).map_err(|_| ElfError::SegmentOutOfRange)?;
+        let memory_start = usize::try_from(segment.memory.start - destination_base)
+            .map_err(|_| ElfError::SegmentOutOfRange)?;
+        let memory_end = usize::try_from(segment.memory.end - destination_base)
+            .map_err(|_| ElfError::SegmentOutOfRange)?;
+        let file_len = file_end - file_start;
+        let memory_len = memory_end - memory_start;
+        if file_len > memory_len {
+            return Err(ElfError::BadProgramHeader);
+        }
+        destination[memory_start..memory_start + file_len]
+            .copy_from_slice(&bytes[file_start..file_end]);
+        destination[memory_start + file_len..memory_end].fill(0);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +416,28 @@ mod tests {
         b[80..88].copy_from_slice(&0x7fff_fffcu64.to_le_bytes());
         assert_eq!(
             validate(&b, Machine::Aarch64),
+            Err(ElfError::SegmentOutOfRange)
+        );
+    }
+
+    #[test]
+    fn copies_load_segments_and_zeroes_bss() {
+        let mut image = a64_fixture();
+        image[0x78..0x7c].copy_from_slice(&[1, 2, 3, 4]);
+        let plan = validate(&image, Machine::Aarch64).unwrap();
+        let mut memory = [0xa5u8; 8];
+        load_into(&image, &plan, 0x4001_0000, &mut memory).unwrap();
+        assert_eq!(&memory[..4], &[1, 2, 3, 4]);
+        assert_eq!(&memory[4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn rejects_load_destination_that_does_not_cover_segments() {
+        let image = a64_fixture();
+        let plan = validate(&image, Machine::Aarch64).unwrap();
+        let mut memory = [0u8; 4];
+        assert_eq!(
+            load_into(&image, &plan, 0x4001_0000, &mut memory),
             Err(ElfError::SegmentOutOfRange)
         );
     }
