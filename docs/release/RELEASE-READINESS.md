@@ -5,9 +5,9 @@
 | Gate | Current state | Evidence required |
 |---|---|---|
 | Rust kernel remains authoritative | Implemented | Kernel build and source review |
-| AArch64 kernel boot | PASS on verified branch head | [QEMU run 51056781342](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781342) |
+| AArch64 kernel boot | PASS on verified branch head | [QEMU run 51057531487](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781342) |
 | ARMv7-A kernel boot | PASS on verified branch head | [QEMU run 51056781342](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781342) |
-| ELF validation | Host tests pass | [Quality run 51056781174](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781174); loader still absent |
+| ELF validation and PT_LOAD copy helper | Host tests pass | [Quality run 51057531550](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531550); helper not yet wired to process mappings |
 | ELF segment loading | Not implemented | Executed ELF image in isolated address space |
 | Independent process lifecycle | Partial; statically linked entries only | QEMU spawn/wait/reap self-test passes; no independent ELF images |
 | IPC | Parent/child bounded queues implemented | QEMU IPC round-trip passes; no general capability or handle model |
