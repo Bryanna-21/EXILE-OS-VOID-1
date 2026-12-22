@@ -15,8 +15,8 @@ pub const Manager = struct {
         self.state = .idle;
     }
     pub fn scan(self: *Manager, output: []Network) Error!usize {
-        if (self.state != .idle and self.state != .connected) return error.InvalidState;
         const backend = self.backend orelse return error.BackendUnavailable;
+        if (self.state != .idle and self.state != .connected) return error.InvalidState;
         self.state = .scanning;
         const count = backend.scan_fn(backend.context, output) catch |err| {
             self.state = .failed;
