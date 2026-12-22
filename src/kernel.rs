@@ -247,6 +247,14 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             fatal("reserved-memory range conflicts with RAM topology");
         }
     }
+    for mmio in info.mmio_regions.iter().flatten() {
+        if memory_map
+            .push(mmio.base, mmio.size, RegionKind::Mmio)
+            .is_err()
+        {
+            fatal("MMIO range conflicts with platform memory topology");
+        }
+    }
     if memory_map
         .push(
             image.start,
