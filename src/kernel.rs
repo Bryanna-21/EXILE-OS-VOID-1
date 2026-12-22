@@ -18,6 +18,9 @@ pub const SYS_TICKS: u64 = 4;
 pub const SYS_WRITE: u64 = 5;
 pub const SYS_SPAWN: u64 = 6;
 pub const SYS_WAIT: u64 = 7;
+pub const SYS_SEND: u64 = 8;
+pub const SYS_RECV: u64 = 9;
+pub const SYS_GETPID: u64 = 10;
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
@@ -46,6 +49,15 @@ static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut NEXT_PROCESS_ID: u64 = 1;
+static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
+    [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UserIpcMessage {
+    len: u32,
+    bytes: [u8; nebula_core::ipc::MESSAGE_CAPACITY],
+}
 static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
 static mut PSCI: PsciConduit = PsciConduit::Absent;
@@ -252,6 +264,7 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             PROCESS_IDS[id] = NEXT_PROCESS_ID;
             NEXT_PROCESS_ID += 1;
             PARENT_IDS[id] = PROCESS_IDS[parent];
+            IPC_QUEUES[id].clear();
             OUTCOME[id].store(0, SeqCst);
             let len = STACK_FRAMES * PAGE as usize;
             core::ptr::write_bytes(stack as usize as *mut u8, 0, len);
@@ -354,6 +367,7 @@ fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
                         sched().threads[child].state = nebula_core::sched::State::Dead;
                         PROCESS_IDS[child] = 0;
                         PARENT_IDS[child] = 0;
+                        IPC_QUEUES[child].clear();
                         return Some(result);
                     }
                     nebula_core::sched::State::Ready
@@ -381,9 +395,38 @@ pub fn reap_user_for_test(id: usize) -> bool {
             sched().threads[id].state = nebula_core::sched::State::Dead;
             PROCESS_IDS[id] = 0;
             PARENT_IDS[id] = 0;
+            IPC_QUEUES[id].clear();
             true
         }
     })
+}
+
+fn send_message(sender_slot: usize, destination_pid: u64, payload: &[u8]) -> bool {
+    let Some(message) = nebula_core::ipc::Message::new(process_id(sender_slot), payload) else {
+        return false;
+    };
+    locked(|| unsafe {
+        let sender_pid = PROCESS_IDS[sender_slot];
+        for destination in 1..MAX_THREADS {
+            if PROCESS_IDS[destination] != destination_pid || !IS_USER[destination] {
+                continue;
+            }
+            let related = PARENT_IDS[destination] == sender_pid
+                || PARENT_IDS[sender_slot] == destination_pid;
+            let alive = matches!(
+                sched().threads[destination].state,
+                nebula_core::sched::State::Ready
+                    | nebula_core::sched::State::Running
+                    | nebula_core::sched::State::Sleeping(_)
+            );
+            return related && alive && IPC_QUEUES[destination].enqueue(message).is_ok();
+        }
+        false
+    })
+}
+
+fn receive_message(slot: usize) -> Option<nebula_core::ipc::Message> {
+    locked(|| unsafe { IPC_QUEUES[slot].dequeue() })
 }
 
 fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
@@ -410,6 +453,64 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let parent = sched().current;
         fr.set_ret(wait_child(parent, a0).unwrap_or(ERR));
+        return f;
+    }
+    if n == SYS_GETPID {
+        if from_user {
+            fr.set_ret(process_id(sched().current));
+        } else {
+            fr.set_ret(ERR);
+        }
+        return f;
+    }
+    if n == SYS_SEND {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let allowed = [arch::user_text(), arch::user_stack(slot)];
+        let size = core::mem::size_of::<UserIpcMessage>() as u64;
+        if !uaccess::range_ok(a1, size, &allowed) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        // SAFETY: the complete fixed-size message lies inside a readable user mapping.
+        let message = unsafe { core::ptr::read_unaligned(a1 as usize as *const UserIpcMessage) };
+        if message.len == 0 || message.len as usize > message.bytes.len() {
+            fr.set_ret(ERR);
+        } else if send_message(slot, a0, &message.bytes[..message.len as usize]) {
+            fr.set_ret(message.len as u64);
+        } else {
+            fr.set_ret(ERR);
+        }
+        return f;
+    }
+    if n == SYS_RECV {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let size = core::mem::size_of::<UserIpcMessage>() as u64;
+        if !uaccess::range_ok(a0, size, &[arch::user_stack(slot)]) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        if let Some(message) = receive_message(slot) {
+            let mut user_message = UserIpcMessage {
+                len: message.len as u32,
+                bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
+            };
+            user_message.bytes[..message.len as usize].copy_from_slice(message.payload());
+            // SAFETY: the complete destination lies inside this process's writable stack page.
+            unsafe {
+                core::ptr::write_unaligned(a0 as usize as *mut UserIpcMessage, user_message);
+            }
+            fr.set_ret(message.len as u64);
+        } else {
+            fr.set_ret(0);
+        }
         return f;
     }
 
