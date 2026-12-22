@@ -19,7 +19,9 @@ pub const Manager = struct {
         var mask: u32 = 0;
         for (dependencies) |dep| {
             if (dep >= self.count or self.slots[dep] == null) return error.UnknownDependency;
-            mask |= @as(u32, 1) << @intCast(dep);
+            const bit = @as(u32, 1) << @intCast(dep);
+            if ((mask & bit) != 0) return error.UnknownDependency;
+            mask |= bit;
         }
         const id: u8 = @intCast(self.count);
         self.slots[self.count] = .{ .name = name, .deps = mask, .device_id = device_id };
@@ -27,27 +29,52 @@ pub const Manager = struct {
         return id;
     }
 
-    pub fn startNext(self: *Manager, registry: *const devices.Registry) Error!?u8 {
+    pub fn nextReady(self: *const Manager, registry: *const devices.Registry) ?u8 {
         for (0..self.count) |index| {
-            const slot_value = self.slots[index] orelse continue;
-            if (slot_value.state != .registered) continue;
-            var i: usize = 0;
+            const slot = self.slots[index] orelse continue;
+            if (slot.state != .registered) continue;
             var ready = true;
-            while (i < self.count) : (i += 1) {
-                if ((slot_value.deps & (@as(u32, 1) << @intCast(i))) != 0) {
-                    if (self.slots[i].?.state != .running) ready = false;
-                }
+            for (0..self.count) |dep| {
+                const bit = @as(u32, 1) << @intCast(dep);
+                if ((slot.deps & bit) != 0 and self.slots[dep].?.state != .running) ready = false;
             }
             if (!ready) continue;
-            if (slot_value.device_id) |id| {
-                const d = registry.get(id) catch return error.InvalidState;
-                if (d.state != .ready) return error.DependencyNotReady;
+            if (slot.device_id) |device_id| {
+                const device = registry.get(device_id) catch continue;
+                if (device.state != .ready) continue;
             }
-            self.slots[index].?.state = .starting;
-            self.slots[index].?.state = .running;
             return @intCast(index);
         }
         return null;
+    }
+
+    pub fn beginStart(self: *Manager, id: u8, registry: *const devices.Registry) Error!void {
+        if (id >= self.count or self.slots[id] == null) return error.InvalidState;
+        const slot = &self.slots[id].?;
+        if (slot.state != .registered) return error.InvalidState;
+        for (0..self.count) |dep| {
+            const bit = @as(u32, 1) << @intCast(dep);
+            if ((slot.deps & bit) != 0 and self.slots[dep].?.state != .running)
+                return error.DependencyNotReady;
+        }
+        if (slot.device_id) |device_id| {
+            const device = registry.get(device_id) catch return error.DependencyNotReady;
+            if (device.state != .ready) return error.DependencyNotReady;
+        }
+        slot.state = .starting;
+    }
+
+    pub fn markRunning(self: *Manager, id: u8) Error!void {
+        if (id >= self.count or self.slots[id] == null) return error.InvalidState;
+        if (self.slots[id].?.state != .starting) return error.InvalidState;
+        self.slots[id].?.state = .running;
+    }
+
+    pub fn markFailed(self: *Manager, id: u8) Error!void {
+        if (id >= self.count or self.slots[id] == null) return error.InvalidState;
+        if (self.slots[id].?.state != .starting and self.slots[id].?.state != .running)
+            return error.InvalidState;
+        self.slots[id].?.state = .failed;
     }
 
     pub fn stop(self: *Manager, id: u8) Error!void {
@@ -61,11 +88,18 @@ test "hardware services respect dependency and device readiness" {
     const t = std.testing;
     var registry = devices.Registry{};
     try registry.register(.{ .id = 1, .name = "display", .compatible = "fixture,display", .kind = .display });
+    var manager = Manager{};
+    const bus = try manager.register("bus", &.{}, null);
+    const display_service = try manager.register("display-service", &.{bus}, 1);
+    try t.expectEqual(@as(?u8, bus), manager.nextReady(&registry));
+    try manager.beginStart(bus, &registry);
+    try manager.markRunning(bus);
+    try t.expectEqual(@as(?u8, null), manager.nextReady(&registry));
+    try t.expectError(error.DependencyNotReady, manager.beginStart(display_service, &registry));
     try registry.setState(1, .initializing);
     try registry.setState(1, .ready);
-    var manager = Manager{};
-    _ = try manager.register("bus", &.{}, null);
-    _ = try manager.register("display-service", &.{0}, 1);
-    try t.expectEqual(@as(?u8, 0), try manager.startNext(&registry));
-    try t.expectEqual(@as(?u8, 1), try manager.startNext(&registry));
+    try t.expectEqual(@as(?u8, display_service), manager.nextReady(&registry));
+    try manager.beginStart(display_service, &registry);
+    try manager.markRunning(display_service);
+    try t.expectEqual(State.running, manager.slots[display_service].?.state);
 }
