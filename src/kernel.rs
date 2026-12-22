@@ -411,8 +411,8 @@ fn send_message(sender_slot: usize, destination_pid: u64, payload: &[u8]) -> boo
             if PROCESS_IDS[destination] != destination_pid || !IS_USER[destination] {
                 continue;
             }
-            let related = PARENT_IDS[destination] == sender_pid
-                || PARENT_IDS[sender_slot] == destination_pid;
+            let related =
+                PARENT_IDS[destination] == sender_pid || PARENT_IDS[sender_slot] == destination_pid;
             let alive = matches!(
                 sched().threads[destination].state,
                 nebula_core::sched::State::Ready
