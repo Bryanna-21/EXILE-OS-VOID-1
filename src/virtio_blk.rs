@@ -2,7 +2,7 @@
 //! DMA uses identity-mapped, page-aligned kernel memory. Only sector reads are exposed.
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{Ordering, fence};
 
 const PAGE_SIZE: usize = 4096;
 const QUEUE_SIZE: usize = 8;
@@ -192,8 +192,8 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
         REG_STATUS,
         STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
     );
-    let capacity = u64::from(mmio_read(base, REG_CONFIG))
-        | (u64::from(mmio_read(base, REG_CONFIG + 4)) << 32);
+    let capacity =
+        u64::from(mmio_read(base, REG_CONFIG)) | (u64::from(mmio_read(base, REG_CONFIG + 4)) << 32);
     if capacity == 0 {
         return Err(BlockError::CapacityUnavailable);
     }
