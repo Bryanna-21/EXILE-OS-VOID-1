@@ -53,6 +53,20 @@ pub fn wait(pid: u64) abi.Error!?u64 {
     return if (result == 0) null else result;
 }
 
+pub fn currentPid() u64 {
+    return invoke(abi.SYS_GETPID, 0, 0);
+}
+
+pub fn send(pid: u64, message: *const abi.IpcMessage) abi.Error!usize {
+    const result = try abi.decode(invoke(abi.SYS_SEND, pid, @intCast(@intFromPtr(message))));
+    return @intCast(result);
+}
+
+pub fn receive(message: *abi.IpcMessage) abi.Error!?usize {
+    const result = try abi.decode(invoke(abi.SYS_RECV, @intCast(@intFromPtr(message)), 0));
+    return if (result == 0) null else @as(usize, @intCast(result));
+}
+
 pub fn yield() void {
     _ = invoke(abi.SYS_YIELD, 0, 0);
 }
