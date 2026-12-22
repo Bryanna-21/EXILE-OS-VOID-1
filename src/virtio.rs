@@ -42,7 +42,7 @@ pub fn probe(base: u64, size: u64) -> Result<DeviceInfo, ProbeError> {
         return Err(ProbeError::BadMagic);
     }
     let version = read32(base, 0x004);
-    if version != 2 {
+    if version != 1 && version != 2 {
         return Err(ProbeError::UnsupportedVersion);
     }
     let device_id = read32(base, 0x008);
