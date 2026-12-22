@@ -207,7 +207,6 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
     Ok(capacity)
 }
 
-
 /// Write one 512-byte sector through the configured polling virtqueue.
 ///
 /// The caller must serialize access to this single-request queue and provide a
