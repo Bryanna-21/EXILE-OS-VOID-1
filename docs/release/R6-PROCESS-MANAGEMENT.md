@@ -5,10 +5,11 @@
 ## Implemented in this branch
 - Added a bounded, allocation-free process registry (src/process.rs).
 - Process identities combine a slot with a generation so stale PIDs are rejected after reap/reuse.
-- The registry models construction, runnable, running, blocked, exited and reaped states.
-- Parent-child ownership is checked by wait and reap operations.
-- Resource counters are represented for user pages, handles and CPU ticks.
+- The live kernel allocates generation-tagged registry PIDs for user processes and synchronizes runnable, running, blocked and exited transitions with scheduler state.
+- Parent-child wait/reap is checked against the registry; reaping releases the process image and revokes handles owned by that PID.
+- Resource counters track loaded user-image pages, owned handles and scheduler-accounted CPU ticks.
 - Added tests for lifecycle transitions, parent authorization, stale PID rejection, capacity and accounting.
+- The QEMU self-test now starts two independent copies of the embedded Zig init ELF before waiting for either, then requires both to exit successfully. Current-head QEMU evidence is pending CI.
 
 ## Not yet complete
 - The live scheduler and trap path still use the existing thread-slot metadata arrays in src/kernel.rs; the new registry is not yet authoritative there.
