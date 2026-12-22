@@ -197,25 +197,24 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     return Err(FdtError::BadToken);
                 }
                 if (depth == 2 && top == Top::Device) || (depth == 3 && top == Top::Device) {
-                    if let Some(kind) = device.kind {
-                        let reg = &device.reg[..device.reg_len];
-                        if let Some((base, used)) = cells(reg, addr_cells) {
-                            if let Some((size, _)) = cells(&reg[used..], size_cells) {
-                                match kind {
-                                    DeviceKind::Pl011 if uart_base.is_none() => {
-                                        uart_base = Some(base);
-                                    }
-                                    DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
-                                        virtio[virtio_count] = Some(VirtioMmio {
-                                            base,
-                                            size,
-                                            irq: device.irq,
-                                        });
-                                        virtio_count += 1;
-                                    }
-                                    _ => {}
-                                }
+                    let reg = &device.reg[..device.reg_len];
+                    if let Some(kind) = device.kind
+                        && let Some((base, used)) = cells(reg, addr_cells)
+                        && let Some((size, _)) = cells(&reg[used..], size_cells)
+                    {
+                        match kind {
+                            DeviceKind::Pl011 if uart_base.is_none() => {
+                                uart_base = Some(base);
                             }
+                            DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
+                                virtio[virtio_count] = Some(VirtioMmio {
+                                    base,
+                                    size,
+                                    irq: device.irq,
+                                });
+                                virtio_count += 1;
+                            }
+                            _ => {}
                         }
                     }
                     device = PendingDevice::EMPTY;
