@@ -21,6 +21,8 @@ pub const SYS_WAIT: u64 = 7;
 pub const SYS_SEND: u64 = 8;
 pub const SYS_RECV: u64 = 9;
 pub const SYS_GETPID: u64 = 10;
+pub const SYS_MMAP: u64 = 11;
+pub const SYS_MUNMAP: u64 = 12;
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
@@ -51,6 +53,8 @@ static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut NEXT_PROCESS_ID: u64 = 1;
 static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
+static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
+    [const { AtomicBool::new(false) }; MAX_THREADS];
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -293,6 +297,10 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             NEXT_PROCESS_ID += 1;
             PARENT_IDS[id] = PROCESS_IDS[parent];
             IPC_QUEUES[id].clear();
+            USER_DATA_MAPPED[id].store(false, SeqCst);
+            if user && arch::map_user_data(id, false).is_err() {
+                fatal("could not reset user data mapping");
+            }
             OUTCOME[id].store(0, SeqCst);
             let len = STACK_FRAMES * PAGE as usize;
             core::ptr::write_bytes(stack as usize as *mut u8, 0, len);
@@ -355,6 +363,9 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
             if from_user {
                 // A faulting process is terminated; the kernel carries on.
                 let id = sched().current;
+                if USER_DATA_MAPPED[id].swap(false, SeqCst) {
+                    let _ = arch::map_user_data(id, false);
+                }
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
                 sched().exit_current_zombie();
                 return reschedule(f);
@@ -396,6 +407,7 @@ fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
                         PROCESS_IDS[child] = 0;
                         PARENT_IDS[child] = 0;
                         IPC_QUEUES[child].clear();
+                        USER_DATA_MAPPED[child].store(false, SeqCst);
                         return Some(result);
                     }
                     nebula_core::sched::State::Ready
@@ -424,6 +436,7 @@ pub fn reap_user_for_test(id: usize) -> bool {
             PROCESS_IDS[id] = 0;
             PARENT_IDS[id] = 0;
             IPC_QUEUES[id].clear();
+            USER_DATA_MAPPED[id].store(false, SeqCst);
             true
         }
     })
@@ -455,6 +468,22 @@ fn send_message(sender_slot: usize, destination_pid: u64, payload: &[u8]) -> boo
 
 fn receive_message(slot: usize) -> Option<nebula_core::ipc::Message> {
     locked(|| unsafe { IPC_QUEUES[slot].dequeue() })
+}
+
+fn readable_user_ranges(slot: usize) -> [(u64, u64); 3] {
+    let mut ranges = [arch::user_text(), arch::user_stack(slot), (0, 0)];
+    if USER_DATA_MAPPED[slot].load(SeqCst) {
+        ranges[2] = arch::user_data_window();
+    }
+    ranges
+}
+
+fn writable_user_ranges(slot: usize) -> [(u64, u64); 2] {
+    let mut ranges = [arch::user_stack(slot), (0, 0)];
+    if USER_DATA_MAPPED[slot].load(SeqCst) {
+        ranges[1] = arch::user_data_window();
+    }
+    ranges
 }
 
 fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
@@ -525,13 +554,45 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         return f;
     }
+    if n == SYS_MMAP {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let mapped = locked(|| {
+            if USER_DATA_MAPPED[slot].load(SeqCst) || arch::map_user_data(slot, true).is_err() {
+                return false;
+            }
+            USER_DATA_MAPPED[slot].store(true, SeqCst);
+            true
+        });
+        fr.set_ret(if mapped { arch::user_data_window().0 } else { ERR });
+        return f;
+    }
+    if n == SYS_MUNMAP {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let unmapped = locked(|| {
+            if !USER_DATA_MAPPED[slot].load(SeqCst) || arch::map_user_data(slot, false).is_err() {
+                return false;
+            }
+            USER_DATA_MAPPED[slot].store(false, SeqCst);
+            true
+        });
+        fr.set_ret(if unmapped { 0 } else { ERR });
+        return f;
+    }
     if n == SYS_SEND {
         if !from_user {
             fr.set_ret(ERR);
             return f;
         }
         let slot = sched().current;
-        let allowed = [arch::user_text(), arch::user_stack(slot)];
+        let allowed = readable_user_ranges(slot);
         let size = core::mem::size_of::<UserIpcMessage>() as u64;
         if !uaccess::range_ok(a1, size, &allowed) {
             fr.set_ret(ERR);
@@ -555,7 +616,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let size = core::mem::size_of::<UserIpcMessage>() as u64;
-        if !uaccess::range_ok(a0, size, &[arch::user_stack(slot)]) {
+        if !uaccess::range_ok(a0, size, &writable_user_ranges(slot)) {
             fr.set_ret(ERR);
             return f;
         }
@@ -586,6 +647,9 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         SYS_EXIT => {
             if from_user {
+                if USER_DATA_MAPPED[s.current].swap(false, SeqCst) {
+                    let _ = arch::map_user_data(s.current, false);
+                }
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
                 s.exit_current_zombie();
             } else {
@@ -598,7 +662,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             f
         }
         SYS_WRITE => {
-            let allowed = [arch::user_text(), arch::user_stack(s.current)];
+            let allowed = readable_user_ranges(s.current);
             if from_user && uaccess::range_ok(a0, a1, &allowed) {
                 for i in 0..a1 {
                     // SAFETY: the whole range was validated against the caller's mappings.
