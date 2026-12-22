@@ -19,8 +19,13 @@ timeout 90 "${q[@]}" -display none -monitor none \
   -device virtio-blk-device,drive=vd0,bus=virtio-mmio-bus.0 \
   -netdev user,id=net0 \
   -device virtio-net-device,netdev=net0,bus=virtio-mmio-bus.1 \
+  -device virtio-gpu-device,bus=virtio-mmio-bus.2 \
+  -device virtio-keyboard-device,bus=virtio-mmio-bus.3 \
+  -device virtio-mouse-device,bus=virtio-mmio-bus.4 \
   -serial "file:$log" "$@" || { cat "$log"; echo "QEMU failed or timed out" >&2; exit 1; }
 cat "$log"
 grep -q "NEBULA-MOBILE SELFTEST: PASS" "$log"
 grep -q "virtio-mmio: Block" "$log"
 grep -q "virtio-mmio: Network" "$log"
+grep -q "virtio-mmio: Gpu" "$log"
+grep -q "virtio-mmio: Input" "$log"
