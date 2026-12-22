@@ -4,8 +4,8 @@
 pub mod elf;
 pub mod fdt;
 pub mod frame;
-pub mod ipc;
 pub mod handles;
+pub mod ipc;
 pub mod process;
 pub mod pt;
 pub mod pt32;
