@@ -39,15 +39,29 @@ impl From<FrameError> for PoolError {
     }
 }
 
+pub struct FrameLeaseStore {
+    entries: [Option<LeaseEntry>; MAX_FRAME_LEASES],
+    generations: [u32; MAX_FRAME_LEASES],
+    active: usize,
+}
+
+impl FrameLeaseStore {
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; MAX_FRAME_LEASES],
+            generations: [1; MAX_FRAME_LEASES],
+            active: 0,
+        }
+    }
+}
+
 pub struct FramePool<'a> {
     allocator: FrameAlloc<'a>,
     managed: &'a mut [u64],
     reserved: &'a mut [u64],
+    lease_store: &'a mut FrameLeaseStore,
     base: u64,
     frames: usize,
-    leases: [Option<LeaseEntry>; MAX_FRAME_LEASES],
-    lease_generations: [u32; MAX_FRAME_LEASES],
-    active_leases: usize,
 }
 
 impl<'a> FramePool<'a> {
@@ -57,6 +71,7 @@ impl<'a> FramePool<'a> {
         bits: &'a mut [u64],
         managed: &'a mut [u64],
         reserved: &'a mut [u64],
+        lease_store: &'a mut FrameLeaseStore,
         base: u64,
         frames: usize,
         usable: &[(u64, u64)],
@@ -74,6 +89,9 @@ impl<'a> FramePool<'a> {
         let end = base.checked_add(span).ok_or(PoolError::InvalidRegion)?;
         managed.fill(0);
         reserved.fill(0);
+        lease_store.entries.fill(None);
+        lease_store.generations.fill(1);
+        lease_store.active = 0;
         let mut allocator = FrameAlloc::new(bits, base, frames)?;
         allocator.reserve(base, span);
 
@@ -118,11 +136,9 @@ impl<'a> FramePool<'a> {
             allocator,
             managed,
             reserved,
+            lease_store,
             base,
             frames,
-            leases: [None; MAX_FRAME_LEASES],
-            lease_generations: [1; MAX_FRAME_LEASES],
-            active_leases: 0,
         })
     }
 
@@ -161,7 +177,7 @@ impl<'a> FramePool<'a> {
         if slot >= MAX_FRAME_LEASES {
             return Err(PoolError::StaleLease);
         }
-        let entry = self.leases[slot].ok_or(PoolError::StaleLease)?;
+        let entry = self.lease_store.entries[slot].ok_or(PoolError::StaleLease)?;
         if entry.token != token || entry.address != address {
             return Err(PoolError::StaleLease);
         }
@@ -169,21 +185,21 @@ impl<'a> FramePool<'a> {
     }
 
     fn allocate_lease_slot(&mut self, address: u64, owner: u64) -> Option<FrameLease> {
-        let slot = self.leases.iter().position(Option::is_none)?;
-        let generation = self.lease_generations[slot].max(1);
+        let slot = self.lease_store.entries.iter().position(Option::is_none)?;
+        let generation = self.lease_store.generations[slot].max(1);
         let token = ((generation as u64) << 16) | slot as u64;
-        self.leases[slot] = Some(LeaseEntry {
+        self.lease_store.entries[slot] = Some(LeaseEntry {
             token,
             address,
             owner,
         });
-        self.active_leases += 1;
+        self.lease_store.active += 1;
         Some(FrameLease { token, address })
     }
 
     /// Allocate one frame and bind its first lease to a process or kernel owner.
     pub fn alloc_owned(&mut self, owner: u64) -> Option<FrameLease> {
-        let slot_available = self.leases.iter().any(Option::is_none);
+        let slot_available = self.lease_store.entries.iter().any(Option::is_none);
         if !slot_available {
             return None;
         }
@@ -219,9 +235,9 @@ impl<'a> FramePool<'a> {
         if entry.owner != owner {
             return Err(PoolError::WrongOwner);
         }
-        self.leases[slot] = None;
-        self.active_leases -= 1;
-        self.lease_generations[slot] = self.lease_generations[slot].wrapping_add(1).max(1);
+        self.lease_store.entries[slot] = None;
+        self.lease_store.active -= 1;
+        self.lease_store.generations[slot] = self.lease_store.generations[slot].wrapping_add(1).max(1);
         if !self
             .leases
             .iter()
@@ -234,7 +250,7 @@ impl<'a> FramePool<'a> {
     }
 
     pub fn lease_count(&self, address: u64) -> usize {
-        self.leases
+        self.lease_store.entries
             .iter()
             .flatten()
             .filter(|entry| entry.address == address)
@@ -262,7 +278,7 @@ impl<'a> FramePool<'a> {
         for index in first..last {
             if Self::bit(self.managed, index) {
                 let address = self.base + index as u64 * PAGE;
-                if self.active_leases != 0
+                if self.lease_store.active != 0
                     && self
                         .leases
                         .iter()
@@ -301,7 +317,7 @@ impl<'a> FramePool<'a> {
                 return Err(PoolError::Reserved);
             }
             let address = self.base + index as u64 * PAGE;
-            if self.active_leases != 0
+            if self.lease_store.active != 0
                 && self
                     .leases
                     .iter()
@@ -347,9 +363,18 @@ mod tests {
     #[test]
     fn discontiguous_banks_never_allocate_the_gap() {
         let (mut bits, mut managed, mut reserved) = ([0; 2], [0; 2], [0; 2]);
+        let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 3 * PAGE), (0x6000, 2 * PAGE)];
         let mut pool =
-            FramePool::new(&mut bits, &mut managed, &mut reserved, 0x1000, 8, &banks).unwrap();
+            FramePool::new(
+                &mut bits,
+                &mut managed,
+                &mut reserved,
+                &mut lease_store,
+                0x1000,
+                8,
+                &banks,
+            ).unwrap();
         assert_eq!(pool.free_frames(), 5);
         let mut allocated = [0; 5];
         for address in &mut allocated {
@@ -366,10 +391,12 @@ mod tests {
     #[test]
     fn reservation_cannot_be_released_and_is_idempotent() {
         let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
             &mut managed,
             &mut reserved,
+            &mut lease_store,
             0x1000,
             8,
             &[(0x1000, 8 * PAGE)],
@@ -387,10 +414,12 @@ mod tests {
     #[test]
     fn non_ram_gaps_and_unaligned_edges_are_not_releasable() {
         let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
             &mut managed,
             &mut reserved,
+            &mut lease_store,
             0x1000,
             8,
             &[(0x1800, 4 * PAGE)],
@@ -404,10 +433,12 @@ mod tests {
     #[test]
     fn frame_leases_enforce_owner_and_reclaim_only_after_last_release() {
         let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
             &mut managed,
             &mut reserved,
+            &mut lease_store,
             0x1000,
             8,
             &[(0x1000, 8 * PAGE)],
@@ -429,10 +460,12 @@ mod tests {
     #[test]
     fn leases_cannot_be_reserved_while_owned() {
         let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
             &mut managed,
             &mut reserved,
+            &mut lease_store,
             0x1000,
             8,
             &[(0x1000, 8 * PAGE)],
@@ -453,6 +486,7 @@ mod tests {
                 &mut bits,
                 &mut managed,
                 &mut reserved,
+                &mut lease_store,
                 0x1000,
                 8,
                 &[(u64::MAX - 3, 8)]
@@ -461,7 +495,15 @@ mod tests {
             Some(PoolError::InvalidRegion)
         );
         assert_eq!(
-            FramePool::new(&mut bits[..0], &mut managed, &mut reserved, 0x1000, 8, &[]).err(),
+            FramePool::new(
+                &mut bits[..0],
+                &mut managed,
+                &mut reserved,
+                &mut lease_store,
+                0x1000,
+                8,
+                &[],
+            ).err(),
             Some(PoolError::BitmapTooSmall)
         );
     }
