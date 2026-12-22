@@ -30,7 +30,10 @@ fn fdt_real_qemu_1g_4cpu() {
     let i = fdt::parse(B).unwrap();
     assert_eq!((i.mem_size, i.cpus), (1 << 30, 4));
     assert_eq!(i.cpu_id_count, 4);
-    assert_eq!(i.cpu_hardware_ids[..4], [Some(0), Some(1), Some(2), Some(3)]);
+    assert_eq!(
+        i.cpu_hardware_ids[..4],
+        [Some(0), Some(1), Some(2), Some(3)]
+    );
     assert_eq!(i.uart_base, Some(0x0900_0000));
 }
 
@@ -272,46 +275,93 @@ fn uaccess_rejects_out_of_range_overflow_and_oversize() {
     assert!(!range_ok(u64::MAX - 3, 16, &a));
 }
 
-
 #[test]
 fn boot_contracts_accept_only_documented_exception_levels() {
     use nebula_core::boot::{Architecture, BootHandoff, ExceptionLevel};
-    let a64 = BootHandoff { architecture: Architecture::Aarch64,
-        entry_level: ExceptionLevel::El2, dtb_address: 0x4000_8000, dtb_size: 4096 };
+    let a64 = BootHandoff {
+        architecture: Architecture::Aarch64,
+        entry_level: ExceptionLevel::El2,
+        dtb_address: 0x4000_8000,
+        dtb_size: 4096,
+    };
     assert_eq!(a64.validate_level(), Ok(()));
-    let a32 = BootHandoff { architecture: Architecture::Armv7A,
-        entry_level: ExceptionLevel::Hyp, dtb_address: 0x4000_8000, dtb_size: 4096 };
+    let a32 = BootHandoff {
+        architecture: Architecture::Armv7A,
+        entry_level: ExceptionLevel::Hyp,
+        dtb_address: 0x4000_8000,
+        dtb_size: 4096,
+    };
     assert_eq!(a32.validate_level(), Ok(()));
-    let bad = BootHandoff { entry_level: ExceptionLevel::User, ..a64 };
+    let bad = BootHandoff {
+        entry_level: ExceptionLevel::User,
+        ..a64
+    };
     assert!(bad.validate_level().is_err());
 }
 
 #[test]
 fn boot_dtb_pointer_checks_alignment_range_size_and_image_overlap() {
     use nebula_core::boot::{AddressRange, Architecture, BootError, BootHandoff, ExceptionLevel};
-    let handoff = BootHandoff { architecture: Architecture::Aarch64,
-        entry_level: ExceptionLevel::El1, dtb_address: 0x4000_8000, dtb_size: 4096 };
+    let handoff = BootHandoff {
+        architecture: Architecture::Aarch64,
+        entry_level: ExceptionLevel::El1,
+        dtb_address: 0x4000_8000,
+        dtb_size: 4096,
+    };
     let ram = AddressRange::from_base_size(0x4000_0000, 0x1000_0000).unwrap();
     let image = AddressRange::from_base_size(0x4008_0000, 0x20_0000).unwrap();
     assert!(handoff.validate_dtb(ram, image).is_ok());
-    assert_eq!(BootHandoff { dtb_address: 0x4000_8004, ..handoff }.validate_dtb(ram, image),
-        Err(BootError::MisalignedDtb));
-    assert_eq!(BootHandoff { dtb_address: 0x4fff_f000, dtb_size: 8192, ..handoff }
-        .validate_dtb(ram, image), Err(BootError::DtbOutsideRam));
-    assert_eq!(BootHandoff { dtb_size: 0, ..handoff }.validate_dtb(ram, image),
-        Err(BootError::DtbTooLarge));
-    assert_eq!(BootHandoff { dtb_address: 0x4008_1000, ..handoff }.validate_dtb(ram, image),
-        Err(BootError::DtbOverlapsImage));
-    assert_eq!(BootHandoff { dtb_address: u64::MAX - 7, ..handoff }.validate_dtb(ram, image),
-        Err(BootError::AddressOverflow));
+    assert_eq!(
+        BootHandoff {
+            dtb_address: 0x4000_8004,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::MisalignedDtb)
+    );
+    assert_eq!(
+        BootHandoff {
+            dtb_address: 0x4fff_f000,
+            dtb_size: 8192,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::DtbOutsideRam)
+    );
+    assert_eq!(
+        BootHandoff {
+            dtb_size: 0,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::DtbTooLarge)
+    );
+    assert_eq!(
+        BootHandoff {
+            dtb_address: 0x4008_1000,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::DtbOverlapsImage)
+    );
+    assert_eq!(
+        BootHandoff {
+            dtb_address: u64::MAX - 7,
+            ..handoff
+        }
+        .validate_dtb(ram, image),
+        Err(BootError::AddressOverflow)
+    );
 }
 
 #[test]
 fn memory_handoff_keeps_reserved_regions_out_of_usable_ram() {
     use nebula_core::boot::{AddressRange, MemoryHandoff, RegionKind};
     let mut map = MemoryHandoff::new();
-    map.push(0x4000_0000, 0x1000_0000, RegionKind::UsableRam).unwrap();
-    map.push(0x4100_0000, 0x1000, RegionKind::ReservedRam).unwrap();
+    map.push(0x4000_0000, 0x1000_0000, RegionKind::UsableRam)
+        .unwrap();
+    map.push(0x4100_0000, 0x1000, RegionKind::ReservedRam)
+        .unwrap();
     let reserved = AddressRange::from_base_size(0x4100_0000, 0x1000).unwrap();
     let safe_ram = AddressRange::from_base_size(0x4000_0000, 0x1000).unwrap();
     let ram = AddressRange::from_base_size(0x4000_0000, 0x1000_0000).unwrap();
@@ -367,7 +417,9 @@ fn fdt_rejects_unaligned_reservation_map_and_bad_property_string_offset() {
             }
             2 | 4 => {}
             3 => {
-                if pos + 8 > end { break; }
+                if pos + 8 > end {
+                    break;
+                }
                 property[pos + 4..pos + 8].copy_from_slice(&u32::MAX.to_be_bytes());
                 changed = true;
                 break;
@@ -383,7 +435,7 @@ fn fdt_rejects_unaligned_reservation_map_and_bad_property_string_offset() {
 
 #[test]
 fn cpu_topology_records_secondaries_without_online_transition() {
-    use nebula_core::boot::{CpuTopology, BootError};
+    use nebula_core::boot::{BootError, CpuTopology};
     let mut topology = CpuTopology::new(0);
     assert_eq!(topology.add_secondary(1), Ok(1));
     assert_eq!(topology.add_secondary(2), Ok(2));
@@ -400,7 +452,9 @@ fn push_fdt_node(out: &mut Vec<u8>, name: &str) {
     push_be32(out, 1);
     out.extend_from_slice(name.as_bytes());
     out.push(0);
-    while !out.len().is_multiple_of(4) { out.push(0); }
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
 }
 
 fn push_fdt_prop(out: &mut Vec<u8>, nameoff: u32, value: &[u8]) {
@@ -412,7 +466,9 @@ fn push_fdt_prop(out: &mut Vec<u8>, nameoff: u32, value: &[u8]) {
 }
 
 fn push_cells(out: &mut Vec<u8>, cells: &[u32]) {
-    for cell in cells { push_be32(out, *cell); }
+    for cell in cells {
+        push_be32(out, *cell);
+    }
 }
 
 fn synthetic_memory_fdt() -> Vec<u8> {
@@ -431,10 +487,19 @@ fn synthetic_memory_fdt() -> Vec<u8> {
 
     push_fdt_node(&mut structure, "memory@40000000");
     value.clear();
-    push_cells(&mut value, &[
-        0, 0x4000_0000, 0, 0x1000_0000,
-        0, 0x5000_0000, 0, 0x0800_0000,
-    ]);
+    push_cells(
+        &mut value,
+        &[
+            0,
+            0x4000_0000,
+            0,
+            0x1000_0000,
+            0,
+            0x5000_0000,
+            0,
+            0x0800_0000,
+        ],
+    );
     push_fdt_prop(&mut structure, reg_off, &value);
     push_be32(&mut structure, 2);
 
@@ -499,9 +564,27 @@ fn fdt_discovers_multiple_ram_banks_reserved_memory_and_cpu_ids() {
     let blob = synthetic_memory_fdt();
     let info = fdt::parse(&blob).unwrap();
     assert_eq!(info.memory_count, 2);
-    assert_eq!(info.memory_banks[0], Some(fdt::MemoryRegion { base: 0x4000_0000, size: 0x1000_0000 }));
-    assert_eq!(info.memory_banks[1], Some(fdt::MemoryRegion { base: 0x5000_0000, size: 0x0800_0000 }));
+    assert_eq!(
+        info.memory_banks[0],
+        Some(fdt::MemoryRegion {
+            base: 0x4000_0000,
+            size: 0x1000_0000
+        })
+    );
+    assert_eq!(
+        info.memory_banks[1],
+        Some(fdt::MemoryRegion {
+            base: 0x5000_0000,
+            size: 0x0800_0000
+        })
+    );
     assert_eq!(info.reserved_count, 1);
-    assert_eq!(info.reserved_regions[0], Some(fdt::MemoryRegion { base: 0x4000_1000, size: 0x2000 }));
+    assert_eq!(
+        info.reserved_regions[0],
+        Some(fdt::MemoryRegion {
+            base: 0x4000_1000,
+            size: 0x2000
+        })
+    );
     assert_eq!(info.cpu_hardware_ids[..2], [Some(0), Some(1)]);
 }
