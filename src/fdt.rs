@@ -126,7 +126,11 @@ fn cstr(b: &[u8], off: usize) -> Option<&[u8]> {
 }
 
 fn valid_string_list(data: &[u8]) -> bool {
-    !data.is_empty() && data.last() == Some(&0) && data.split(|&c| c == 0).all(|s| !s.is_empty())
+    !data.is_empty()
+        && data.last() == Some(&0)
+        && data[..data.len() - 1]
+            .split(|&c| c == 0)
+            .all(|s| !s.is_empty())
 }
 
 fn has_compat(data: &[u8], want: &[u8]) -> bool {
