@@ -471,27 +471,34 @@ pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
 /// Identity-map only complete usable RAM blocks. Reserved overlays and physical gaps
 /// remain unmapped; the image's first 2 MiB and the private ELF window use leaf tables.
 fn range_contains(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
-    let Some(end) = base.checked_add(size) else { return false };
+    let Some(end) = base.checked_add(size) else {
+        return false;
+    };
     regions.iter().any(|&(start, len)| {
-        start.checked_add(len).is_some_and(|region_end| start <= base && end <= region_end)
+        start
+            .checked_add(len)
+            .is_some_and(|region_end| start <= base && end <= region_end)
     })
 }
 
 fn range_overlaps(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
-    let Some(end) = base.checked_add(size) else { return true };
+    let Some(end) = base.checked_add(size) else {
+        return true;
+    };
     regions.iter().any(|&(start, len)| {
-        start.checked_add(len).is_none_or(|region_end| base < region_end && start < end)
+        start
+            .checked_add(len)
+            .is_none_or(|region_end| base < region_end && start < end)
     })
 }
 
-pub fn mmu_enable(
-    banks: &[(u64, u64)],
-    reserved: &[(u64, u64)],
-) -> Result<u64, &'static str> {
+pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, &'static str> {
     if banks.is_empty() {
         return Err("no usable RAM banks");
     }
-    let aperture_end = RAM_BASE.checked_add(MAX_RAM).ok_or("RAM aperture overflow")?;
+    let aperture_end = RAM_BASE
+        .checked_add(MAX_RAM)
+        .ok_or("RAM aperture overflow")?;
     let mut highest = RAM_BASE;
     for &(base, size) in banks {
         let end = base.checked_add(size).ok_or("RAM bank overflow")?;
@@ -522,9 +529,7 @@ pub fn mmu_enable(
                     pt::table_desc(s.user_l3.0.as_ptr() as u64)
                 } else if i == 0 {
                     pt::table_desc(s.l3.0.as_ptr() as u64)
-                } else if range_contains(banks, base, size)
-                    && !range_overlaps(reserved, base, size)
-                {
+                } else if range_contains(banks, base, size) && !range_overlaps(reserved, base, size) {
                     pt::block_desc(base, Kind::Data)
                 } else {
                     0
