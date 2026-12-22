@@ -196,7 +196,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 0 {
                     return Err(FdtError::BadToken);
                 }
-                if (depth == 2 && top == Top::Device) || (depth == 3 && top == Top::Device) {
+                if (depth == 2 || depth == 3) && top == Top::Device {
                     let reg = &device.reg[..device.reg_len];
                     if let Some(kind) = device.kind
                         && let Some((base, used)) = cells(reg, addr_cells)
