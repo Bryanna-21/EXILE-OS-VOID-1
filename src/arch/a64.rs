@@ -388,7 +388,13 @@ pub fn install_user_image_table(slot: usize, physical_address: u64) -> Result<()
         core::ptr::write_bytes(table as *mut u8, 0, PAGE as usize);
         (*(&raw mut SPACES))[slot].l2.0[index] = pt::table_desc(physical_address);
         pointers[slot] = table;
-        asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+        asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack)
+        );
     }
     Ok(())
 }
@@ -538,8 +544,8 @@ pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &
         if table.is_null() {
             return Err("user page table is not installed");
         }
-        let physical = pt::unmap_page(&mut (*table).0, index)
-            .map_err(|_| "user ELF page is not mapped")?;
+        let physical =
+            pt::unmap_page(&mut (*table).0, index).map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
         Ok(physical)
     }
