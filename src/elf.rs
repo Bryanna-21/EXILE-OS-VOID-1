@@ -255,8 +255,25 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
         {
             return Err(ElfError::SegmentOutOfRange);
         }
+        let page_memory = RangeU64 {
+            start: memory.start & !0xfff,
+            end: memory
+                .end
+                .checked_add(0xfff)
+                .ok_or(ElfError::SegmentOutOfRange)?
+                & !0xfff,
+        };
         for prior in plan.iter() {
-            if prior.memory.overlaps(memory) {
+            let prior_pages = RangeU64 {
+                start: prior.memory.start & !0xfff,
+                end: prior
+                    .memory
+                    .end
+                    .checked_add(0xfff)
+                    .ok_or(ElfError::SegmentOutOfRange)?
+                    & !0xfff,
+            };
+            if prior.memory.overlaps(memory) || prior_pages.overlaps(page_memory) {
                 return Err(ElfError::SegmentOverlap);
             }
         }
