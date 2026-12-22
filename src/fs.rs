@@ -197,7 +197,7 @@ impl<D: BlockDevice> NebulaFs<D> {
     fn find_slot(&mut self, name: &[u8]) -> Result<Option<usize>, FsError<D::Error>> {
         for slot in 0..MAX_FILES {
             let r = self.read_record(slot)?;
-            if r[0] == USED && &r[4..28] == padded_name(name) {
+            if r[0] == USED && r[4..28] == padded_name(name) {
                 return Ok(Some(slot));
             }
         }
