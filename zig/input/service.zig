@@ -14,7 +14,9 @@ pub const Service = struct {
     }
     pub fn submit(self: *Service, event: input.Event) Error!void {
         var known = false;
-        for (self.device_ids[0..self.device_count]) |id| {\n            if (id == event.device_id) known = true;\n        }
+        for (self.device_ids[0..self.device_count]) |id| {
+            if (id == event.device_id) known = true;
+        }
         if (!known) return error.InvalidDevice;
         self.queue.push(event) catch return error.QueueFull;
     }
