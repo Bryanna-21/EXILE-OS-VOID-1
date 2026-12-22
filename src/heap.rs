@@ -8,12 +8,12 @@ use core::alloc::Layout;
 use core::mem::{align_of, size_of};
 use core::ptr::{self, NonNull};
 
-const BLOCK_MAGIC: usize = 0x4e45_4255_4c41_4845usize;
+const BLOCK_MAGIC: u32 = 0x4e45_4255;
 const MIN_SPLIT: usize = 16;
 
 #[repr(C)]
 struct Block {
-    magic: usize,
+    magic: u32,
     size: usize,
     previous: *mut Block,
     next: *mut Block,
