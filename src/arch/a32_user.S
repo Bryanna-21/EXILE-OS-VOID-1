@@ -169,8 +169,7 @@ u_mmap_parent:
     SYS     12
     cmp     r0, #0
     bne     8f
-    ldrb    r6, [r5]
-    mov     r0, #1
+    mov     r0, #0
     SYS     3
     b       .
 u_mmap_child:
@@ -187,7 +186,8 @@ u_mmap_child:
     SYS     12
     cmp     r0, #0
     bne     8f
-    mov     r0, #0
+    ldrb    r6, [r5]
+    mov     r0, #1
     SYS     3
     b       .
 8:  mov     r0, #1
