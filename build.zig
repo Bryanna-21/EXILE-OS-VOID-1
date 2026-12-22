@@ -2,7 +2,7 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const arch_name = b.option([]const u8, "arch", "Target architecture: aarch64 or x86_64") orelse "aarch64";
-    const optimize = b.standardOptimizeOption(.{ .default_optimize_mode = .ReleaseFast });
+    const optimize = b.standardOptimizeOption(.{});
 
     const arch = if (std.mem.eql(u8, arch_name, "aarch64"))
         .aarch64
