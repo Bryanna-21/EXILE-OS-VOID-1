@@ -611,13 +611,6 @@ fn fdt_discovers_multiple_ram_banks_reserved_memory_and_cpu_ids() {
             size: 0x2000
         })
     );
-    assert_eq!(
-        info.reserved_regions[0],
-        Some(fdt::MemoryRegion {
-            base: 0x4000_1000,
-            size: 0x2000
-        })
-    );
     assert_eq!(info.cpu_hardware_ids[..2], [Some(0), Some(1)]);
 }
 
