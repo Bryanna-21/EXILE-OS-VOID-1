@@ -1,6 +1,6 @@
 # Release Readiness
 
-<badge>NOT RELEASE READY</badge>
+**NOT RELEASE READY**
 
 | Gate | Current state | Evidence required |
 |---|---|---|
