@@ -30,9 +30,11 @@ pub const Store = struct {
         return error.CapacityExceeded;
     }
     pub fn get(self: *const Store, key: []const u8) ?[]const u8 {
-        for (self.entries) |slot| if (slot) |entry| {
-            if (@import("std").mem.eql(u8, entry.key[0..entry.key_len], key)) return entry.value[0..entry.value_len];
-        };
+        for (&self.entries) |slot| {
+            if (slot.*) |*entry| {
+                if (@import("std").mem.eql(u8, entry.key[0..entry.key_len], key)) return entry.value[0..entry.value_len];
+            }
+        }
         return null;
     }
     pub fn persist(self: *const Store) Error!void {
