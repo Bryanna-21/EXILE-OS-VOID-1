@@ -423,9 +423,8 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             .start
                             .checked_add(copy_start - segment.memory.start)
                             .ok_or(())?;
-                        let source_end = source_start
-                            .checked_add(copy_end - copy_start)
-                            .ok_or(())?;
+                        let source_end =
+                            source_start.checked_add(copy_end - copy_start).ok_or(())?;
                         let src = bytes
                             .get(source_start as usize..source_end as usize)
                             .ok_or(())?;
