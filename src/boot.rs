@@ -278,7 +278,6 @@ impl CpuTopology {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
