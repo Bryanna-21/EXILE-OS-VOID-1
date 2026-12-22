@@ -207,6 +207,85 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
     Ok(capacity)
 }
 
+
+/// Write one 512-byte sector through the configured polling virtqueue.
+///
+/// The caller must serialize access to this single-request queue and provide a
+/// kernel-owned buffer. User pointers must never be passed directly to this driver.
+pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), BlockError> {
+    // SAFETY: this early boot driver is serialized on the single kernel core.
+    unsafe {
+        if DEVICE_BASE == 0 {
+            return Err(BlockError::BadTransport);
+        }
+        if sector >= CAPACITY_SECTORS {
+            return Err(BlockError::SectorOutOfRange);
+        }
+        REQUEST.request_type = 1; // VIRTIO_BLK_T_OUT
+        REQUEST.reserved = 0;
+        REQUEST.sector = sector;
+        REQUEST_STATUS = 0xff;
+
+        let queue = addr_of_mut!(QUEUE);
+        let request = addr_of_mut!(REQUEST);
+        let data = addr_of_mut!(DATA) as *mut u8;
+        let status = addr_of_mut!(REQUEST_STATUS);
+        for (index, byte) in input.iter().enumerate() {
+            write_volatile(data.add(index), *byte);
+        }
+
+        (*queue).descriptors[0] = Descriptor {
+            address: request as u64,
+            length: core::mem::size_of::<BlockRequest>() as u32,
+            flags: DESC_NEXT,
+            next: 1,
+        };
+        (*queue).descriptors[1] = Descriptor {
+            address: data as u64,
+            length: SECTOR_BYTES as u32,
+            flags: DESC_NEXT,
+            next: 2,
+        };
+        (*queue).descriptors[2] = Descriptor {
+            address: status as u64,
+            length: 1,
+            flags: DESC_WRITE,
+            next: 0,
+        };
+
+        let available_index = read_volatile(addr_of!((*queue).available.index));
+        let ring_slot = (available_index as usize) & (QUEUE_SIZE - 1);
+        write_volatile(addr_of_mut!((*queue).available.ring[ring_slot]), 0);
+        write_volatile(
+            addr_of_mut!((*queue).available.index),
+            available_index.wrapping_add(1),
+        );
+        fence(Ordering::SeqCst);
+        mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
+
+        let mut completed = false;
+        for _ in 0..POLL_LIMIT {
+            fence(Ordering::SeqCst);
+            let used_index = read_volatile(addr_of!((*queue).used.index));
+            if used_index != LAST_USED_INDEX {
+                LAST_USED_INDEX = used_index;
+                completed = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !completed {
+            return Err(BlockError::Timeout);
+        }
+        fence(Ordering::SeqCst);
+        let request_status = read_volatile(status);
+        if request_status != 0 {
+            return Err(BlockError::IoError(request_status));
+        }
+    }
+    Ok(())
+}
+
 /// Read one 512-byte sector through the configured polling virtqueue.
 pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), BlockError> {
     // SAFETY: this early boot driver is serialized on the single kernel core.
