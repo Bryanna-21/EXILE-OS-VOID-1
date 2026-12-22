@@ -99,11 +99,22 @@ impl<'a> FramePool<'a> {
             }
             let first = ((aligned_start - base) / PAGE) as usize;
             let last = ((aligned_end - base) / PAGE) as usize;
+            let mut run_start = None;
             for index in first..last {
                 if !Self::bit(managed, index) {
                     Self::set_bit(managed, index, true);
-                    allocator.free_contig(base + index as u64 * PAGE, 1)?;
+                    if run_start.is_none() {
+                        run_start = Some(index);
+                    }
+                } else if let Some(start) = run_start.take() {
+                    allocator.free_contig(
+                        base + start as u64 * PAGE,
+                        index - start,
+                    )?;
                 }
+            }
+            if let Some(start) = run_start {
+                allocator.free_contig(base + start as u64 * PAGE, last - start)?;
             }
         }
         Ok(Self {
