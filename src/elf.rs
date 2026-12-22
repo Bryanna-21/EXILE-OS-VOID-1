@@ -477,8 +477,9 @@ mod tests {
         image[124..128].copy_from_slice(&4u32.to_le_bytes());
         image[128..136].copy_from_slice(&180u64.to_le_bytes());
         image[136..144].copy_from_slice(&0x6000_1800u64.to_le_bytes());
-        image[144..152].copy_from_slice(&4u64.to_le_bytes());
-        image[152..160].copy_from_slice(&8u64.to_le_bytes());
+        image[152..160].copy_from_slice(&4u64.to_le_bytes());
+        image[160..168].copy_from_slice(&8u64.to_le_bytes());
+        image[168..176].copy_from_slice(&1u64.to_le_bytes());
         image[176..184].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
 
         assert_eq!(
