@@ -29,7 +29,7 @@ This document describes actual code and its remaining integration boundaries. A 
 |---|---|---|
 | src/fdt.rs | Bounded FDT discovery for RAM banks, reserved regions, CPUs, GIC and VirtIO-MMIO | Boot currently passes only first RAM region to the allocator; GICv3 unsupported |
 | src/frame.rs | Legacy bitmap allocator | Retained for compatibility and contiguous kernel stacks |
-| src/frame_pool.rs | Managed RAM membership, reservations, generational owner leases and shared lease lifetime | No per-zone allocation classes or full multi-bank boot mapping |
+| src/frame_pool.rs | Managed RAM membership, reservations, generational owner leases and shared lease lifetime; lease metadata is held in a static 2,048-entry store | No per-zone allocation classes or full multi-bank boot mapping |
 | src/pt.rs | AArch64 4 KiB descriptor helpers, map/walk/unmap/protect and EL0 permission checks | Static table storage; no dynamic table allocator |
 | src/pt32.rs | ARMv7 short-descriptor small-page helpers and permission checks | Static table storage; no dynamic table allocator |
 | src/uaccess.rs | Bounded pointer/range arithmetic | Architecture page walks are in arch modules; no exception fixup table |
@@ -40,7 +40,7 @@ This document describes actual code and its remaining integration boundaries. A 
 | src/ipc.rs | Fixed-capacity message queue | Parent/child policy in kernel; no general blocking channels |
 | src/handles.rs | Generational rights/owner/transfer/revoke table | Complete syscall integration remains |
 | src/virt.rs | PL011 and GICv2 MMIO | No generic driver framework; GICv3 unsupported |
-| src/virtio_blk.rs | Polling VirtIO-MMIO v1 block sector read/write | Single request queue; write QEMU regression pending |
+| src/virtio_blk.rs | Polling VirtIO-MMIO v1 block sector read/write | Single request queue; QEMU sector-1 write/read-back passes on both architectures |
 | src/virtio.rs | VirtIO-MMIO transport discovery | Network/GPU/input are discovery only |
 | src/kernel.rs | Boot, process lifecycle, syscalls, frame ownership, IRQ dispatch and timekeeping | Single CPU, constrained address spaces, no heap |
 | src/arch/a64.rs | AArch64 trap, MMU, page-table operations, timer and PSCI | Fixed table templates and fixed user image window |
@@ -60,6 +60,10 @@ This document describes actual code and its remaining integration boundaries. A 
 | K8 | K1–K7 | Not complete | Full integration and qualification |
 
 K2 and K3 can progress in parallel. K4 must remain single CPU until memory, interrupt and synchronization contracts are complete. SMP is explicitly disabled.
+
+## Latest validation evidence
+
+Commit `9837a21aefca475c1f9e25581c1375c2de6dedd8` passed Host `51146523440`, Quality `51146523465`, ARM build/QEMU `51146523442`, and Zig userspace U1 `51146523448`.
 
 ## Critical invariants
 
