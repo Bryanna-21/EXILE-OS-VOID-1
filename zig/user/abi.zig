@@ -1,11 +1,14 @@
 /// ABI currently implemented by the Rust kernel (src/kernel.rs).
 /// Keep these values synchronized with the kernel's SYS_* constants.
 pub const version: u32 = 1;
+pub const SYS_ABI_VERSION: u64 = 0;
 pub const SYS_YIELD: u64 = 1;
 pub const SYS_SLEEP: u64 = 2;
 pub const SYS_EXIT: u64 = 3;
 pub const SYS_TICKS: u64 = 4;
 pub const SYS_WRITE: u64 = 5;
+pub const SYS_SPAWN: u64 = 6;
+pub const SYS_WAIT: u64 = 7;
 pub const ERR: u64 = 0xffff_ffff_ffff_ffff;
 pub const MAX_WRITE: usize = 128;
 
@@ -26,6 +29,9 @@ test "kernel ABI syscall numbers remain stable" {
     try std.testing.expectEqual(@as(u64, 3), SYS_EXIT);
     try std.testing.expectEqual(@as(u64, 4), SYS_TICKS);
     try std.testing.expectEqual(@as(u64, 5), SYS_WRITE);
+    try std.testing.expectEqual(@as(u64, 0), SYS_ABI_VERSION);
+    try std.testing.expectEqual(@as(u64, 6), SYS_SPAWN);
+    try std.testing.expectEqual(@as(u64, 7), SYS_WAIT);
     try std.testing.expectEqual(@as(usize, 128), MAX_WRITE);
 }
 
