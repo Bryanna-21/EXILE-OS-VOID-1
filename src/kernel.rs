@@ -16,6 +16,10 @@ pub const SYS_SLEEP: u64 = 2;
 pub const SYS_EXIT: u64 = 3;
 pub const SYS_TICKS: u64 = 4;
 pub const SYS_WRITE: u64 = 5;
+pub const SYS_SPAWN: u64 = 6;
+pub const SYS_WAIT: u64 = 7;
+pub const SYS_ABI_VERSION: u64 = 0;
+pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
 
 /// Outcome of a user process: flag in the high word, exit code or fault kind in the low.
@@ -39,6 +43,9 @@ static mut FRAMES: Option<FrameAlloc<'static>> = None;
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut KSTACKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
+static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut NEXT_PROCESS_ID: u64 = 1;
 static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
 static mut PSCI: PsciConduit = PsciConduit::Absent;
@@ -238,6 +245,13 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             }
             KSTACKS[id] = stack;
             IS_USER[id] = user;
+            let parent = sched().current;
+            if NEXT_PROCESS_ID == u64::MAX {
+                fatal("process identifier space exhausted");
+            }
+            PROCESS_IDS[id] = NEXT_PROCESS_ID;
+            NEXT_PROCESS_ID += 1;
+            PARENT_IDS[id] = PROCESS_IDS[parent];
             OUTCOME[id].store(0, SeqCst);
             let len = STACK_FRAMES * PAGE as usize;
             core::ptr::write_bytes(stack as usize as *mut u8, 0, len);
@@ -301,7 +315,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 // A faulting process is terminated; the kernel carries on.
                 let id = sched().current;
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
-                sched().exit_current();
+                sched().exit_current_zombie();
                 return reschedule(f);
             }
             if kind != FaultKind::Other && EXPECT_FAULT.swap(false, SeqCst) {
@@ -319,8 +333,89 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
     }
 }
 
+fn process_id(slot: usize) -> u64 {
+    locked(|| unsafe { PROCESS_IDS[slot] })
+}
+
+/// Return Some(0) while a child is still running, its encoded exit result when reaped,
+/// and None when the PID is not a live child of this caller.
+fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
+    locked(|| {
+        // SAFETY: single CPU; the lock masks IRQs while the process table is inspected.
+        unsafe {
+            let parent_pid = PROCESS_IDS[parent_slot];
+            for child in 1..MAX_THREADS {
+                if PROCESS_IDS[child] != pid
+                    || PARENT_IDS[child] != parent_pid
+                    || !IS_USER[child]
+                {
+                    continue;
+                }
+                match sched().threads[child].state {
+                    nebula_core::sched::State::Zombie => {
+                        let result = OUTCOME[child].load(SeqCst);
+                        sched().threads[child].state = nebula_core::sched::State::Dead;
+                        PROCESS_IDS[child] = 0;
+                        PARENT_IDS[child] = 0;
+                        return Some(result);
+                    }
+                    nebula_core::sched::State::Ready
+                    | nebula_core::sched::State::Running
+                    | nebula_core::sched::State::Sleeping(_) => return Some(0),
+                    _ => return None,
+                }
+            }
+            None
+        }
+    })
+}
+
+/// Reap a user process from kernel self-tests after observing its zombie state.
+pub fn reap_user_for_test(id: usize) -> bool {
+    locked(|| {
+        if id == 0 || id >= MAX_THREADS {
+            return false;
+        }
+        // SAFETY: the slot is inspected and reclaimed with IRQs masked.
+        unsafe {
+            if sched().threads[id].state != nebula_core::sched::State::Zombie {
+                return false;
+            }
+            sched().threads[id].state = nebula_core::sched::State::Dead;
+            PROCESS_IDS[id] = 0;
+            PARENT_IDS[id] = 0;
+            true
+        }
+    })
+}
+
 fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
     let (n, a0, a1) = fr.syscall_args();
+    if n == SYS_ABI_VERSION {
+        fr.set_ret(ABI_VERSION);
+        return f;
+    }
+    if n == SYS_SPAWN {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        match spawn_user(a0 as usize, a1 as usize, 5) {
+            Some(id) => fr.set_ret(process_id(id)),
+            None => fr.set_ret(ERR),
+        }
+        return f;
+    }
+    if n == SYS_WAIT {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let parent = sched().current;
+        fr.set_ret(wait_child(parent, a0).unwrap_or(ERR));
+        return f;
+    }
+
     let s = sched();
     match n {
         SYS_YIELD => reschedule(f),
@@ -331,8 +426,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         SYS_EXIT => {
             if from_user {
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
+                s.exit_current_zombie();
+            } else {
+                s.exit_current();
             }
-            s.exit_current();
             reschedule(f)
         }
         SYS_TICKS => {
@@ -345,10 +442,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 for i in 0..a1 {
                     // SAFETY: the whole range was validated against the caller's mappings.
                     let b = unsafe { core::ptr::read_volatile((a0 + i) as usize as *const u8) };
-                    if b == b'\n' {
-                        virt::uart_put(b'\r');
+                    if b == b'\\n' {
+                        virt::uart_put(b'\\r');
                     }
-                    virt::uart_put(if b == b'\n' || (0x20..0x7f).contains(&b) {
+                    virt::uart_put(if b == b'\\n' || (0x20..0x7f).contains(&b) {
                         b
                     } else {
                         b'?'
