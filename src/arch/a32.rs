@@ -290,8 +290,7 @@ pub fn map_user_image_page(
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: caller serializes page-table edits with IRQs masked; USER_L2S is per-slot.
     unsafe {
-        (*(&raw mut USER_L2S))[slot].0[index] =
-            pt32::small_page(physical_address as u32, kind);
+        (*(&raw mut USER_L2S))[slot].0[index] = pt32::small_page(physical_address as u32, kind);
         asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
             zero = in(reg) 0u32, options(nostack));
     }
