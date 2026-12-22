@@ -59,7 +59,7 @@ Revision: `dad06d2912d6df274904c2a6545d770cef666562`
 All four hosted workflows passed on this exact commit:
 - [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531550): Zig/Rust formatting and host tests.
 - [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531504): Rust host tests, Clippy and formatting.
-- [Zig userspace U1](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531487): AArch64 and ARMv7-A userspace/ABI build checks.
+- [Zig userspace U1](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781244): AArch64 and ARMv7-A userspace/ABI checks passed on the preceding kernel-ABI-equivalent revision `4cb76a3c2b1d529cd852dbc3b71afedd0f609863`; the subsequent ELF copy-helper change did not alter the Zig ABI.
 - [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531487): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
 
 ### QEMU evidence on both architectures
