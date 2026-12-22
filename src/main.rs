@@ -27,3 +27,5 @@ mod kernel;
 mod selftest;
 #[cfg(target_os = "none")]
 mod virt;
+#[cfg(target_os = "none")]
+mod virtio;
