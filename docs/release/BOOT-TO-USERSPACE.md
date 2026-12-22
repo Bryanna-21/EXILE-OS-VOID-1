@@ -1,30 +1,35 @@
 # Boot to Userspace
 
-**Status: Rust kernel boot and embedded Zig init execution are implemented on the R1–R5 branch. The complete service/filesystem/device/UI startup chain is not yet implemented.**
+**Verified target path: Rust kernel boot → validated Zig init ELF → real user-mode execution → kernel-mediated VirtIO block read → process exit and wait.** This does not yet start a persistent desktop system.
 
-## Current boot path
+## Startup path
 
-1. QEMU `virt` or compatible boot firmware enters the architecture-specific Rust boot stub.
-2. The stub establishes the initial exception level, stack and vector table.
-3. Rust `kmain` initializes PL011 serial, parses the supplied FDT, configures the MMU, frame allocator, GICv2 and generic timer.
-4. The build script compiles the Zig init ELF for the selected architecture and supplies it to the Rust build as `NEBULA_INIT_ELF_PATH`; the linked kernel embeds those bytes.
-5. The kernel starts its supervisor thread and runs the kernel, scheduler, memory-protection and process self-tests.
-6. The supervisor calls `spawn_embedded_init`. Rust validates the ELF architecture and load plan, allocates private frames for each PT_LOAD page, copies file-backed bytes, zeroes the remaining memory (including BSS), maps the pages into the process page tables with segment permissions, and schedules the process in EL0/PL0.
-7. Zig `_start` writes `NEBULA-INIT: Zig userspace entered` through the real syscall ABI and exits. The supervisor waits for and checks its process result.
-8. The self-test supervisor reports PASS/FAIL and powers off the QEMU test machine.
+1. QEMU virt enters the architecture assembly boot stub.
+2. Rust kernel initialization configures serial, parses FDT, enables the MMU, initializes frame allocation, GICv2 and the generic timer.
+3. The build compiles `zig/user/main.zig` as a freestanding ELF for the target architecture. The kernel build embeds the exact ELF bytes.
+4. The kernel validates ELF32/ELF64 headers and PT_LOAD segments, rejects W^X and overlapping page layouts, allocates private frames, copies file-backed data, zeroes BSS, and maps each page with its segment permissions.
+5. The scheduler starts the process in EL0 (AArch64) or PL0 (ARMv7-A).
+6. Zig init invokes syscall ABI v1 to write its entry marker.
+7. Zig init invokes syscall 13 to read sector 0 from the initialized VirtIO block device. The kernel checks the complete 512-byte destination against writable user mappings, reads into a kernel-owned buffer, then copies to userspace.
+8. Zig init validates the QEMU test marker and exits. The kernel supervisor waits for the process and verifies its exit result.
 
-## What this proves
+## QEMU evidence requirements
 
-A successful hosted QEMU run that includes the init marker proves the architecture-matched Zig ELF was embedded, validated, mapped and executed as a user process by the Rust kernel. It is distinct from merely compiling the ELF or printing a simulated startup trace.
+The boot workflow requires:
+- `NEBULA-MOBILE SELFTEST: PASS`
+- `NEBULA-INIT: Zig userspace entered`
+- `NEBULA-INIT: validated block read`
+- `virtio-blk: sector 0 read OK`
 
-## Not yet connected
+The first line covers the kernel self-tests; the init markers prove the Zig executable ran and completed a block read through the user/kernel boundary.
 
-- The Zig init currently logs and exits; it does not run a persistent production service manager.
-- The Zig service manager module is a tested lifecycle/dependency model, not yet a kernel-backed process launcher or watchdog.
-- The NBI initramfs seed is packaged but the kernel does not yet mount it; there is no production filesystem read/write path.
-- VirtIO network, GPU and input transports are discovered, but packet I/O, display rendering and input-event delivery are not implemented.
-- No system UI or application session is launched.
+## Not yet integrated
 
-## Required next evidence
+- Persistent service manager and real independent service processes.
+- Mounted root filesystem and user-facing file APIs.
+- VirtIO network packet path.
+- VirtIO GPU framebuffer/display presentation.
+- Keyboard/mouse event delivery.
+- System UI and packaged application launch.
 
-A release candidate still needs a persistent init/service startup, real filesystem mount and read/write test, operational display/input/network paths, orderly service shutdown/recovery, and a boot test that proves those functions on each supported architecture.
+Do not describe these components as running until their drivers, kernel interfaces, runtime integration and end-to-end tests exist.
