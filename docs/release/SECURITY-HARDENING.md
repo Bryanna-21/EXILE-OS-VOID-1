@@ -3,7 +3,8 @@
 ## Existing controls
 
 - Rust `no_std` kernel remains authoritative.
-- AArch64 and ARMv7-A MMU setup separates privileged and user access for current static mappings.
+- AArch64 and ARMv7-A MMU setup separates privileged and user access for current mappings.
+- Each user process can map one private 4 KiB data page at a fixed virtual window; mappings are absent by default, isolated by per-slot backing pages, zeroed on map/unmap and TLB-invalidated.
 - Kernel text/rodata protection and W^X checks are exercised by QEMU self-tests.
 - User-mode faults terminate the offending user task rather than the kernel.
 - UART write validates user pointer ranges and caps writes.
