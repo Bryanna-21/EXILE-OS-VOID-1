@@ -36,6 +36,7 @@ pub fn build(b: *std.Build) void {
     const platform_tests = b.addTest(.{ .root_source_file = b.path("zig/platform_tests.zig"), .target = b.graph.host, .optimize = .Debug });
     const run_platform_tests = b.addRunArtifact(platform_tests);
     b.step("platform-tests", "Run U4-U6 hardware, graphics, display and input host tests").dependOn(&run_platform_tests.step);
+    // U7-U10 subsystems are host-tested independently of unavailable kernel backends.
     const network_tests = b.addTest(.{ .root_source_file = b.path("zig/network/tests.zig"), .target = b.graph.host, .optimize = .Debug });
     const run_network_tests = b.addRunArtifact(network_tests);
     b.step("network-tests", "Run U7 network protocol and service host tests").dependOn(&run_network_tests.step);
