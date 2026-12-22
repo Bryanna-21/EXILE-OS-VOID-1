@@ -285,7 +285,7 @@ pub fn map_user_image_page(
     // SAFETY: caller serializes page-table edits with IRQs masked; user_l3 is per-slot.
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
-        pt::map_page(&mut spaces[slot].user_l3.0.0, index, physical_address, kind)
+        pt::map_page(&mut spaces[slot].user_l3.0[..], index, physical_address, kind)
             .map_err(|_| "user ELF mapping rejected")?;
         invalidate_user_page(virtual_address);
     }
@@ -319,8 +319,6 @@ pub fn translate_user_image_address(slot: usize, virtual_address: u64) -> Option
     }
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: page-table reads are serialized with updates by the kernel lock.
-    let descriptor = unsafe { (*(&raw const SPACES))[slot].user_l3.0[index] };
-    let _ = descriptor;
     pt::walk_page(
         unsafe { &(*(&raw const SPACES))[slot].user_l3.0 },
         index,
@@ -343,7 +341,7 @@ pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
-        let physical = pt::unmap_page(&mut spaces[slot].user_l3.0.0, index)
+        let physical = pt::unmap_page(&mut spaces[slot].user_l3.0[..], index)
             .map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
         Ok(physical)
@@ -368,7 +366,7 @@ pub fn protect_user_image_page(
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
-        pt::protect_page(&mut spaces[slot].user_l3.0.0, index, kind)
+        pt::protect_page(&mut spaces[slot].user_l3.0[..], index, kind)
             .map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
     }
