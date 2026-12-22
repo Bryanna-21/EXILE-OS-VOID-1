@@ -25,7 +25,7 @@ pub const Registry = struct {
     /// Only descriptors supplied by a real platform enumerator may be registered.
     /// This registry does not scan hardware or synthesize devices.
     pub fn register(self: *Registry, desc: Descriptor) Error!void {
-        if (desc.name.len == 0 or desc.compatible.len == 0) return error.InvalidDescriptor;
+        if (desc.id == 0 or desc.name.len == 0 or desc.compatible.len == 0) return error.InvalidDescriptor;
         if (desc.mmio) |r| if (r.start >= r.end) return error.InvalidDescriptor;
         if (self.count == max_devices) return error.CapacityExceeded;
         for (self.slots) |maybe| {
