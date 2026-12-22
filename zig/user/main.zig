@@ -1,12 +1,7 @@
-const runtime_mod = @import("runtime.zig");
 const syscall = @import("syscall.zig");
 
-/// U1 executable entry point. The Rust kernel now validates ELF images and exposes
-/// process creation for statically linked user-text entries, but it does not yet map
-/// separate ELF segments into isolated address spaces or launch this standalone ELF.
+/// U1 init entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
 pub export fn _start() noreturn {
-    var runtime = runtime_mod.Runtime.init(null);
-    const now = runtime.currentTicks();
-    _ = now;
+    _ = syscall.write("NEBULA-INIT: Zig userspace entered\\n") catch {};
     syscall.exit(0);
 }
