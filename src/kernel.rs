@@ -5,9 +5,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::{FrameAlloc, PAGE};
-use nebula_core::pt::Kind;
-use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::handles::HandleTable;
+use nebula_core::process::{ProcessState, ProcessTable};
+use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler, State as ThreadState};
 use nebula_core::uaccess;
 
@@ -336,7 +336,10 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
         let process_pid = if user {
             match process_table().reserve(parent_pid, id as u16) {
                 Ok(pid) => {
-                    if process_table().transition(pid, ProcessState::Runnable).is_err() {
+                    if process_table()
+                        .transition(pid, ProcessState::Runnable)
+                        .is_err()
+                    {
                         fatal("new process registry transition failed");
                     }
                     pid
@@ -514,7 +517,9 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
             let pid = unsafe { PROCESS_IDS[slot] };
             let parent = unsafe { PARENT_IDS[slot] };
             if pid != 0 {
-                if process_table().transition(pid, ProcessState::Exited(-1)).is_err()
+                if process_table()
+                    .transition(pid, ProcessState::Exited(-1))
+                    .is_err()
                     || process_table().reap(parent, pid).is_err()
                 {
                     fatal("failed ELF spawn could not roll back process identity");
@@ -562,9 +567,12 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             }
             (ThreadState::Running, Ok(ProcessState::Runnable)) => Some(ProcessState::Running),
             (ThreadState::Sleeping(_), Ok(ProcessState::Running)) => Some(ProcessState::Blocked),
-            (ThreadState::Zombie, Ok(ProcessState::Running | ProcessState::Runnable | ProcessState::Blocked)) => {
-                Some(ProcessState::Exited((OUTCOME[slot].load(SeqCst) & 0xffff_ffff) as i32))
-            }
+            (
+                ThreadState::Zombie,
+                Ok(ProcessState::Running | ProcessState::Runnable | ProcessState::Blocked),
+            ) => Some(ProcessState::Exited(
+                (OUTCOME[slot].load(SeqCst) & 0xffff_ffff) as i32,
+            )),
             _ => None,
         };
         if let Some(next) = next {
