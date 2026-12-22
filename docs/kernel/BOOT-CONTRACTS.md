@@ -16,7 +16,7 @@
 - SVC path initializes CPACR/FPEXC for the current userspace ABI, disables the MMU/cache state expected by the static setup, initializes BSS, stack and VBAR, then calls `kmain(dtb)`.
 - Rust boot contract assumes SVC.
 
-## DTB safety
+## CPU feature gate\n- Rust is entered only at EL1 on AArch64 or SVC on ARMv7-A.\n- AArch64 checks the EL1 AArch64 field, supported physical-address-size encoding and generic timer frequency before setup. ARMv7-A checks VMSA and the Generic Timer feature fields before reading CNTFRQ.\n- AArch64 and ARMv7-A baseline barrier instructions are part of the supported architecture contracts. Unsupported CPU/privilege configurations are rejected.\n\n## MMU ordering\n- AArch64 publishes MAIR/TCR/TTBR state with DSB/ISB ordering, invalidates stale translations, then enables the MMU and instruction/data cache control bits.\n- ARMv7-A publishes translation-table and domain state, invalidates TLB/instruction/predictor state, executes DSB/ISB, then enables the MMU/cache control bits.\n\n## DTB safety
 The kernel validates the fixed-size FDT header address before reading totalsize. It then validates the complete DTB range with checked addition, 8-byte alignment, the supported RAM window and kernel-image exclusion before creating a byte slice. The parser independently validates FDT header blocks and all parser accesses.
 
 ## Compatibility policy
