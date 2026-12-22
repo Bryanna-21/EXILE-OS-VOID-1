@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
         @panic("unsupported -Duser-arch; choose aarch64 or armv7");
     const userspace = b.addExecutable(.{ .name = "nebula-init-u1", .root_source_file = b.path("zig/user/main.zig"), .target = user_target, .optimize = optimize, .linkage = .static });
     userspace.entry = .{ .symbol_name = "_start" };
+    userspace.setLinkerScript(b.path(if (std.mem.eql(u8, user_arch_name, "aarch64")) "linker-user-a64.ld" else "linker-user-a32.ld"));
     userspace.root_module.strip = false;
     b.step("userspace", "Build the freestanding Zig U1 userspace ELF").dependOn(&b.addInstallArtifact(userspace, .{}).step);
 
