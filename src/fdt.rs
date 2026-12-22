@@ -304,22 +304,21 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     device = PendingDevice::EMPTY;
                 }
                 if (depth == 2 || depth == 3) && top == Top::Device && device.enabled {
-                    let reg = &device.reg[..device.reg_len];
-                    if let Some(kind) = device.kind
-                        && reg.len() == (addr_cells as usize + size_cells as usize) * 4
-                        && let Some((base, used)) = cells(reg, addr_cells)
-                        && let Some((size, _)) = cells(&reg[used..], size_cells)
-                    {
+                    if let Some(kind) = device.kind {
+                        let reg = &device.reg[..device.reg_len];
+                        let expected = (addr_cells as usize + size_cells as usize) * 4;
+                        if expected == 0 || reg.len() != expected {
+                            return Err(FdtError::BadMemoryReg);
+                        }
+                        let (base, used) = cells(reg, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        let (size, _) = cells(&reg[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                        if size == 0 || base.checked_add(size).is_none() {
+                            return Err(FdtError::AddressOverflow);
+                        }
                         match kind {
-                            DeviceKind::Pl011 if uart_base.is_none() && size != 0 => {
-                                uart_base = Some(base);
-                            }
-                            DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO && size != 0 => {
-                                virtio[virtio_count] = Some(VirtioMmio {
-                                    base,
-                                    size,
-                                    irq: device.irq,
-                                });
+                            DeviceKind::Pl011 if uart_base.is_none() => uart_base = Some(base),
+                            DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
+                                virtio[virtio_count] = Some(VirtioMmio { base, size, irq: device.irq });
                                 virtio_count += 1;
                             }
                             _ => {}
