@@ -30,7 +30,7 @@ Added on this branch:
 
 ## R2 — Hardware
 
-Current verified platform support is limited to the QEMU `virt` baseline: FDT memory/CPU/PSCI/GICv2 discovery, PL011 serial, GICv2 interrupt delivery and generic timer. UART and RAM assumptions remain platform-specific. Storage, display, input and network devices do not yet have production drivers or userspace event/data paths.
+Current verified platform support is limited to the QEMU `virt` baseline: FDT memory/CPU/PSCI/GICv2 discovery, PL011 UART discovery, and nested `/soc` VirtIO-MMIO node discovery. The kernel performs read-only VirtIO-MMIO v2 identification for attached block/network transports; QEMU boot scripts attach both and require their transport IDs to be reported. GICv2 interrupt delivery and generic timer remain active. UART and RAM assumptions remain platform-specific. VirtIO block/network, display and input devices do not yet have operational drivers or userspace data/event paths.
 
 ## R3 — Boot to userspace
 
