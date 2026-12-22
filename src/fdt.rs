@@ -101,16 +101,16 @@ enum DeviceKind {
 #[derive(Clone, Copy)]
 struct PendingDevice {
     kind: Option<DeviceKind>,
-    base: Option<u64>,
-    size: Option<u64>,
+    reg: [u8; 16],
+    reg_len: usize,
     irq: Option<u32>,
 }
 
 impl PendingDevice {
     const EMPTY: Self = Self {
         kind: None,
-        base: None,
-        size: None,
+        reg: [0; 16],
+        reg_len: 0,
         irq: None,
     };
 }
@@ -193,20 +193,25 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     return Err(FdtError::BadToken);
                 }
                 if (depth == 2 && top == Top::Device) || (depth == 3 && top == Top::Device) {
-                    if let (Some(kind), Some(base), Some(size)) =
-                        (device.kind, device.base, device.size)
-                    {
-                        match kind {
-                            DeviceKind::Pl011 if uart_base.is_none() => uart_base = Some(base),
-                            DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
-                                virtio[virtio_count] = Some(VirtioMmio {
-                                    base,
-                                    size,
-                                    irq: device.irq,
-                                });
-                                virtio_count += 1;
+                    if let Some(kind) = device.kind {
+                        let reg = &device.reg[..device.reg_len];
+                        if let Some((base, used)) = cells(reg, addr_cells) {
+                            if let Some((size, _)) = cells(&reg[used..], size_cells) {
+                                match kind {
+                                    DeviceKind::Pl011 if uart_base.is_none() => {
+                                        uart_base = Some(base);
+                                    }
+                                    DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
+                                        virtio[virtio_count] = Some(VirtioMmio {
+                                            base,
+                                            size,
+                                            irq: device.irq,
+                                        });
+                                        virtio_count += 1;
+                                    }
+                                    _ => {}
+                                }
                             }
-                            _ => {}
                         }
                     }
                     device = PendingDevice::EMPTY;
@@ -273,12 +278,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             }
                         }
                         (Top::Device, b"reg") => {
-                            let (base, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
-                            let (size, _) =
-                                cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                    .ok_or(FdtError::BadHeader)?;
-                            device.base = Some(base);
-                            device.size = Some(size);
+                            let len = data.len().min(device.reg.len());
+                            device.reg[..len].copy_from_slice(&data[..len]);
+                            device.reg_len = len;
                         }
                         (Top::Device, b"interrupts") if data.len() >= 12 => {
                             let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
