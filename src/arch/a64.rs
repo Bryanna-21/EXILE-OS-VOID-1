@@ -253,7 +253,8 @@ pub fn map_user_image_page(
     physical_address: u64,
     kind: Kind,
 ) -> Result<(), &'static str> {
-    if slot == 0 || slot >= MAX_THREADS
+    if slot == 0
+        || slot >= MAX_THREADS
         || virtual_address < USER_IMAGE_BASE
         || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
         || !virtual_address.is_multiple_of(PAGE)
@@ -266,7 +267,13 @@ pub fn map_user_image_page(
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
         spaces[slot].user_l3.0[index] = pt::page_desc(physical_address, kind);
-        asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+        asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack)
+        );
     }
     Ok(())
 }
