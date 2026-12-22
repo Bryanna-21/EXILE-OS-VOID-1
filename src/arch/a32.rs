@@ -353,7 +353,7 @@ struct L1([u32; 4096]);
 struct L2([u32; 256]);
 static mut L1S: [L1; MAX_THREADS] = [L1([0; 4096]); MAX_THREADS];
 static mut L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
-static mut USER_L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
+static mut USER_L2_PTRS: [*mut L2; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
 
 #[repr(C, align(4096))]
 struct UserStacks([[u8; 4096]; MAX_THREADS]);
@@ -399,6 +399,56 @@ pub fn user_data_window() -> (u64, u64) {
     )
 }
 
+/// Install a frame-backed ARMv7 second-level table for one process.
+pub fn install_user_image_table(slot: usize, physical_address: u64) -> Result<(), &'static str> {
+    if slot == 0
+        || slot >= MAX_THREADS
+        || !physical_address.is_multiple_of(PAGE)
+        || physical_address > u32::MAX as u64
+    {
+        return Err("invalid user page-table frame");
+    }
+    let index = (USER_IMAGE_BASE / MIB) as usize;
+    // SAFETY: caller holds the single-CPU kernel lock; the allocated frame is identity-mapped.
+    unsafe {
+        let pointers = &mut *(&raw mut USER_L2_PTRS);
+        if !pointers[slot].is_null() {
+            return Err("user page table already installed");
+        }
+        let table = physical_address as usize as *mut L2;
+        core::ptr::write_bytes(table as *mut u8, 0, PAGE as usize);
+        (*(&raw mut L1S))[slot].0[index] = pt32::table(physical_address as u32);
+        pointers[slot] = table;
+        asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
+            zero = in(reg) 0u32, options(nostack));
+    }
+    Ok(())
+}
+
+/// Unlink an empty frame-backed user table before releasing its ownership lease.
+pub fn remove_user_image_table(slot: usize) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err("invalid user address-space slot");
+    }
+    let index = (USER_IMAGE_BASE / MIB) as usize;
+    // SAFETY: caller serializes edits and has already removed all leaf mappings.
+    unsafe {
+        let pointers = &mut *(&raw mut USER_L2_PTRS);
+        let table = pointers[slot];
+        if table.is_null() {
+            return Ok(());
+        }
+        if (*table).0.iter().any(|entry| entry & 0b10 != 0) {
+            return Err("cannot release a non-empty user page table");
+        }
+        (*(&raw mut L1S))[slot].0[index] = 0;
+        pointers[slot] = core::ptr::null_mut();
+        asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
+            zero = in(reg) 0u32, options(nostack));
+    }
+    Ok(())
+}
+
 /// Map one private user-image page in the fixed 1 MiB ELF window.
 pub fn map_user_image_page(
     slot: usize,
@@ -417,15 +467,14 @@ pub fn map_user_image_page(
         return Err("invalid user ELF page mapping");
     }
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
-    // SAFETY: caller serializes page-table edits with IRQs masked; USER_L2S is per-slot.
+    // SAFETY: caller serializes edits; the process owns the frame-backed table.
     unsafe {
-        pt32::map_page(
-            &mut (*(&raw mut USER_L2S))[slot].0,
-            index,
-            physical_address,
-            kind,
-        )
-        .map_err(|_| "user ELF mapping rejected")?;
+        let table = (*(&raw const USER_L2_PTRS))[slot];
+        if table.is_null() {
+            return Err("user page table is not installed");
+        }
+        pt32::map_page(&mut (*table).0, index, physical_address, kind)
+            .map_err(|_| "user ELF mapping rejected")?;
         invalidate_user_page(virtual_address);
     }
     Ok(())
@@ -457,12 +506,11 @@ pub fn translate_user_image_address(slot: usize, virtual_address: u64) -> Option
     }
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: page-table reads are serialized with updates by the kernel lock.
-    pt32::walk_page(
-        unsafe { &(*(&raw const USER_L2S))[slot].0 },
-        index,
-        virtual_address & (PAGE - 1),
-    )
-    .ok()
+    let table = unsafe { (*(&raw const USER_L2_PTRS))[slot] };
+    if table.is_null() {
+        return None;
+    }
+    pt32::walk_page(unsafe { &(*table).0 }, index, virtual_address & (PAGE - 1)).ok()
 }
 
 /// Validate every page and PL0 permission for a user buffer in the active process space.
@@ -481,7 +529,11 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
         {
             let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
             // SAFETY: the kernel serializes address-space mutation and copy validation.
-            unsafe { (*(&raw const USER_L2S))[slot].0[index] }
+            let table = unsafe { (*(&raw const USER_L2_PTRS))[slot] };
+            if table.is_null() {
+                return false;
+            }
+            unsafe { (*table).0[index] }
         } else if (RAM_BASE..RAM_BASE + MIB).contains(&page) {
             let index = ((page - RAM_BASE) / PAGE) as usize;
             // SAFETY: the kernel serializes address-space mutation and copy validation.
@@ -515,8 +567,12 @@ pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
-        let table = &mut (*(&raw mut USER_L2S))[slot].0;
-        let physical = pt32::unmap_page(table, index).map_err(|_| "user ELF page is not mapped")?;
+        let table = (*(&raw const USER_L2_PTRS))[slot];
+        if table.is_null() {
+            return Err("user page table is not installed");
+        }
+        let physical = pt32::unmap_page(&mut (*table).0, index)
+            .map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
         Ok(physical as u64)
     }
@@ -539,8 +595,12 @@ pub fn protect_user_image_page(
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
-        let table = &mut (*(&raw mut USER_L2S))[slot].0;
-        pt32::protect_page(table, index, kind).map_err(|_| "user ELF page is not mapped")?;
+        let table = (*(&raw const USER_L2_PTRS))[slot];
+        if table.is_null() {
+            return Err("user page table is not installed");
+        }
+        pt32::protect_page(&mut (*table).0, index, kind)
+            .map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
     }
     Ok(())
@@ -553,7 +613,10 @@ pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
     }
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
-        (*(&raw mut USER_L2S))[slot].0.fill(0);
+        let table = (*(&raw const USER_L2_PTRS))[slot];
+        if !table.is_null() {
+            (*table).0.fill(0);
+        }
         asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
             zero = in(reg) 0u32, options(nostack));
     }
@@ -657,8 +720,7 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                     if n == 0 {
                         0
                     } else {
-                        let user_l2 = &mut (*(&raw mut USER_L2S))[n].0;
-                        pt32::table(user_l2.as_ptr() as usize as u32)
+                        0
                     }
                 } else if base == RAM_BASE {
                     pt32::table(l2.as_ptr() as usize as u32)
