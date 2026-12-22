@@ -202,6 +202,10 @@ static mut SPACES: [Space; MAX_THREADS] = [Space {
 struct UserStacks([[u8; 4096]; MAX_THREADS]);
 static mut USTACKS: UserStacks = UserStacks([[0; 4096]; MAX_THREADS]);
 
+#[repr(C, align(4096))]
+struct UserDataPages([[u8; 4096]; MAX_THREADS]);
+static mut UDATA: UserDataPages = UserDataPages([[0; 4096]; MAX_THREADS]);
+
 unsafe extern "C" {
     static __text_start: u8;
     static __text_end: u8;
@@ -209,6 +213,8 @@ unsafe extern "C" {
     static __rodata_end: u8;
     static __user_start: u8;
     static __user_end: u8;
+    static __user_data_start: u8;
+    static __user_data_end: u8;
     static __kernel_start: u8;
     static __kernel_end: u8;
 }
@@ -229,6 +235,36 @@ pub fn user_stack(slot: usize) -> (u64, u64) {
     let base = (&raw const USTACKS) as u64 + slot as u64 * PAGE;
     (base, base + PAGE)
 }
+pub fn user_data_window() -> (u64, u64) {
+    (sym(&raw const __user_data_start), sym(&raw const __user_data_end))
+}
+
+pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err("invalid user address-space slot");
+    }
+    let (base, end) = user_data_window();
+    if end - base != PAGE || base < RAM_BASE || base >= RAM_BASE + (2 << 20) {
+        return Err("user data window is outside the mapped page-table region");
+    }
+    let index = ((base - RAM_BASE) / PAGE) as usize;
+    // SAFETY: the caller is operating on the current process's address space with IRQs masked.
+    unsafe {
+        let backing = core::ptr::addr_of_mut!(UDATA.0[slot]) as *mut u8;
+        let spaces = &mut *(&raw mut SPACES);
+        if enabled {
+            core::ptr::write_bytes(backing, 0, PAGE as usize);
+            spaces[slot].l3.0[index] = pt::page_desc(backing as u64, Kind::UserData);
+        } else {
+            spaces[slot].l3.0[index] = 0;
+        }
+        asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+        if !enabled {
+            core::ptr::write_bytes(backing, 0, PAGE as usize);
+        }
+    }
+    Ok(())
+}
 
 /// Identity map: 0..1 GiB Device, RAM Normal. The first 2 MiB of RAM (the image) uses
 /// 4 KiB pages: text R-X, rodata R--, user text R-X at EL0 only, everything else RW-.
@@ -243,6 +279,7 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
     let (ts, te) = (sym(&raw const __text_start), sym(&raw const __text_end));
     let (rs, re) = (sym(&raw const __rodata_start), sym(&raw const __rodata_end));
     let (us, ue) = user_text();
+    let (uds, ude) = user_data_window();
     // SAFETY: single-CPU early boot, MMU off, tables not yet visible to hardware.
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
@@ -262,6 +299,10 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
             let own = user_stack(n).0;
             for p in 0..512usize {
                 let pa = RAM_BASE + p as u64 * PAGE;
+                if pa >= uds && pa < ude && n != 0 {
+                    s.l3.0[p] = 0;
+                    continue;
+                }
                 let kind = if pa >= ts && pa < te {
                     Kind::Text
                 } else if pa >= rs && pa < re {
