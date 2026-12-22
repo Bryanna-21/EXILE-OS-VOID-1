@@ -529,7 +529,8 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                     pt::table_desc(s.user_l3.0.as_ptr() as u64)
                 } else if i == 0 {
                     pt::table_desc(s.l3.0.as_ptr() as u64)
-                } else if range_contains(banks, base, size) && !range_overlaps(reserved, base, size) {
+                } else if range_contains(banks, base, size) && !range_overlaps(reserved, base, size)
+                {
                     pt::block_desc(base, Kind::Data)
                 } else {
                     0
