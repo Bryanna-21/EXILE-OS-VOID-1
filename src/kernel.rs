@@ -12,6 +12,7 @@ use nebula_core::uaccess;
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
 const MAX_USER_IMAGE_PAGES: usize = 256;
+const MAX_USER_SEGMENTS: usize = 16;
 const EMBEDDED_INIT_ELF: &[u8] = include_bytes!(env!("NEBULA_INIT_ELF_PATH"));
 const BITMAP_WORDS: usize = (arch::MAX_RAM / PAGE / 64) as usize;
 
@@ -57,6 +58,9 @@ static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_FRAMES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
     [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
 static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
+static mut USER_ELF_SEGMENTS: [[(u64, u64, u32); MAX_USER_SEGMENTS]; MAX_THREADS] =
+    [[(0, 0, 0); MAX_USER_SEGMENTS]; MAX_THREADS];
+static mut USER_ELF_SEGMENT_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut NEXT_PROCESS_ID: u64 = 1;
 static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
@@ -372,6 +376,8 @@ fn release_user_image_locked(slot: usize) {
             USER_ELF_FRAMES[slot][index] = 0;
         }
         USER_ELF_PAGE_COUNT[slot] = 0;
+        USER_ELF_SEGMENT_COUNT[slot] = 0;
+        USER_ELF_SEGMENTS[slot].fill((0, 0, 0));
     }
 }
 
@@ -386,6 +392,19 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                 }
             }
             for segment in plan.iter() {
+                // SAFETY: the validated plan is copied into this process's private metadata.
+                unsafe {
+                    let count = USER_ELF_SEGMENT_COUNT[slot];
+                    if count >= MAX_USER_SEGMENTS {
+                        return Err(());
+                    }
+                    USER_ELF_SEGMENTS[slot][count] = (
+                        segment.memory.start,
+                        segment.memory.end,
+                        segment.flags,
+                    );
+                    USER_ELF_SEGMENT_COUNT[slot] = count + 1;
+                }
                 let page_start = segment.memory.start & !(PAGE - 1);
                 let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
                 let file_virtual_end = segment
@@ -638,18 +657,39 @@ fn receive_message(slot: usize) -> Option<nebula_core::ipc::Message> {
     locked(|| unsafe { IPC_QUEUES[slot].dequeue() })
 }
 
-fn readable_user_ranges(slot: usize) -> [(u64, u64); 3] {
-    let mut ranges = [arch::user_text(), arch::user_stack(slot), (0, 0)];
+fn readable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 3] {
+    let mut ranges = [(0, 0); MAX_USER_SEGMENTS + 3];
+    ranges[0] = arch::user_text();
+    ranges[1] = arch::user_stack(slot);
     if USER_DATA_MAPPED[slot].load(SeqCst) {
         ranges[2] = arch::user_data_window();
+    }
+    // SAFETY: segment ranges are immutable while the process is running on this CPU.
+    unsafe {
+        for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
+            let (start, end, _) = USER_ELF_SEGMENTS[slot][index];
+            ranges[index + 3] = (start, end);
+        }
     }
     ranges
 }
 
-fn writable_user_ranges(slot: usize) -> [(u64, u64); 2] {
-    let mut ranges = [arch::user_stack(slot), (0, 0)];
+fn writable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 2] {
+    let mut ranges = [(0, 0); MAX_USER_SEGMENTS + 2];
+    ranges[0] = arch::user_stack(slot);
     if USER_DATA_MAPPED[slot].load(SeqCst) {
         ranges[1] = arch::user_data_window();
+    }
+    // SAFETY: segment ranges are immutable while the process is running on this CPU.
+    unsafe {
+        let mut output = 2;
+        for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
+            let (start, end, flags) = USER_ELF_SEGMENTS[slot][index];
+            if flags & 2 != 0 {
+                ranges[output] = (start, end);
+                output += 1;
+            }
+        }
     }
     ranges
 }
