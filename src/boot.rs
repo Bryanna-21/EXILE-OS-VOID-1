@@ -105,9 +105,13 @@ impl MemoryHandoff {
     pub fn iter(&self) -> impl Iterator<Item = &MemoryRegion> {
         self.regions[..self.len].iter().filter_map(Option::as_ref)
     }
-    /// True only if an entire candidate range is covered by a single usable region.
-    pub fn is_usable(&self, candidate: AddressRange) -> bool {
+    pub fn is_in_ram(&self, candidate: AddressRange) -> bool {
         self.iter().any(|r| r.kind == RegionKind::UsableRam && r.range.contains(candidate))
+    }
+
+    /// True only if a candidate is in RAM and does not intersect any reserved overlay.
+    pub fn is_usable(&self, candidate: AddressRange) -> bool {
+        self.is_in_ram(candidate)
             && !self.iter().any(|r| r.kind != RegionKind::UsableRam && r.range.overlaps(candidate))
     }
 }
