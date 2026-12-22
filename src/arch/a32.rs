@@ -491,27 +491,34 @@ fn ttbr(n: usize) -> u32 {
 /// Identity-map complete usable RAM sections only. Reserved overlays and bank gaps
 /// are left unmapped; the boot section uses 4 KiB leaves for fine-grained permissions.
 fn range_contains32(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
-    let Some(end) = base.checked_add(size) else { return false };
+    let Some(end) = base.checked_add(size) else {
+        return false;
+    };
     regions.iter().any(|&(start, len)| {
-        start.checked_add(len).is_some_and(|region_end| start <= base && end <= region_end)
+        start
+            .checked_add(len)
+            .is_some_and(|region_end| start <= base && end <= region_end)
     })
 }
 
 fn range_overlaps32(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
-    let Some(end) = base.checked_add(size) else { return true };
+    let Some(end) = base.checked_add(size) else {
+        return true;
+    };
     regions.iter().any(|&(start, len)| {
-        start.checked_add(len).is_none_or(|region_end| base < region_end && start < end)
+        start
+            .checked_add(len)
+            .is_none_or(|region_end| base < region_end && start < end)
     })
 }
 
-pub fn mmu_enable(
-    banks: &[(u64, u64)],
-    reserved: &[(u64, u64)],
-) -> Result<u64, &'static str> {
+pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, &'static str> {
     if banks.is_empty() {
         return Err("no usable RAM banks");
     }
-    let aperture_end = RAM_BASE.checked_add(MAX_RAM).ok_or("RAM aperture overflow")?;
+    let aperture_end = RAM_BASE
+        .checked_add(MAX_RAM)
+        .ok_or("RAM aperture overflow")?;
     let mut highest = RAM_BASE;
     for &(base, size) in banks {
         let end = base.checked_add(size).ok_or("RAM bank overflow")?;
