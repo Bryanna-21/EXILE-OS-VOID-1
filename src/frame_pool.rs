@@ -257,7 +257,7 @@ mod tests {
         .unwrap();
         assert_eq!(pool.free_frames(), 3);
         assert_eq!(pool.free_contig(0x1000, 1), Err(PoolError::NotManaged));
-        assert_eq!(pool.free_contig(0x4000, 1), Err(PoolError::NotManaged));
+        assert_eq!(pool.free_contig(0x5000, 1), Err(PoolError::NotManaged));
     }
 
     #[test]
