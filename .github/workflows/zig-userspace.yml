@@ -1,0 +1,83 @@
+name: Zig userspace U1
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'build.zig'
+      - 'zig/user/**'
+      - 'src/kernel.rs'
+      - 'src/arch/a64.rs'
+      - 'src/arch/a32.rs'
+      - 'scripts/check-user-abi.py'
+      - 'docs/zig/**'
+      - '.github/workflows/zig-userspace.yml'
+  pull_request:
+    paths:
+      - 'build.zig'
+      - 'zig/user/**'
+      - 'src/kernel.rs'
+      - 'src/arch/a64.rs'
+      - 'src/arch/a32.rs'
+      - 'scripts/check-user-abi.py'
+      - 'docs/zig/**'
+      - '.github/workflows/zig-userspace.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zig-userspace-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  userspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, armv7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ELF inspection tools
+        run: sudo apt-get update && sudo apt-get install --yes llvm
+      - name: Check Zig formatting
+        run: zig fmt --check build.zig zig
+      - name: Run Zig ABI and runtime tests
+        run: zig build user-tests
+      - name: Check Rust/Zig ABI constants
+        run: python3 scripts/check-user-abi.py
+      - name: Run Rust host compatibility tests
+        run: cargo test --locked --lib --tests
+      - name: Build freestanding Zig userspace
+        run: zig build userspace -Duser-arch=\${{ matrix.arch }} -Doptimize=ReleaseFast
+      - name: Validate ELF architecture, entry point and unresolved symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          elf="zig-out/bin/nebula-init-u1"
+          test -s "$elf"
+          llvm-readelf --file-header "$elf"
+          llvm-readelf --symbols "$elf" | grep -E '[[:space:]]_start$'
+          undefined="$(llvm-nm --undefined-only "$elf" || true)"
+          if [[ -n "$undefined" ]]; then
+            echo "Unexpected undefined symbols:"
+            echo "$undefined"
+            exit 1
+          fi
+          case "\${{ matrix.arch }}" in
+            aarch64) llvm-readelf --file-header "$elf" | grep -q 'AArch64' ;;
+            armv7)   llvm-readelf --file-header "$elf" | grep -q 'ARM' ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nebula-init-u1-\${{ matrix.arch }}-\${{ github.run_id }}
+          path: zig-out/bin/nebula-init-u1
+          if-no-files-found: error
+          retention-days: 14
