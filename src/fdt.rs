@@ -597,40 +597,28 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         }
                         (Top::Intc, b"reg") => {
                             if let GicKind::V2 { .. } | GicKind::None = gic {
-                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadGicReg(
-                                    addr_cells,
+                                let bad_reg =
+                                    FdtError::BadGicReg(addr_cells, size_cells, data.len());
+                                let (d, n) = cells(data, addr_cells).ok_or(bad_reg)?;
+                                let (dist_size, n2) = cells(
+                                    data.get(n..).ok_or(FdtError::Truncated)?,
                                     size_cells,
-                                    data.len(),
-                                ))?;
-                                let (dist_size, n2) =
-                                    cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                        .ok_or(FdtError::BadGicReg(
-                                            addr_cells,
-                                            size_cells,
-                                            data.len(),
-                                        ))?;
+                                )
+                                .ok_or(bad_reg)?;
                                 let rest = data.get(n + n2..).ok_or(FdtError::Truncated)?;
-                                let (c, n3) = cells(rest, addr_cells).ok_or(
-                                    FdtError::BadGicReg(addr_cells, size_cells, data.len()),
-                                )?;
-                                let (cpu_size, used) =
-                                    cells(rest.get(n3..).ok_or(FdtError::Truncated)?, size_cells)
-                                        .ok_or(FdtError::BadGicReg(
-                                            addr_cells,
-                                            size_cells,
-                                            data.len(),
-                                        ))?;
+                                let (cpu_base, n3) = cells(rest, addr_cells).ok_or(bad_reg)?;
+                                let (cpu_size, used) = cells(
+                                    rest.get(n3..).ok_or(FdtError::Truncated)?,
+                                    size_cells,
+                                )
+                                .ok_or(bad_reg)?;
                                 if used + n + n2 + n3 != data.len()
                                     || dist_size == 0
                                     || cpu_size == 0
                                     || d.checked_add(dist_size).is_none()
-                                    || c.checked_add(cpu_size).is_none()
+                                    || cpu_base.checked_add(cpu_size).is_none()
                                 {
-                                    return Err(FdtError::BadGicReg(
-                                        addr_cells,
-                                        size_cells,
-                                        data.len(),
-                                    ));
+                                    return Err(bad_reg);
                                 }
                                 if mmio_count + 2 > MAX_MMIO_REGIONS {
                                     return Err(FdtError::TooManyRegions);
@@ -640,11 +628,14 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                     size: dist_size,
                                 });
                                 mmio_regions[mmio_count + 1] = Some(MemoryRegion {
-                                    base: c,
+                                    base: cpu_base,
                                     size: cpu_size,
                                 });
                                 mmio_count += 2;
-                                gic = GicKind::V2 { dist: d, cpu: c };
+                                gic = GicKind::V2 {
+                                    dist: d,
+                                    cpu: cpu_base,
+                                };
                             }
                         }
                         _ => {}
