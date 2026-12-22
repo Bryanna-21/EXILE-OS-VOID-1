@@ -8,7 +8,7 @@ Nebula Mobile is an experimental operating-system implementation. **The authorit
 
 - Rust `no_std` kernel boot for AArch64 and ARMv7-A.
 - Bounded FDT discovery for RAM banks, reserved regions, CPUs, PSCI, GICv2, PL011 and VirtIO-MMIO topology.
-- Managed frame pool with boot reservations and generational owner-bound leases; process ELF pages are reclaimed through their recorded leases.
+- Managed frame pool with boot reservations and generational owner-bound leases in a static 2,048-entry lease store; process ELF pages are reclaimed through their recorded leases.
 - Per-slot AArch64 and ARMv7 page tables with checked user-image leaf mapping, walking, unmapping, permission updates and translation invalidation.
 - Page-by-page user buffer permission checks and bounded syscall copy-in/copy-out.
 - GICv2 interrupt acknowledgement/EOI, shared interrupt registration, generic timer and monotonic timekeeping foundation.
@@ -41,7 +41,7 @@ Zig 0.13.0 is pinned in hosted workflows. Rust 1.88.0 is pinned in `rust-toolcha
 |---|---|
 | PL011 serial | Operational |
 | GICv2 and generic timer | Operational |
-| VirtIO block | Sector reads exercised by boot test; sector write path exists but still needs QEMU write/read-back validation. No mounted filesystem. |
+| VirtIO block | Sector-0 reads and sector-1 write/read-back verified on AArch64 and ARMv7-A QEMU. No mounted filesystem. |
 | VirtIO network | Transport discovery only; no packet I/O driver |
 | VirtIO GPU | Transport discovery only; no display presentation |
 | VirtIO keyboard/mouse | Transport discovery only; no userspace input delivery |
@@ -50,7 +50,7 @@ No physical-device support is claimed.
 
 ## Hosted build and verification
 
-GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The current K2–K8 branch extends host tests for frame leases, page-table operations, user permissions, interrupt registration, timekeeping and scheduler wakeup. Check the branch's actual completed workflow runs before treating any new change as validated.
+GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The current K2–K8 branch extends host tests for frame leases, page-table operations, user permissions, interrupt registration, timekeeping and scheduler wakeup. Latest code commit `9837a21aefca475c1f9e25581c1375c2de6dedd8` passed Host run `51146523440`, Quality `51146523465`, ARM build/QEMU `51146523442`, and Zig userspace U1 `51146523448`. Later changes still require their own completed workflow runs.
 
 For developers who already have the pinned toolchains:
 
