@@ -315,27 +315,46 @@ pub extern "C" fn supervisor(_: usize) {
     check("200 yields return and time is monotonic", ticks() >= before);
     let v = arch::psci(psci_conduit(), 0x8400_0000);
     check("PSCI_VERSION reports >= 1.0", v != u32::MAX && v >> 16 >= 1);
-    let init_result = if let Some(pid) = crate::kernel::spawn_embedded_init() {
-        kprintln!("init: spawned Zig userspace PID {:#x}", pid);
+    let init_pids = (
+        crate::kernel::spawn_embedded_init(),
+        crate::kernel::spawn_embedded_init(),
+    );
+    let init_results = if let (Some(first), Some(second)) = init_pids {
+        kprintln!(
+            "init: spawned two independent Zig userspace ELF processes {:#x} and {:#x}",
+            first,
+            second
+        );
         let parent = sched().current;
-        let mut result = None;
+        let mut first_result = None;
+        let mut second_result = None;
         for _ in 0..1000 {
-            match crate::kernel::wait_child(parent, pid) {
-                Some(0) => sleep(1),
-                Some(value) => {
-                    result = Some(value);
-                    break;
+            if first_result.is_none() {
+                match crate::kernel::wait_child(parent, first) {
+                    Some(0) => {}
+                    Some(value) => first_result = Some(value),
+                    None => break,
                 }
-                None => break,
             }
+            if second_result.is_none() {
+                match crate::kernel::wait_child(parent, second) {
+                    Some(0) => {}
+                    Some(value) => second_result = Some(value),
+                    None => break,
+                }
+            }
+            if first_result.is_some() && second_result.is_some() {
+                break;
+            }
+            sleep(1);
         }
-        result
+        Some((first_result, second_result))
     } else {
         None
     };
     check(
-        "embedded Zig init ELF executes in user mode and exits cleanly",
-        init_result == Some(EXITED),
+        "two independently loaded Zig init ELF processes execute and exit cleanly",
+        init_results == Some((Some(EXITED), Some(EXITED))),
     );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
     kprintln!("-- done: {p} passed, {f} failed --");

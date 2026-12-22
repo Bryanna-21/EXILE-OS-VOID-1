@@ -5,8 +5,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::{FrameAlloc, PAGE};
+use nebula_core::handles::HandleTable;
+use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
-use nebula_core::sched::{MAX_THREADS, Scheduler};
+use nebula_core::sched::{MAX_THREADS, Scheduler, State as ThreadState};
 use nebula_core::uaccess;
 
 pub const HZ: u64 = 100;
@@ -62,7 +64,9 @@ static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_SEGMENTS: [[(u64, u64, u32); MAX_USER_SEGMENTS]; MAX_THREADS] =
     [[(0, 0, 0); MAX_USER_SEGMENTS]; MAX_THREADS];
 static mut USER_ELF_SEGMENT_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
-static mut NEXT_PROCESS_ID: u64 = 1;
+static mut PROCESS_TABLE: ProcessTable = ProcessTable::new();
+static mut HANDLE_TABLE: HandleTable = HandleTable::new();
+static mut PROCESS_ACCOUNTED_TICKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
 static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
@@ -100,6 +104,16 @@ pub fn locked<R>(f: impl FnOnce() -> R) -> R {
 pub fn sched() -> &'static mut Scheduler {
     // SAFETY: single CPU; callers are trap handlers or hold `locked`.
     unsafe { &mut *(&raw mut SCHED) }
+}
+
+fn process_table() -> &'static mut ProcessTable {
+    // SAFETY: all access is serialized by the single-CPU kernel lock or trap context.
+    unsafe { &mut *(&raw mut PROCESS_TABLE) }
+}
+
+fn handle_table() -> &'static mut HandleTable {
+    // SAFETY: all access is serialized by the single-CPU kernel lock or trap context.
+    unsafe { &mut *(&raw mut HANDLE_TABLE) }
 }
 
 fn frames() -> &'static mut FrameAlloc<'static> {
@@ -317,6 +331,28 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             let _ = frames().free_contig(stack, STACK_FRAMES);
             return None;
         };
+        let parent = sched().current;
+        let parent_pid = unsafe { PROCESS_IDS[parent] };
+        let process_pid = if user {
+            match process_table().reserve(parent_pid, id as u16) {
+                Ok(pid) => {
+                    if process_table()
+                        .transition(pid, ProcessState::Runnable)
+                        .is_err()
+                    {
+                        fatal("new process registry transition failed");
+                    }
+                    pid
+                }
+                Err(_) => {
+                    sched().threads[id].state = ThreadState::Dead;
+                    let _ = frames().free_contig(stack, STACK_FRAMES);
+                    return None;
+                }
+            }
+        } else {
+            0
+        };
         // SAFETY: IRQs are masked. A reused slot's old thread is Dead and no longer on its
         // stack, and the new stack is fresh identity-mapped memory.
         unsafe {
@@ -327,13 +363,9 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             }
             KSTACKS[id] = stack;
             IS_USER[id] = user;
-            let parent = sched().current;
-            if NEXT_PROCESS_ID == u64::MAX {
-                fatal("process identifier space exhausted");
-            }
-            PROCESS_IDS[id] = NEXT_PROCESS_ID;
-            NEXT_PROCESS_ID += 1;
-            PARENT_IDS[id] = PROCESS_IDS[parent];
+            PROCESS_IDS[id] = process_pid;
+            PARENT_IDS[id] = parent_pid;
+            PROCESS_ACCOUNTED_TICKS[id] = 0;
             IPC_QUEUES[id].clear();
             USER_DATA_MAPPED[id].store(false, SeqCst);
             if user && arch::map_user_data(id, false).is_err() {
@@ -481,11 +513,24 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
     if load_user_elf_pages(slot, bytes, &plan).is_err() {
         locked(|| {
             release_user_image_locked(slot);
-            sched().threads[slot].state = nebula_core::sched::State::Dead;
+            sched().threads[slot].state = ThreadState::Dead;
+            let pid = unsafe { PROCESS_IDS[slot] };
+            let parent = unsafe { PARENT_IDS[slot] };
+            if pid != 0 {
+                if process_table()
+                    .transition(pid, ProcessState::Exited(-1))
+                    .is_err()
+                    || process_table().reap(parent, pid).is_err()
+                {
+                    fatal("failed ELF spawn could not roll back process identity");
+                }
+                handle_table().revoke_all(pid);
+            }
             // SAFETY: the failed process was never scheduled and is still owned here.
             unsafe {
                 PROCESS_IDS[slot] = 0;
                 PARENT_IDS[slot] = 0;
+                PROCESS_ACCOUNTED_TICKS[slot] = 0;
             }
         });
         return None;
@@ -507,6 +552,46 @@ pub fn spawn_embedded_init() -> Option<u64> {
 fn reschedule(f: *mut Frame) -> *mut Frame {
     let s = sched();
     let sp = s.switch(f as usize);
+    // Synchronize the kernel-owned process registry with the scheduler's live states.
+    // This is deliberately metadata synchronization: scheduler slots still own execution.
+    for slot in 1..MAX_THREADS {
+        let pid = unsafe { PROCESS_IDS[slot] };
+        if pid == 0 {
+            continue;
+        }
+        let current = process_table().get(pid).map(|p| p.state);
+        let thread_state = s.threads[slot].state;
+        let next = match (thread_state, current) {
+            (ThreadState::Ready, Ok(ProcessState::Running | ProcessState::Blocked)) => {
+                Some(ProcessState::Runnable)
+            }
+            (ThreadState::Running, Ok(ProcessState::Runnable)) => Some(ProcessState::Running),
+            (ThreadState::Sleeping(_), Ok(ProcessState::Running)) => Some(ProcessState::Blocked),
+            (
+                ThreadState::Zombie,
+                Ok(ProcessState::Running | ProcessState::Runnable | ProcessState::Blocked),
+            ) => Some(ProcessState::Exited(
+                (OUTCOME[slot].load(SeqCst) & 0xffff_ffff) as i32,
+            )),
+            _ => None,
+        };
+        if let Some(next) = next {
+            if process_table().transition(pid, next).is_err() {
+                fatal("scheduler/process registry state mismatch");
+            }
+        }
+        let ran = s.threads[slot].ran_ticks;
+        let delta = unsafe {
+            let previous = PROCESS_ACCOUNTED_TICKS[slot];
+            PROCESS_ACCOUNTED_TICKS[slot] = ran;
+            ran.saturating_sub(previous)
+        };
+        let pages = unsafe { USER_ELF_PAGE_COUNT[slot].min(u16::MAX as usize) as u16 };
+        let handles = handle_table().count_owner(pid).min(u16::MAX as usize) as u16;
+        if process_table().account(pid, pages, handles, delta).is_err() {
+            fatal("process resource accounting failed");
+        }
+    }
     // SAFETY: trap context, IRQs masked.
     unsafe {
         let space = if IS_USER[s.current] { s.current } else { 0 };
@@ -584,15 +669,23 @@ pub fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
                     continue;
                 }
                 match sched().threads[child].state {
-                    nebula_core::sched::State::Zombie => {
+                    ThreadState::Zombie => {
+                        if !matches!(process_table().wait_child(parent_pid, pid), Ok(Some(_))) {
+                            return None;
+                        }
                         let result = OUTCOME[child].load(SeqCst);
                         kprintln!("process: wait reaped pid {:#x} outcome {:#x}", pid, result);
                         release_user_image_locked(child);
-                        sched().threads[child].state = nebula_core::sched::State::Dead;
+                        if process_table().reap(parent_pid, pid).is_err() {
+                            fatal("process registry refused child reap");
+                        }
+                        handle_table().revoke_all(pid);
+                        sched().threads[child].state = ThreadState::Dead;
                         PROCESS_IDS[child] = 0;
                         PARENT_IDS[child] = 0;
                         IPC_QUEUES[child].clear();
                         USER_DATA_MAPPED[child].store(false, SeqCst);
+                        PROCESS_ACCOUNTED_TICKS[child] = 0;
                         return Some(result);
                     }
                     nebula_core::sched::State::Ready
@@ -614,13 +707,20 @@ pub fn reap_user_for_test(id: usize) -> bool {
         }
         // SAFETY: the slot is inspected and reclaimed with IRQs masked.
         unsafe {
-            if sched().threads[id].state != nebula_core::sched::State::Zombie {
+            if sched().threads[id].state != ThreadState::Zombie {
                 return false;
             }
+            let pid = PROCESS_IDS[id];
+            let parent = PARENT_IDS[id];
+            if pid == 0 || process_table().reap(parent, pid).is_err() {
+                return false;
+            }
+            handle_table().revoke_all(pid);
             release_user_image_locked(id);
-            sched().threads[id].state = nebula_core::sched::State::Dead;
+            sched().threads[id].state = ThreadState::Dead;
             PROCESS_IDS[id] = 0;
             PARENT_IDS[id] = 0;
+            PROCESS_ACCOUNTED_TICKS[id] = 0;
             IPC_QUEUES[id].clear();
             USER_DATA_MAPPED[id].store(false, SeqCst);
             true
