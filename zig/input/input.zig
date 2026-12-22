@@ -38,7 +38,7 @@ pub fn transformPoint(x: i32, y: i32, transform: Transform, width: u32, height: 
     if (transform.scale_x_den <= 0 or transform.scale_y_den <= 0 or transform.scale_x_num <= 0 or transform.scale_y_num <= 0) return error.InvalidTransform;
     const tx = @divTrunc(@as(i64, x) * transform.scale_x_num, transform.scale_x_den) + transform.offset_x;
     const ty = @divTrunc(@as(i64, y) * transform.scale_y_num, transform.scale_y_den) + transform.offset_y;
-    if (tx < 0 or ty < 0 or tx >= width or ty >= height) return error.OutOfBounds;
+    if (tx < 0 or ty < 0 or tx >= @as(i64, width) or ty >= @as(i64, height)) return error.OutOfBounds;
     return .{ .x = @intCast(tx), .y = @intCast(ty) };
 }
 
