@@ -129,7 +129,7 @@ fn crc32(data: []const u8) u32 {
     for (data) |byte| {
         crc ^= byte;
         for (0..8) |_| {
-            const mask = @as(u32, 0) - (crc & 1);
+            const mask = @as(u32, 0) -% (crc & 1);
             crc = (crc >> 1) ^ (0xedb8_8320 & mask);
         }
     }
