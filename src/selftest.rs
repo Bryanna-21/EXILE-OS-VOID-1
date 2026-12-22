@@ -103,13 +103,13 @@ fn user_copy_fault_containment() {
     // The top of the supported RAM aperture is intentionally unmapped on both targets.
     // These calls bypass pre-validation to exercise the hardware exception fixup itself.
     let from = unsafe {
-        arch::copy_from_user(byte.as_mut_ptr(), 0x8000_0000usize as *const u8, byte.len())
+        arch::copy_from_user(byte.as_mut_ptr(), 0xc000_0000usize as *const u8, byte.len())
     };
     check(
         "unexpected user read abort returns a zero-length copy",
         from == 0,
     );
-    let to = unsafe { arch::copy_to_user(0x8000_0000usize as *mut u8, byte.as_ptr(), byte.len()) };
+    let to = unsafe { arch::copy_to_user(0xc000_0000usize as *mut u8, byte.as_ptr(), byte.len()) };
     check(
         "unexpected user write abort returns a zero-length copy",
         to == 0,
