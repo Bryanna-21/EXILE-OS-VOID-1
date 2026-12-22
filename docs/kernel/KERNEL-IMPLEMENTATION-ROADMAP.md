@@ -1,22 +1,22 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-Baseline: main commit 331434c73d64f2c6a4364dca4d439074b19d4ce8
+K1 branch base: main commit 024e2463e93d2b19d42f6c87e620748598336457
 Implementation branch: kernel/k0-rust-gap-assessment
 Policy: Rust remains the kernel language. Assembly is limited to CPU entry, exception vectors and context-switch primitives. Zig remains outside the kernel.
 
 ## K0 — Gap assessment (current)
 Inventory source, assembly, linkers, tests, scripts, CI and docs. Classify evidence honestly. Produce the three K0 documents. Exit only when the inventory and dependency order are reviewed; no implementation is implied.
 
-## K1 — Boot and architecture foundations
+## K1 — Boot and architecture foundations (implementation in progress on kernel/k1-boot-architecture-foundations)
 Scope:
 - Define explicit AArch64 and ARMv7-A boot contracts, DTB input registers and supported EL transitions.
 - Separate CPU feature discovery, early console, architecture setup and platform discovery.
-- Harden FDT handoff and reserved-region handling before memory ownership transfer.
-- Define per-CPU structures and safe secondary-core startup groundwork, but keep SMP disabled until prerequisites pass.
+- Harden FDT handoff and reserved-region handling before memory ownership transfer. Current branch validates the DTB pointer before slice construction, checks header/block layout, and exposes bounded memory/reservation records; multi-bank allocation remains deferred to K2.
+- Define cache-line-aligned per-CPU records and secondary CPU offline topology groundwork; keep SMP disabled. No secondary-core startup is enabled.
 - Retain current QEMU boot path as fallback.
 
 Primary files: src/arch/a64_boot.S, src/arch/a32_boot.S, src/arch/a64.rs, src/arch/a32.rs, src/fdt.rs, src/kernel.rs and linker scripts.
-Verification: both targets assemble/link/boot; EL1/EL2 and SVC/HYP paths; malformed/overlap/reserved DTB tests; no false success marker.
+Verification: both targets assemble/link/boot; EL1/EL2 and SVC/HYP paths; malformed/overlap/reserved DTB tests; no false success marker. K1 exit is not met until final branch CI and both QEMU regressions pass.
 
 ## K2 — Memory management
 Scope:
