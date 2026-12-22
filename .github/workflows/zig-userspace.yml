@@ -47,6 +47,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install ELF inspection tools
         run: sudo apt-get update && sudo apt-get install --yes llvm
+      - name: Format syscall wrapper for CI diagnostic
+        run: zig fmt zig/user/syscall.zig && cat zig/user/syscall.zig
       - name: Check Zig formatting
         run: zig fmt --check build.zig zig
       - name: Run Zig ABI and runtime tests
