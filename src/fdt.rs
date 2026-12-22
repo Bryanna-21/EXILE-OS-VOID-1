@@ -88,6 +88,7 @@ enum Top {
     Psci,
     Cpus,
     Intc,
+    Soc,
     Device,
 }
 
@@ -140,6 +141,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let (mut addr_cells, mut size_cells) = (2u32, 1u32);
     let mut depth = 0usize;
     let mut top = Top::Other;
+    let mut soc_depth = false;
     let mut mem: Option<(u64, u64)> = None;
     let mut cpus = 0u32;
     let mut psci = PsciConduit::Absent;
@@ -167,10 +169,16 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         Top::Cpus
                     } else if name.starts_with(b"intc") {
                         Top::Intc
+                    } else if name == b"soc" || name.starts_with(b"soc@") {
+                        soc_depth = true;
+                        Top::Soc
                     } else {
                         device = PendingDevice::EMPTY;
                         Top::Device
                     };
+                } else if depth == 3 && soc_depth {
+                    device = PendingDevice::EMPTY;
+                    top = Top::Device;
                 } else if depth == 3 && top == Top::Cpus && name.starts_with(b"cpu@") {
                     cpus = cpus.saturating_add(1);
                 }
@@ -179,7 +187,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 if depth == 0 {
                     return Err(FdtError::BadToken);
                 }
-                if depth == 2 {
+                if (depth == 2 && top == Top::Device) || (depth == 3 && top == Top::Device) {
                     if let (Some(kind), Some(base), Some(size)) = (device.kind, device.base, device.size) {
                         match kind {
                             DeviceKind::Pl011 if uart_base.is_none() => uart_base = Some(base),
@@ -191,7 +199,12 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         }
                     }
                     device = PendingDevice::EMPTY;
+                }
+                if depth == 3 && soc_depth {
+                    top = Top::Soc;
+                } else if depth == 2 {
                     top = Top::Other;
+                    soc_depth = false;
                 }
                 depth -= 1;
             }
@@ -209,7 +222,13 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     }
-                } else if depth == 2 {
+                } else if depth == 2 && top == Top::Soc {
+                    if pname == b"#address-cells" {
+                        addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    } else if pname == b"#size-cells" {
+                        size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    }
+                } else if depth == 2 || depth == 3 {
                     match (top, pname) {
                         (Top::Memory, b"reg") if mem.is_none() => {
                             let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
