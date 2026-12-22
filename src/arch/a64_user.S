@@ -144,9 +144,10 @@ u_mmap_parent:
     SYS     7
     cbz     x0, 1b
     lsr     x9, x0, #32
-    cmp     x9, #1
+    cmp     x9, #2
     b.ne    8f
-    cbnz    w0, 8f
+    cmp     w0, #3
+    b.ne    8f
     ldrb    w9, [x19]
     cmp     w9, #90
     b.ne    8f
@@ -167,7 +168,8 @@ u_mmap_child:
     strb    w9, [x19]
     SYS     12
     cbnz    x0, 8f
-    mov     x0, #0
+    ldrb    w9, [x19]
+    mov     x0, #1
     SYS     3
     b       .
 8:  mov     x0, #1
