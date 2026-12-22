@@ -3,7 +3,9 @@
 ## Implemented foundation
 
 - `zig/hardware/device.zig` defines typed device descriptors, bounded registration/enumeration, MMIO and IRQ conflict checks, and explicit lifecycle transitions.
-- `zig/hardware/services.zig` defines fixed-capacity device-bound service registration and dependency-ordered startup.
+- `zig/hardware/services.zig` defines fixed-capacity device-bound service registration and explicit dependency-ordered startup transitions.
+- `zig/hardware/console.zig` chunks diagnostics to the kernel's 128-byte SYS_WRITE limit and uses the existing UART syscall.
+- `zig/hardware/clock.zig` exposes scheduler ticks, sleep and cooperative yield from the U1 runtime.
 - Registration accepts descriptors from a platform enumerator; it does not probe hardware or invent devices.
 
 ## Platform boundary
