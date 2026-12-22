@@ -269,3 +269,60 @@ fn uaccess_rejects_out_of_range_overflow_and_oversize() {
     assert!(!range_ok(0x1000, MAX_WRITE + 1, &a));
     assert!(!range_ok(u64::MAX - 3, 16, &a));
 }
+
+
+#[test]
+fn boot_contracts_accept_only_documented_exception_levels() {
+    use nebula_core::boot::{Architecture, BootHandoff, ExceptionLevel};
+    let a64 = BootHandoff { architecture: Architecture::Aarch64,
+        entry_level: ExceptionLevel::El2, dtb_address: 0x4000_8000, dtb_size: 4096 };
+    assert_eq!(a64.validate_level(), Ok(()));
+    let a32 = BootHandoff { architecture: Architecture::Armv7A,
+        entry_level: ExceptionLevel::Hyp, dtb_address: 0x4000_8000, dtb_size: 4096 };
+    assert_eq!(a32.validate_level(), Ok(()));
+    let bad = BootHandoff { entry_level: ExceptionLevel::User, ..a64 };
+    assert!(bad.validate_level().is_err());
+}
+
+#[test]
+fn boot_dtb_pointer_checks_alignment_range_size_and_image_overlap() {
+    use nebula_core::boot::{AddressRange, Architecture, BootError, BootHandoff, ExceptionLevel};
+    let handoff = BootHandoff { architecture: Architecture::Aarch64,
+        entry_level: ExceptionLevel::El1, dtb_address: 0x4000_8000, dtb_size: 4096 };
+    let ram = AddressRange::from_base_size(0x4000_0000, 0x1000_0000).unwrap();
+    let image = AddressRange::from_base_size(0x4008_0000, 0x20_0000).unwrap();
+    assert!(handoff.validate_dtb(ram, image).is_ok());
+    assert_eq!(BootHandoff { dtb_address: 0x4000_8004, ..handoff }.validate_dtb(ram, image),
+        Err(BootError::MisalignedDtb));
+    assert_eq!(BootHandoff { dtb_address: 0x4fff_f000, dtb_size: 8192, ..handoff }
+        .validate_dtb(ram, image), Err(BootError::DtbOutsideRam));
+    assert_eq!(BootHandoff { dtb_size: 0, ..handoff }.validate_dtb(ram, image),
+        Err(BootError::DtbTooLarge));
+    assert_eq!(BootHandoff { dtb_address: 0x4008_1000, ..handoff }.validate_dtb(ram, image),
+        Err(BootError::DtbOverlapsImage));
+    assert_eq!(BootHandoff { dtb_address: u64::MAX - 7, ..handoff }.validate_dtb(ram, image),
+        Err(BootError::AddressOverflow));
+}
+
+#[test]
+fn memory_handoff_keeps_reserved_regions_out_of_usable_ram() {
+    use nebula_core::boot::{AddressRange, MemoryHandoff, RegionKind};
+    let mut map = MemoryHandoff::new();
+    map.push(0x4000_0000, 0x1000_0000, RegionKind::UsableRam).unwrap();
+    map.push(0x4100_0000, 0x1000, RegionKind::ReservedRam).unwrap();
+    let reserved = AddressRange::from_base_size(0x4100_0000, 0x1000).unwrap();
+    let ram = AddressRange::from_base_size(0x4000_0000, 0x1000_0000).unwrap();
+    assert!(!map.is_usable(reserved));
+    assert!(map.is_usable(ram));
+    assert!(map.push(u64::MAX - 3, 8, RegionKind::Mmio).is_err());
+}
+
+#[test]
+fn percpu_topology_keeps_secondary_cpus_offline() {
+    use nebula_core::boot::{PerCpu, SMP_ENABLED};
+    let boot = PerCpu::boot(0);
+    let secondary = PerCpu::secondary(1, 1);
+    assert!(boot.online && boot.boot_cpu);
+    assert!(!secondary.online && !secondary.boot_cpu);
+    assert!(!SMP_ENABLED);
+}
