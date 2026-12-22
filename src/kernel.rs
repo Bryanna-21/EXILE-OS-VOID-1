@@ -8,7 +8,7 @@ use nebula_core::boot::{
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
-use nebula_core::frame_pool::FramePool;
+use nebula_core::frame_pool::{FrameLease, FramePool};
 use nebula_core::handles::HandleTable;
 use nebula_core::interrupt::{DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler};
 use nebula_core::time::{DeadlineQueue, TimeError, Timekeeper, TimerId};
@@ -68,6 +68,8 @@ static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_FRAMES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
+    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
+static mut USER_ELF_LEASES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
     [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
 static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_SEGMENTS: [[(u64, u64, u32); MAX_USER_SEGMENTS]; MAX_THREADS] =
@@ -640,12 +642,18 @@ fn release_user_image_locked(slot: usize) {
         if arch::clear_user_image(slot).is_err() {
             fatal("could not clear user ELF mappings");
         }
+        let owner = PROCESS_IDS[slot];
         for index in 0..count {
             let frame = USER_ELF_FRAMES[slot][index];
-            if frames().free_contig(frame, 1).is_err() {
-                fatal("user ELF frame ownership is corrupt");
+            let lease = FrameLease {
+                token: USER_ELF_LEASES[slot][index],
+                address: frame,
+            };
+            if frames().release_lease(owner, lease).is_err() {
+                fatal("user ELF frame lease ownership is corrupt");
             }
             USER_ELF_FRAMES[slot][index] = 0;
+            USER_ELF_LEASES[slot][index] = 0;
         }
         USER_ELF_PAGE_COUNT[slot] = 0;
         USER_ELF_SEGMENT_COUNT[slot] = 0;
@@ -691,15 +699,18 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                 let mut virtual_page = page_start;
                 while virtual_page < page_end {
                     // SAFETY: all page allocations and ownership updates are serialized.
-                    let frame = frames().alloc().ok_or(())?;
-                    // SAFETY: the allocation is uniquely owned by this process slot.
+                    let owner = unsafe { PROCESS_IDS[slot] };
+                    let lease = frames().alloc_owned(owner).ok_or(())?;
+                    let frame = lease.address;
+                    // SAFETY: the allocation lease is uniquely recorded for this process.
                     unsafe {
                         let count = USER_ELF_PAGE_COUNT[slot];
                         if count >= MAX_USER_IMAGE_PAGES {
-                            let _ = frames().free_contig(frame, 1);
+                            let _ = frames().release_lease(owner, lease);
                             return Err(());
                         }
                         USER_ELF_FRAMES[slot][count] = frame;
+                        USER_ELF_LEASES[slot][count] = lease.token;
                         USER_ELF_PAGE_COUNT[slot] = count + 1;
                     }
                     // SAFETY: the allocator returned a unique identity-mapped physical page.
