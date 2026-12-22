@@ -4,8 +4,8 @@
 //! those operations remain kernel responsibilities and are deliberately separate.
 
 pub const MAX_SEGMENTS: usize = 16;
-pub const USER_MIN: u64 = 0x4000_0000;
-pub const USER_MAX: u64 = 0x8000_0000;
+pub const USER_MIN: u64 = 0x6000_0000;
+pub const USER_MAX: u64 = 0x6010_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElfError {
