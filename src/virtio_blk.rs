@@ -18,6 +18,7 @@ const REG_VERSION: usize = 0x004;
 const REG_DEVICE_ID: usize = 0x008;
 const REG_GUEST_FEATURES: usize = 0x020;
 const REG_GUEST_FEATURES_SEL: usize = 0x024;
+const REG_GUEST_PAGE_SIZE: usize = 0x028;
 const REG_QUEUE_SEL: usize = 0x030;
 const REG_QUEUE_NUM_MAX: usize = 0x034;
 const REG_QUEUE_NUM: usize = 0x038;
@@ -180,6 +181,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
         if queue_address & (PAGE_SIZE as u64 - 1) != 0 {
             return Err(BlockError::QueueUnavailable);
         }
+        mmio_write(base, REG_GUEST_PAGE_SIZE, PAGE_SIZE as u32);
         mmio_write(base, REG_QUEUE_NUM, QUEUE_SIZE as u32);
         mmio_write(base, REG_QUEUE_ALIGN, PAGE_SIZE as u32);
         mmio_write(base, REG_QUEUE_PFN, (queue_address >> 12) as u32);
