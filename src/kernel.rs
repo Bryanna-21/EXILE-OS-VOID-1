@@ -74,6 +74,8 @@ static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_FRAMES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
     [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
+static mut USER_ELF_VADDRS: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
+    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
 static mut USER_ELF_LEASES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
     [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
 static mut USER_PT_FRAMES: [u64; MAX_THREADS] = [0; MAX_THREADS];
@@ -793,6 +795,7 @@ fn release_user_image_locked(slot: usize) {
                 fatal("user ELF frame lease ownership is corrupt");
             }
             USER_ELF_FRAMES[slot][index] = 0;
+            USER_ELF_VADDRS[slot][index] = 0;
             USER_ELF_LEASES[slot][index] = 0;
         }
         if USER_PT_FRAMES[slot] != 0 {
@@ -813,6 +816,126 @@ fn release_user_image_locked(slot: usize) {
         USER_ELF_SEGMENT_COUNT[slot] = 0;
         USER_ELF_SEGMENTS[slot].fill((0, 0, 0));
     }
+}
+
+/// Map an existing process-owned page into another process with a genuine second
+/// frame lease. The current ABI keeps mappings inside the fixed ELF virtual window.
+pub fn map_shared_user_page(
+    source_slot: usize,
+    source_address: u64,
+    target_slot: usize,
+    target_address: u64,
+    kind: Kind,
+) -> Result<(), ()> {
+    locked(|| {
+        if source_slot == 0
+            || target_slot == 0
+            || source_slot >= MAX_THREADS
+            || target_slot >= MAX_THREADS
+            || source_slot == target_slot
+            || !source_address.is_multiple_of(PAGE)
+            || !target_address.is_multiple_of(PAGE)
+        {
+            return Err(());
+        }
+        let (source_pid, target_pid, source_lease, physical) = unsafe {
+            let source_count = USER_ELF_PAGE_COUNT[source_slot];
+            let Some(index) = (0..source_count)
+                .find(|&index| USER_ELF_VADDRS[source_slot][index] == source_address)
+            else {
+                return Err(());
+            };
+            if USER_ELF_PAGE_COUNT[target_slot] >= MAX_USER_IMAGE_PAGES
+                || PROCESS_IDS[source_slot] == 0
+                || PROCESS_IDS[target_slot] == 0
+            {
+                return Err(());
+            }
+            (
+                PROCESS_IDS[source_slot],
+                PROCESS_IDS[target_slot],
+                FrameLease {
+                    token: USER_ELF_LEASES[source_slot][index],
+                    address: USER_ELF_FRAMES[source_slot][index],
+                },
+                USER_ELF_FRAMES[source_slot][index],
+            )
+        };
+        ensure_user_image_table_locked(target_slot, target_pid)?;
+        let shared = frames()
+            .clone_lease(source_pid, target_pid, source_lease)
+            .map_err(|_| ())?;
+        if arch::map_user_image_page(target_slot, target_address, physical, kind).is_err() {
+            if frames().release_lease(target_pid, shared).is_err() {
+                fatal("failed to roll back shared-frame lease");
+            }
+            return Err(());
+        }
+        unsafe {
+            let count = USER_ELF_PAGE_COUNT[target_slot];
+            USER_ELF_FRAMES[target_slot][count] = physical;
+            USER_ELF_VADDRS[target_slot][count] = target_address;
+            USER_ELF_LEASES[target_slot][count] = shared.token;
+            USER_ELF_PAGE_COUNT[target_slot] = count + 1;
+        }
+        Ok(())
+    })
+}
+
+/// Unmap one process page and release exactly its recorded ownership lease.
+pub fn unmap_user_page(slot: usize, virtual_address: u64) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0 || slot >= MAX_THREADS || !virtual_address.is_multiple_of(PAGE) {
+            return Err(());
+        }
+        let index = unsafe {
+            (0..USER_ELF_PAGE_COUNT[slot])
+                .find(|&index| USER_ELF_VADDRS[slot][index] == virtual_address)
+                .ok_or(())?
+        };
+        let physical = arch::unmap_user_image_page(slot, virtual_address).map_err(|_| ())?;
+        let owner = unsafe { PROCESS_IDS[slot] };
+        let lease = unsafe {
+            FrameLease {
+                token: USER_ELF_LEASES[slot][index],
+                address: USER_ELF_FRAMES[slot][index],
+            }
+        };
+        if physical != lease.address {
+            fatal("unmapped page does not match its ownership lease");
+        }
+        frames().release_lease(owner, lease).map_err(|_| ())?;
+        unsafe {
+            let count = USER_ELF_PAGE_COUNT[slot];
+            for current in index..count - 1 {
+                USER_ELF_FRAMES[slot][current] = USER_ELF_FRAMES[slot][current + 1];
+                USER_ELF_VADDRS[slot][current] = USER_ELF_VADDRS[slot][current + 1];
+                USER_ELF_LEASES[slot][current] = USER_ELF_LEASES[slot][current + 1];
+            }
+            USER_ELF_FRAMES[slot][count - 1] = 0;
+            USER_ELF_VADDRS[slot][count - 1] = 0;
+            USER_ELF_LEASES[slot][count - 1] = 0;
+            USER_ELF_PAGE_COUNT[slot] = count - 1;
+        }
+        Ok(())
+    })
+}
+
+/// Update one mapped page's user permissions without changing its backing lease.
+pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0 || slot >= MAX_THREADS {
+            return Err(());
+        }
+        let tracked = unsafe {
+            (0..USER_ELF_PAGE_COUNT[slot])
+                .any(|index| USER_ELF_VADDRS[slot][index] == virtual_address)
+        };
+        if !tracked {
+            return Err(());
+        }
+        arch::protect_user_image_page(slot, virtual_address, kind).map_err(|_| ())
+    })
 }
 
 /// Map and populate validated PT_LOAD segments in a process-private 1 MiB window.
@@ -866,6 +989,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             return Err(());
                         }
                         USER_ELF_FRAMES[slot][count] = frame;
+                        USER_ELF_VADDRS[slot][count] = virtual_page;
                         USER_ELF_LEASES[slot][count] = lease.token;
                         USER_ELF_PAGE_COUNT[slot] = count + 1;
                     }
