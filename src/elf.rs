@@ -60,6 +60,10 @@ impl RangeU64 {
         self.end - self.start
     }
 
+    pub fn is_empty(self) -> bool {
+        self.start >= self.end
+    }
+
     pub fn overlaps(self, other: Self) -> bool {
         self.start < other.end && other.start < self.end
     }
