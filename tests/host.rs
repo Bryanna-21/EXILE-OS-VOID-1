@@ -23,6 +23,9 @@ fn fdt_real_qemu_gicv2_128m() {
     );
     assert_ne!(i.psci, PsciConduit::Absent);
     assert_eq!(i.uart_base, Some(0x0900_0000));
+    assert!(i.mmio_regions.iter().flatten().any(|r| r.base == 0x0800_0000));
+    assert!(i.mmio_regions.iter().flatten().any(|r| r.base == 0x0801_0000));
+    assert!(i.mmio_regions.iter().flatten().any(|r| r.base == 0x0900_0000));
 }
 
 #[test]
