@@ -23,9 +23,9 @@ This document records the implemented ABI in `src/kernel.rs` and the AArch64 / A
 | 4 | TICKS | none | Current scheduler tick count |
 | 5 | WRITE | pointer in arg0, length in arg1 | Write accepted bytes to PL011 UART |
 | 6 | SPAWN | entry address in arg0, argument in arg1 | Start a child at an entry already linked into the kernel's user-text section; returns a 64-bit PID |
-| 7 | WAIT | child PID in arg0 | Returns 0 while running; after exit returns the encoded process outcome and reaps the child |
+| 7 | WAIT | child PID in arg0 | Yields while running; after exit returns the encoded process outcome and reaps the child |
 | 8 | SEND | destination PID in arg0, pointer to message in arg1 | Enqueue a bounded parent/child message; returns payload length |
-| 9 | RECV | writable message pointer in arg0 | Dequeue a message into the caller's user stack; returns payload length or 0 if empty |
+| 9 | RECV | writable message pointer in arg0 | Dequeue a message into the caller's user stack; returns payload length or yields and returns 0 if empty |
 | 10 | GETPID | none | Returns current process ID |
 
 The kernel error sentinel is `u64::MAX`.
@@ -37,7 +37,7 @@ The kernel error sentinel is `u64::MAX`.
 - RECV writes the same structure only into the current process's writable user-stack page.
 - IPC queues are bounded to four messages per process. Queue overflow is reported as an error; messages are not silently overwritten.
 - SEND is restricted to parent/child process relationships. This is not a general capability or handle system.
-- WAIT is a polling interface: zero means the child is still active. A nonzero result contains the kernel's EXITED or FAULTED marker in its high word.
+- WAIT yields cooperatively while the child is active; zero means the child is still active. A nonzero result contains the kernel's EXITED or FAULTED marker in its high word.
 
 ## Important limitations
 
