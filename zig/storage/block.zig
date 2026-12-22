@@ -84,7 +84,7 @@ test "block device validates geometry, bounds and availability" {
         .read_fn = Fixture.read,
         .write_fn = Fixture.write,
     };
-    var sector: [16]u8 = [_]u8{0x5a} ** 16;
+    const sector: [16]u8 = [_]u8{0x5a} ** 16;
     try device.write(2, 1, &sector);
     var output: [16]u8 = undefined;
     try device.read(2, 1, &output);
