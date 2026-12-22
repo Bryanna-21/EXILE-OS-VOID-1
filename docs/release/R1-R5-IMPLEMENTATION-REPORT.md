@@ -54,23 +54,25 @@ Existing MMU permission controls, W^X mappings, user pointer validation, bounded
 
 ## Latest verified revision
 
-Revision: `dad06d2912d6df274904c2a6545d770cef666562`
+Revision: `77391671b510368cc5a9f0bec3fac9fcf21a520b`
 
 All four hosted workflows passed on this exact commit:
-- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531550): Zig/Rust formatting and host tests.
-- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531504): Rust host tests, Clippy and formatting.
+- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51058178573): Zig/Rust formatting and host tests.
+- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51058178523): Rust host tests, Clippy and formatting.
 - [Zig userspace U1](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781244): AArch64 and ARMv7-A userspace/ABI checks passed on the preceding kernel-ABI-equivalent revision `4cb76a3c2b1d529cd852dbc3b71afedd0f609863`; the subsequent ELF copy-helper change did not alter the Zig ABI.
-- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51057531487): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
+- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51058178510): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
 
 ### QEMU evidence on both architectures
 
-The hosted boot script ran QEMU `virt` with a blank VirtIO block backend and a user-mode VirtIO network backend. On both AArch64 and ARMv7-A, serial output confirmed:
+The hosted boot script ran QEMU `virt` with a blank VirtIO block backend, user-mode network backend, VirtIO GPU, keyboard and mouse. On both AArch64 and ARMv7-A, serial output confirmed:
 - PL011 discovered at `0x09000000`.
 - Eight VirtIO-MMIO windows discovered.
 - Block transport identified as device ID 2 at `0x0a000000`.
 - Network transport identified as device ID 1 at `0x0a000200`.
+- GPU transport identified as device ID 16.
+- Keyboard and mouse transports identified as input device ID 18.
 - Parent process spawned a child, waited for its exit result and reaped it.
 - Parent and child exchanged bounded IPC messages.
 - `NEBULA-MOBILE SELFTEST: PASS`.
 
-This proves device-tree discovery and transport identification, not block I/O, packet transmission, or functional drivers. The process test proves scheduling and lifecycle for statically linked user-text entry points, not ELF image loading or dynamic address-space isolation.
+This proves device-tree discovery and transport identification, not block I/O, packet transmission, display rendering, input-event delivery, or functional drivers. The process test proves scheduling and lifecycle for statically linked user-text entry points, not ELF image loading or dynamic address-space isolation.
