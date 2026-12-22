@@ -6,6 +6,9 @@ pub enum FdtError {
     TooSmall,
     BadMagic,
     BadHeader,
+    BadMemoryReg,
+    BadGicReg,
+    BadPropertyName,
     Truncated,
     BadToken,
     NoMemory,
@@ -236,7 +239,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 let dend = pos.checked_add(len).ok_or(FdtError::Truncated)?;
                 let data = st.get(pos..dend).ok_or(FdtError::Truncated)?;
                 pos = (dend + 3) & !3;
-                let pname = cstr(strs, nameoff).ok_or(FdtError::BadHeader)?;
+                let pname = cstr(strs, nameoff).ok_or(FdtError::BadPropertyName)?;
                 if depth == 1 {
                     if pname == b"#address-cells" {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
@@ -254,10 +257,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 } else if depth == 2 || depth == 3 {
                     match (top, pname) {
                         (Top::Memory, b"reg") if mem.is_none() => {
-                            let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
+                            let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadMemoryReg)?;
                             let (s, _) =
                                 cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                    .ok_or(FdtError::BadHeader)?;
+                                    .ok_or(FdtError::BadMemoryReg)?;
                             mem = Some((a, s));
                         }
                         (Top::Psci, b"method") => {
@@ -300,12 +303,12 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         }
                         (Top::Intc, b"reg") => {
                             if let GicKind::V2 { .. } | GicKind::None = gic {
-                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
+                                let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadGicReg)?;
                                 let (_, n2) =
                                     cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                        .ok_or(FdtError::BadHeader)?;
+                                        .ok_or(FdtError::BadGicReg)?;
                                 let rest = data.get(n + n2..).ok_or(FdtError::Truncated)?;
-                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadHeader)?;
+                                let (c, _) = cells(rest, addr_cells).ok_or(FdtError::BadGicReg)?;
                                 gic = GicKind::V2 { dist: d, cpu: c };
                             }
                         }
