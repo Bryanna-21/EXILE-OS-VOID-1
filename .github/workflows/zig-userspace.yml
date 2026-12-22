@@ -6,23 +6,41 @@ on:
     paths:
       - 'build.zig'
       - 'zig/user/**'
-      - 'zig/storage/**'\n      - 'zig/hardware/**'\n      - 'zig/graphics/**'\n      - 'zig/input/**'\n      - 'zig/platform/**'
+      - 'zig/storage/**'
+      - 'zig/hardware/**'
+      - 'zig/graphics/**'
+      - 'zig/input/**'
+      - 'zig/platform/**'
       - 'src/kernel.rs'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
       - 'scripts/check-user-abi.py'
       - 'docs/zig/**'
-      - 'docs/storage/**'\n      - 'docs/hardware/**'\n      - 'docs/graphics/**'\n      - 'docs/input/**'\n      - 'docs/U4-U6-INTEGRATION-REPORT.md'
+      - 'docs/storage/**'
+      - 'docs/hardware/**'
+      - 'docs/graphics/**'
+      - 'docs/input/**'
+      - 'docs/U4-U6-INTEGRATION-REPORT.md'
       - '.github/workflows/zig-userspace.yml'
   pull_request:
     paths:
       - 'build.zig'
       - 'zig/user/**'
+      - 'zig/storage/**'
+      - 'zig/hardware/**'
+      - 'zig/graphics/**'
+      - 'zig/input/**'
+      - 'zig/platform/**'
       - 'src/kernel.rs'
       - 'src/arch/a64.rs'
       - 'src/arch/a32.rs'
       - 'scripts/check-user-abi.py'
       - 'docs/zig/**'
+      - 'docs/storage/**'
+      - 'docs/hardware/**'
+      - 'docs/graphics/**'
+      - 'docs/input/**'
+      - 'docs/U4-U6-INTEGRATION-REPORT.md'
       - '.github/workflows/zig-userspace.yml'
   workflow_dispatch:
 
@@ -55,7 +73,9 @@ jobs:
         run: zig build user-tests
       - name: Run Zig storage, VFS and configuration tests
         run: zig build storage-tests
-      - name: Run U4-U6 hardware, graphics, display and input tests\n        run: zig build platform-tests\n      - name: Check Rust/Zig ABI constants
+      - name: Run U4-U6 hardware, graphics, display and input tests
+        run: zig build platform-tests
+      - name: Check Rust/Zig ABI constants
         run: python3 scripts/check-user-abi.py
       - name: Run Rust host compatibility tests
         run: cargo test --locked --lib --tests
