@@ -113,19 +113,27 @@ impl<'a> FrameAlloc<'a> {
 
     /// Mark a physical range used (kernel image, DTB, MMIO holes inside RAM).
     pub fn reserve(&mut self, addr: u64, len: u64) {
+        let Some(end_addr) = addr.checked_add(len) else {
+            return;
+        };
         if len == 0 {
             return;
         }
-        let start = addr.saturating_sub(self.base) / PAGE;
-        let end = (addr + len - self.base.min(addr + len)).div_ceil(PAGE);
-        let end = end.min(self.frames as u64);
-        let mut i = start;
-        while i < end {
-            if !self.get(i as usize) {
-                self.set(i as usize, true);
+        let allocator_end = self
+            .base
+            .saturating_add((self.frames as u64).saturating_mul(PAGE));
+        let clipped_start = addr.max(self.base);
+        let clipped_end = end_addr.min(allocator_end);
+        if clipped_start >= clipped_end {
+            return;
+        }
+        let start = ((clipped_start - self.base) / PAGE) as usize;
+        let end = ((clipped_end - self.base).div_ceil(PAGE) as usize).min(self.frames);
+        for i in start..end {
+            if !self.get(i) {
+                self.set(i, true);
                 self.free -= 1;
             }
-            i += 1;
         }
     }
 
