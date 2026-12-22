@@ -12,6 +12,8 @@ pub const SYS_WAIT: u64 = 7;
 pub const SYS_SEND: u64 = 8;
 pub const SYS_RECV: u64 = 9;
 pub const SYS_GETPID: u64 = 10;
+pub const SYS_MMAP: u64 = 11;
+pub const SYS_MUNMAP: u64 = 12;
 pub const ERR: u64 = 0xffff_ffff_ffff_ffff;
 pub const MAX_WRITE: usize = 128;
 
@@ -43,6 +45,8 @@ test "kernel ABI syscall numbers remain stable" {
     try std.testing.expectEqual(@as(u64, 8), SYS_SEND);
     try std.testing.expectEqual(@as(u64, 9), SYS_RECV);
     try std.testing.expectEqual(@as(u64, 10), SYS_GETPID);
+    try std.testing.expectEqual(@as(u64, 11), SYS_MMAP);
+    try std.testing.expectEqual(@as(u64, 12), SYS_MUNMAP);
     try std.testing.expectEqual(@as(usize, 128), MAX_WRITE);
 }
 
