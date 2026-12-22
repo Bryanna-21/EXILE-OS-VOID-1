@@ -7,7 +7,8 @@ pub const WriteFn = *const fn (context: *anyopaque, bytes: []const u8) Error!usi
 pub fn writeChunks(context: *anyopaque, bytes: []const u8, writer: WriteFn) Error!usize {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const end = @min(offset + abi.MAX_WRITE, bytes.len);
+        const chunk_len = @min(abi.MAX_WRITE, bytes.len - offset);
+        const end = offset + chunk_len;
         const count = try writer(context, bytes[offset..end]);
         if (count != end - offset) return error.PartialWrite;
         offset = end;
