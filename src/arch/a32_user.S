@@ -136,6 +136,63 @@ u_ipc_child:
     SYS     3
     b       .
 
+.global u_mmap_parent
+u_mmap_parent:
+    SYS     11
+    mov     r5, r0
+    mvn     r6, #0
+    cmp     r5, r6
+    beq     8f
+    mov     r6, #90
+    strb    r6, [r5]
+    SYS     10
+    mov     r4, r0
+    adr     r0, u_mmap_child
+    mov     r1, r4
+    SYS     6
+    cmp     r0, #0
+    beq     8f
+    mov     r7, r0
+1:  mov     r0, r7
+    SYS     7
+    cmp     r0, #0
+    bne     2f
+    cmp     r1, #0
+    beq     1b
+2:  cmp     r1, #1
+    bne     8f
+    cmp     r0, #0
+    bne     8f
+    ldrb    r6, [r5]
+    cmp     r6, #90
+    bne     8f
+    SYS     12
+    cmp     r0, #0
+    bne     8f
+    mov     r0, #0
+    SYS     3
+    b       .
+u_mmap_child:
+    SYS     11
+    mov     r5, r0
+    mvn     r6, #0
+    cmp     r5, r6
+    beq     8f
+    ldrb    r6, [r5]
+    cmp     r6, #0
+    bne     8f
+    mov     r6, #51
+    strb    r6, [r5]
+    SYS     12
+    cmp     r0, #0
+    bne     8f
+    mov     r0, #0
+    SYS     3
+    b       .
+8:  mov     r0, #1
+    SYS     3
+    b       .
+
 .global u_read_kernel
 u_read_kernel:
     ldr     r1, [r0]
