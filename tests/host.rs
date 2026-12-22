@@ -122,6 +122,17 @@ fn frames_reserve_marks_range() {
 }
 
 #[test]
+fn frames_reserve_clips_ranges_and_rejects_overflow() {
+    let mut bits = [0u64; 1];
+    let mut f = FrameAlloc::new(&mut bits, 0x1000, 16).unwrap();
+    f.reserve(0, 0x3000); // clips to the allocator's first two pages
+    assert_eq!(f.free_frames(), 14);
+    f.reserve(u64::MAX - 2, 8); // overflowing range is ignored
+    f.reserve(0x1000, u64::MAX); // overflowing length is ignored
+    assert_eq!(f.free_frames(), 14);
+}
+
+#[test]
 fn pt_never_write_and_execute() {
     for k in [Kind::Text, Kind::Rodata, Kind::Data, Kind::Device] {
         assert!(!pt::is_wx(pt::page_desc(0x4008_0000, k)), "{k:?}");
@@ -216,9 +227,13 @@ fn user_pages_are_el0_only_where_intended() {
             "{k:?} must be kernel-only (v7)"
         );
     }
-    assert!(!pt::is_wx(pt::page_desc(0, Kind::UserData)));
-    assert!(!pt::is_wx(pt::page_desc(0, Kind::UserText)));
+    for kind in [Kind::UserText, Kind::UserRodata, Kind::UserData] {
+        assert_ne!(pt::attrs(kind) & pt::AP_EL0, 0);
+        assert!(!pt::is_wx(pt::page_desc(0, kind)));
+    }
     assert_ne!(pt::attrs(Kind::UserText) & pt::PXN, 0);
+    assert_ne!(pt::attrs(Kind::UserRodata) & pt::UXN, 0);
+    assert_eq!(nebula_core::pt32::policy(Kind::UserRodata).1, true);
 }
 
 #[test]
