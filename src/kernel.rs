@@ -562,6 +562,35 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                 fatal("could not reserve platform memory region");
             }
         }
+        // The architecture currently uses block mappings outside the first boot
+        // granule. A partially covered or reserved block is deliberately left unmapped;
+        // reserve its remaining RAM pages too, so the allocator can never return an
+        // identity address that has no kernel direct mapping.
+        let block = arch::MMU_BLOCK_SIZE;
+        let aperture_end = RAM_BASE.checked_add(arch::MAX_RAM)
+            .unwrap_or_else(|| fatal("RAM aperture overflow"));
+        let mut block_base = RAM_BASE.checked_add(block)
+            .unwrap_or_else(|| fatal("RAM block address overflow"));
+        while block_base < aperture_end {
+            let block_end = block_base.checked_add(block)
+                .unwrap_or_else(|| fatal("RAM block end overflow"));
+            let covered = banks.iter().any(|&(bank_base, bank_size)| {
+                bank_base.checked_add(bank_size)
+                    .is_some_and(|bank_end| bank_base <= block_base && block_end <= bank_end)
+            });
+            let reserved_overlap = reserved.iter().any(|&(reserved_base, reserved_size)| {
+                reserved_base.checked_add(reserved_size)
+                    .is_none_or(|reserved_end| block_base < reserved_end && reserved_base < block_end)
+            });
+            let user_window_overlap =
+                block_base < elf::USER_MAX && elf::USER_MIN < block_end;
+            if !covered || reserved_overlap || user_window_overlap {
+                if fa.reserve(block_base, block).is_err() {
+                    fatal("could not quarantine an unmapped RAM block");
+                }
+            }
+            block_base = block_end;
+        }
         // The fixed user ELF virtual window must never be reused as identity-mapped RAM.
         if fa
             .reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN)
