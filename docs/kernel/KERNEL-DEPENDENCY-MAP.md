@@ -1,6 +1,6 @@
 # Nebula Mobile Rust Kernel — Dependency Map
 
-K1 branch base: main commit 024e2463e93d2b19d42f6c87e620748598336457
+K1 merged into main at 3e3fee4afc1bec829e1533000262e707b066a244. K2–K8 work is on kernel/k2-k8-complete-kernel-foundation.
 This map describes current code dependencies and the intended future layering. It is not evidence that every future subsystem exists.
 
 ## 1. Current source dependency graph
@@ -27,7 +27,7 @@ This map describes current code dependencies and the intended future layering. I
                  selftest
 
 Host-testable library:
-src/lib.rs exports boot, elf, fdt, frame, fs, handles, ipc, process, pt, pt32, sched and uaccess.
+src/lib.rs exports boot, elf, fdt, frame, frame_pool, fs, handles, ipc, process, pt, pt32, sched and uaccess.
 tests/host.rs tests those modules and checked-in DTB fixtures.
 
 ## 2. Existing module responsibilities
@@ -35,7 +35,8 @@ tests/host.rs tests those modules and checked-in DTB fixtures.
 | Module | Responsibility | Dependencies and constraints |
 |---|---|---|
 | src/fdt.rs | Bounded FDT parser | Header/block/token/property validation; bounded multi-bank and reservation-map representation; GICv2/V3Unsupported |
-| src/frame.rs | Bitmap frame allocator | Caller supplies contiguous region; no zones or ownership metadata |
+| src/frame.rs | Legacy bitmap frame allocator | Caller supplies a contiguous span; retained for compatibility |
+| src/frame_pool.rs | Managed frame pool | Tracks usable-page membership and boot reservations; discontiguous ranges supported by host-tested pool, while current boot MMU remains single-bank |
 | src/pt.rs | AArch64 descriptor encoding | No dynamic table allocator or walker |
 | src/pt32.rs | ARMv7 short-descriptor encoding | Uses shared page-kind policy |
 | src/sched.rs | Fixed-slot scheduler state machine | No SMP, locks or process objects |
