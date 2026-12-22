@@ -285,14 +285,132 @@ pub fn map_user_image_page(
     // SAFETY: caller serializes page-table edits with IRQs masked; user_l3 is per-slot.
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
-        spaces[slot].user_l3.0[index] = pt::page_desc(physical_address, kind);
+        pt::map_page(
+            &mut spaces[slot].user_l3.0[..],
+            index,
+            physical_address,
+            kind,
+        )
+        .map_err(|_| "user ELF mapping rejected")?;
+        invalidate_user_page(virtual_address);
+    }
+    Ok(())
+}
+
+/// Invalidate one EL1 translation after a page-table update.
+fn invalidate_user_page(virtual_address: u64) {
+    let operand = (virtual_address >> 12) & 0x0000_ffff_ffff;
+    // SAFETY: caller serializes page-table mutation and invalidates the affected VA.
+    unsafe {
         asm!(
             "dsb ishst",
-            "tlbi vmalle1",
+            "tlbi vae1is, {va}",
             "dsb ish",
             "isb",
+            va = in(reg) operand,
             options(nostack)
         );
+    }
+}
+
+/// Walk the process-private ELF window and return the translated physical address.
+pub fn translate_user_image_address(slot: usize, virtual_address: u64) -> Option<u64> {
+    if slot == 0
+        || slot >= MAX_THREADS
+        || virtual_address < USER_IMAGE_BASE
+        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
+    {
+        return None;
+    }
+    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
+    // SAFETY: page-table reads are serialized with updates by the kernel lock.
+    pt::walk_page(
+        unsafe { &(*(&raw const SPACES))[slot].user_l3.0 },
+        index,
+        virtual_address & (PAGE - 1),
+    )
+    .ok()
+}
+
+/// Validate every page and EL0 permission for a user buffer in the active process space.
+pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool) -> bool {
+    if slot == 0 || slot >= MAX_THREADS || length == 0 {
+        return false;
+    }
+    let Some(end) = address.checked_add(length) else {
+        return false;
+    };
+    let mut page = address & !(PAGE - 1);
+    let last = (end - 1) & !(PAGE - 1);
+    loop {
+        let descriptor = if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
+            .contains(&page)
+        {
+            let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
+            // SAFETY: the kernel serializes address-space mutation and copy validation.
+            unsafe { (*(&raw const SPACES))[slot].user_l3.0[index] }
+        } else if (RAM_BASE..RAM_BASE + (2 << 20)).contains(&page) {
+            let index = ((page - RAM_BASE) / PAGE) as usize;
+            // SAFETY: the kernel serializes address-space mutation and copy validation.
+            unsafe { (*(&raw const SPACES))[slot].l3.0[index] }
+        } else {
+            return false;
+        };
+        if !pt::permits(descriptor, write) {
+            return false;
+        }
+        if page == last {
+            return true;
+        }
+        let Some(next) = page.checked_add(PAGE) else {
+            return false;
+        };
+        page = next;
+    }
+}
+
+/// Remove one user ELF mapping before its backing frame can be reclaimed.
+pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &'static str> {
+    if slot == 0
+        || slot >= MAX_THREADS
+        || virtual_address < USER_IMAGE_BASE
+        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
+        || !virtual_address.is_multiple_of(PAGE)
+    {
+        return Err("invalid user ELF unmap");
+    }
+    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
+    // SAFETY: caller serializes page-table edits with IRQs masked.
+    unsafe {
+        let spaces = &mut *(&raw mut SPACES);
+        let physical = pt::unmap_page(&mut spaces[slot].user_l3.0[..], index)
+            .map_err(|_| "user ELF page is not mapped")?;
+        invalidate_user_page(virtual_address);
+        Ok(physical)
+    }
+}
+
+/// Change permissions without changing the physical frame.
+pub fn protect_user_image_page(
+    slot: usize,
+    virtual_address: u64,
+    kind: Kind,
+) -> Result<(), &'static str> {
+    if slot == 0
+        || slot >= MAX_THREADS
+        || virtual_address < USER_IMAGE_BASE
+        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
+        || !virtual_address.is_multiple_of(PAGE)
+    {
+        return Err("invalid user ELF protection update");
+    }
+    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
+    // SAFETY: caller serializes page-table edits with IRQs masked.
+    unsafe {
+        let spaces = &mut *(&raw mut SPACES);
+        pt::protect_page(&mut spaces[slot].user_l3.0[..], index, kind)
+            .map_err(|_| "user ELF page is not mapped")?;
+        invalidate_user_page(virtual_address);
     }
     Ok(())
 }

@@ -61,3 +61,114 @@ pub fn tcr(ips: u64) -> u64 {
 pub fn is_wx(desc: u64) -> bool {
     desc & AP_RO == 0 && (desc & PXN == 0 || desc & UXN == 0)
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapError {
+    IndexOutOfRange,
+    Unaligned,
+    AddressOutOfRange,
+    AlreadyMapped,
+    NotMapped,
+}
+
+/// Install a 4 KiB leaf mapping in an already allocated level-3 table.
+pub fn map_page(entries: &mut [u64], index: usize, pa: u64, kind: Kind) -> Result<(), MapError> {
+    let entry = entries.get_mut(index).ok_or(MapError::IndexOutOfRange)?;
+    if !pa.is_multiple_of(4096) {
+        return Err(MapError::Unaligned);
+    }
+    if pa & !ADDR_MASK != 0 {
+        return Err(MapError::AddressOutOfRange);
+    }
+    if *entry & VALID != 0 {
+        return Err(MapError::AlreadyMapped);
+    }
+    *entry = page_desc(pa, kind);
+    Ok(())
+}
+
+/// Remove a 4 KiB leaf mapping and return its physical base.
+pub fn unmap_page(entries: &mut [u64], index: usize) -> Result<u64, MapError> {
+    let entry = entries.get_mut(index).ok_or(MapError::IndexOutOfRange)?;
+    if *entry & 0b11 != PAGE_DESC {
+        return Err(MapError::NotMapped);
+    }
+    let pa = *entry & ADDR_MASK;
+    *entry = 0;
+    Ok(pa)
+}
+
+/// Change leaf permissions while retaining the physical frame.
+pub fn protect_page(entries: &mut [u64], index: usize, kind: Kind) -> Result<(), MapError> {
+    let entry = entries.get_mut(index).ok_or(MapError::IndexOutOfRange)?;
+    if *entry & 0b11 != PAGE_DESC {
+        return Err(MapError::NotMapped);
+    }
+    *entry = page_desc(*entry & ADDR_MASK, kind);
+    Ok(())
+}
+
+/// Translate a byte address through a leaf-table slice.
+pub fn walk_page(entries: &[u64], index: usize, offset: u64) -> Result<u64, MapError> {
+    if offset >= 4096 {
+        return Err(MapError::Unaligned);
+    }
+    let entry = *entries.get(index).ok_or(MapError::IndexOutOfRange)?;
+    if entry & 0b11 != PAGE_DESC {
+        return Err(MapError::NotMapped);
+    }
+    Ok((entry & ADDR_MASK) | offset)
+}
+
+#[cfg(test)]
+mod dynamic_table_tests {
+    use super::*;
+
+    #[test]
+    fn map_walk_protect_and_unmap_preserve_frame_identity() {
+        let mut entries = [0u64; 4];
+        map_page(&mut entries, 2, 0x1234_5000, Kind::UserData).unwrap();
+        assert_eq!(walk_page(&entries, 2, 0x321), Ok(0x1234_5321));
+        protect_page(&mut entries, 2, Kind::UserRodata).unwrap();
+        assert_eq!(entries[2] & AP_RO, AP_RO);
+        assert_eq!(walk_page(&entries, 2, 0xfff), Ok(0x1234_5fff));
+        assert_eq!(unmap_page(&mut entries, 2), Ok(0x1234_5000));
+        assert_eq!(walk_page(&entries, 2, 0), Err(MapError::NotMapped));
+    }
+
+    #[test]
+    fn rejects_conflicts_alignment_and_invalid_indices() {
+        let mut entries = [0u64; 1];
+        assert_eq!(
+            map_page(&mut entries, 0, 0x1001, Kind::UserData),
+            Err(MapError::Unaligned)
+        );
+        map_page(&mut entries, 0, 0x2000, Kind::UserData).unwrap();
+        assert_eq!(
+            map_page(&mut entries, 0, 0x3000, Kind::UserData),
+            Err(MapError::AlreadyMapped)
+        );
+        assert_eq!(
+            map_page(&mut entries, 1, 0x3000, Kind::UserData),
+            Err(MapError::IndexOutOfRange)
+        );
+    }
+}
+
+/// Check EL0 access permissions for a valid 4 KiB leaf descriptor.
+pub fn permits(desc: u64, write: bool) -> bool {
+    desc & 0b11 == PAGE_DESC && desc & AP_EL0 != 0 && (!write || desc & AP_RO == 0)
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn user_permissions_enforce_read_only_text_and_kernel_separation() {
+        assert!(permits(page_desc(0x1000, Kind::UserData), true));
+        assert!(permits(page_desc(0x2000, Kind::UserText), false));
+        assert!(!permits(page_desc(0x2000, Kind::UserText), true));
+        assert!(!permits(page_desc(0x3000, Kind::Data), false));
+    }
+}

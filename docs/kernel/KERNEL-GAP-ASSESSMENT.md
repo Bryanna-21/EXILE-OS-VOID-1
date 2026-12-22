@@ -125,3 +125,27 @@ The K1 branch adds checked DTB handoff validation before raw-slice creation; bou
 ## 12. Audit limitations
 
 This review used GitHub source and workflow metadata. It did not perform a fresh local build, QEMU run, physical-hardware test, formal verification, cache-coherency validation or independent security review.
+
+
+---
+
+## 10. Updated implementation evidence — K2/K8 accelerated branch
+
+**Verified base:** `main` at `16b91784d0c4b12752161edeb9e9d618c36f8d82`  
+**Implementation branch:** `kernel/k2-k8-accelerated-completion`  
+**Validated code commit:** `9837a21aefca475c1f9e25581c1375c2de6dedd8`
+
+Since the historical K0/K1 assessment above, main contains K1 boot/FDT hardening, process/ELF/IPC/handle foundations, managed frame pool, VirtIO block I/O and Zig init integration. This branch further adds:
+
+- A 2,048-entry static frame lease store with generational owner-bound leases, shared lease lifetime and process ELF page reclamation.
+- AArch64 and ARMv7-A checked leaf mapping, walking, unmapping, permission updates and translation invalidation.
+- Per-page user-buffer permission checks and bounded syscall copy-in/copy-out.
+- GICv2 shared interrupt registration/enable/disable, monotonic time conversion, deadline queue and deferred-work queue.
+- Scheduler blocked/wakeup state, priority updates and saturating accounting.
+- QEMU sector-1 write/read-back validation on both architectures.
+
+The latest code commit passed Host checks (`51146523440`), Quality (`51146523465`), ARM build/QEMU boot and acceptance matrix (`51146523442`), and Zig userspace U1 (`51146523448`).
+
+The following gaps remain open: multi-bank boot mapping (the current boot path rejects multiple RAM banks), dynamic page-table allocation/reclamation, general address-space lifecycle, kernel heap, exception-fixup-safe user copies, GICv3, callback-driven deadline wakeups, complete wait queues/mutexes, full capability syscalls, generic driver lifecycle, network packet I/O, GPU/display, input delivery, driver/DMA isolation and full end-to-end stress/security qualification.
+
+These results apply only to GitHub-hosted builds and the tested QEMU virt platform. They do not establish physical-device support or production readiness.

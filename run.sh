@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the Rust kernel on QEMU virt with FDT-described virtio block, network, GPU and input devices.
-# The kernel currently probes the virtio transports; it does not yet operate these devices.
+# The block path performs a sector read and write/read-back test; network/GPU/input remain discovery-only.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -31,6 +31,7 @@ grep -q "virtio-mmio: Network" "$log"
 grep -q "virtio-mmio: Gpu" "$log"
 grep -q "virtio-mmio: Input" "$log"
 grep -q "virtio-blk: sector 0 read OK" "$log"
+grep -q "virtio-blk: sector 1 write/readback OK" "$log"
 if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-INIT: Zig userspace entered" "$log"
   grep -q "NEBULA-INIT: validated block read" "$log"

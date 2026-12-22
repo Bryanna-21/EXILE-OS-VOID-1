@@ -8,11 +8,15 @@ use nebula_core::boot::{
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
-use nebula_core::frame_pool::FramePool;
+use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
 use nebula_core::handles::HandleTable;
+use nebula_core::interrupt::{
+    DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
+};
 use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler, State as ThreadState};
+use nebula_core::time::{DeadlineQueue, TimeError, Timekeeper, TimerId};
 use nebula_core::uaccess;
 
 pub const HZ: u64 = 100;
@@ -58,6 +62,7 @@ pub enum Event {
 
 static mut SCHED: Scheduler = Scheduler::new();
 static mut FRAMES: Option<FramePool<'static>> = None;
+static mut FRAME_LEASE_STORE: FrameLeaseStore = FrameLeaseStore::new();
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut MANAGED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut RESERVED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
@@ -66,6 +71,8 @@ static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_FRAMES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
+    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
+static mut USER_ELF_LEASES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
     [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
 static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_SEGMENTS: [[(u64, u64, u32); MAX_USER_SEGMENTS]; MAX_THREADS] =
@@ -87,6 +94,10 @@ struct UserIpcMessage {
 }
 static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
+static mut IRQ_TABLE: InterruptTable = InterruptTable::new();
+static mut DEFERRED_WORK: DeferredWorkQueue = DeferredWorkQueue::new();
+static mut TIMEKEEPER: Option<Timekeeper> = None;
+static mut DEADLINES: DeadlineQueue = DeadlineQueue::new();
 static mut PSCI: PsciConduit = PsciConduit::Absent;
 static mut TICK_RELOAD: u64 = 0;
 pub static EXPECT_FAULT: AtomicBool = AtomicBool::new(false);
@@ -121,6 +132,91 @@ fn process_table() -> &'static mut ProcessTable {
 fn handle_table() -> &'static mut HandleTable {
     // SAFETY: all access is serialized by the single-CPU kernel lock or trap context.
     unsafe { &mut *(&raw mut HANDLE_TABLE) }
+}
+
+fn irq_table() -> &'static mut InterruptTable {
+    // SAFETY: registration is IRQ-serialized; dispatch runs with IRQs masked.
+    unsafe { &mut *(&raw mut IRQ_TABLE) }
+}
+
+fn deferred_work() -> &'static mut DeferredWorkQueue {
+    // SAFETY: queue operations are serialized by the single-CPU kernel lock.
+    unsafe { &mut *(&raw mut DEFERRED_WORK) }
+}
+
+fn timekeeper() -> &'static mut Timekeeper {
+    // SAFETY: initialized once before IRQs are enabled; subsequent access is serialized.
+    unsafe {
+        (*(&raw mut TIMEKEEPER))
+            .as_mut()
+            .expect("timekeeper initialized")
+    }
+}
+
+fn deadlines() -> &'static mut DeadlineQueue {
+    // SAFETY: queue operations are serialized by the single-CPU kernel lock.
+    unsafe { &mut *(&raw mut DEADLINES) }
+}
+
+/// Register and enable a shared GIC interrupt. Handlers must be bounded and nonblocking.
+pub fn register_irq(id: u32, handler: IrqHandler) -> Result<(), IrqError> {
+    locked(|| {
+        irq_table().register(id, handler)?;
+        let gic = unsafe { (*(&raw const GIC)).as_ref() };
+        let Some(gic) = gic else {
+            let _ = irq_table().unregister(id);
+            return Err(IrqError::NotRegistered);
+        };
+        if gic.enable_irq(id).is_err() {
+            let _ = irq_table().unregister(id);
+            return Err(IrqError::InvalidId);
+        }
+        irq_table().set_enabled(id, true)
+    })
+}
+
+/// Disable and unregister a previously registered shared interrupt.
+pub fn unregister_irq(id: u32) -> Result<(), IrqError> {
+    locked(|| {
+        let gic = unsafe { (*(&raw const GIC)).as_ref() };
+        let Some(gic) = gic else {
+            return Err(IrqError::NotRegistered);
+        };
+        gic.disable_irq(id).map_err(|_| IrqError::InvalidId)?;
+        irq_table().unregister(id)
+    })
+}
+
+/// Queue bounded work for execution outside the IRQ handler.
+pub fn defer_work(handler: DeferredHandler, argument: u64) -> Result<(), WorkQueueError> {
+    locked(|| deferred_work().enqueue(handler, argument))
+}
+
+/// Run at most budget queued callbacks without holding the kernel IRQ lock.
+pub fn run_deferred_work(budget: usize) -> usize {
+    let mut completed = 0;
+    while completed < budget {
+        let item = locked(|| deferred_work().pop());
+        let Some((handler, argument)) = item else {
+            break;
+        };
+        handler(argument);
+        completed += 1;
+    }
+    completed
+}
+
+/// Return monotonic nanoseconds since kernel timekeeping initialization.
+pub fn monotonic_ns() -> u64 {
+    locked(|| timekeeper().update(arch::counter()))
+}
+
+pub fn schedule_deadline(at_ns: u64, tag: u64) -> Result<TimerId, TimeError> {
+    locked(|| deadlines().schedule_at(at_ns, tag))
+}
+
+pub fn cancel_deadline(id: TimerId) -> Result<u64, TimeError> {
+    locked(|| deadlines().cancel(id))
 }
 
 fn frames() -> &'static mut FramePool<'static> {
@@ -360,6 +456,34 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                     kprintln!("virtio-blk: sector 0 read failed: {:?}", error)
                                 }
                             }
+                            if capacity > 1 {
+                                const WRITE_MARKER: &[u8] = b"NEBULA-VIRTIO-WRITE-OK";
+                                let mut payload = [0u8; 512];
+                                payload[..WRITE_MARKER.len()].copy_from_slice(WRITE_MARKER);
+                                let mut verify = [0u8; 512];
+                                match crate::virtio_blk::write_sector(1, &payload) {
+                                    Ok(()) => {
+                                        match crate::virtio_blk::read_sector(1, &mut verify) {
+                                            Ok(())
+                                                if &verify[..WRITE_MARKER.len()]
+                                                    == WRITE_MARKER =>
+                                            {
+                                                kprintln!("virtio-blk: sector 1 write/readback OK");
+                                            }
+                                            Ok(()) => kprintln!(
+                                                "virtio-blk: sector 1 write/readback mismatch"
+                                            ),
+                                            Err(error) => kprintln!(
+                                                "virtio-blk: sector 1 readback failed: {:?}",
+                                                error
+                                            ),
+                                        }
+                                    }
+                                    Err(error) => {
+                                        kprintln!("virtio-blk: sector 1 write failed: {:?}", error)
+                                    }
+                                }
+                            }
                         }
                         Err(error) => {
                             kprintln!("virtio-blk: initialization failed: {:?}", error)
@@ -392,8 +516,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         let bits: &'static mut [u64] = &mut *(&raw mut BITMAP);
         let managed: &'static mut [u64] = &mut *(&raw mut MANAGED_BITMAP);
         let reserved: &'static mut [u64] = &mut *(&raw mut RESERVED_BITMAP);
+        let lease_store: &'static mut FrameLeaseStore = &mut *(&raw mut FRAME_LEASE_STORE);
         let usable = [(info.mem_base, info.mem_size)];
-        let Ok(mut fa) = FramePool::new(bits, managed, reserved, base, count, &usable) else {
+        let Ok(mut fa) = FramePool::new(bits, managed, reserved, lease_store, base, count, &usable)
+        else {
             fatal("managed frame pool metadata or memory map invalid")
         };
         if dtb
@@ -429,9 +555,12 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if freq < HZ {
         fatal("timer frequency not set by firmware");
     }
+    let clock = Timekeeper::new(freq, arch::counter())
+        .unwrap_or_else(|_| fatal("invalid architectural timer frequency"));
     // SAFETY: single-threaded boot.
     unsafe {
         *(&raw mut GIC) = Some(gic);
+        *(&raw mut TIMEKEEPER) = Some(clock);
         TICK_RELOAD = freq / HZ;
     }
     kprintln!(
@@ -449,6 +578,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     arch::enable_irqs();
     loop {
         arch::wfi(); // thread 0 is the idle thread
+        run_deferred_work(4);
     }
 }
 
@@ -549,12 +679,18 @@ fn release_user_image_locked(slot: usize) {
         if arch::clear_user_image(slot).is_err() {
             fatal("could not clear user ELF mappings");
         }
+        let owner = PROCESS_IDS[slot];
         for index in 0..count {
             let frame = USER_ELF_FRAMES[slot][index];
-            if frames().free_contig(frame, 1).is_err() {
-                fatal("user ELF frame ownership is corrupt");
+            let lease = FrameLease {
+                token: USER_ELF_LEASES[slot][index],
+                address: frame,
+            };
+            if frames().release_lease(owner, lease).is_err() {
+                fatal("user ELF frame lease ownership is corrupt");
             }
             USER_ELF_FRAMES[slot][index] = 0;
+            USER_ELF_LEASES[slot][index] = 0;
         }
         USER_ELF_PAGE_COUNT[slot] = 0;
         USER_ELF_SEGMENT_COUNT[slot] = 0;
@@ -600,15 +736,18 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                 let mut virtual_page = page_start;
                 while virtual_page < page_end {
                     // SAFETY: all page allocations and ownership updates are serialized.
-                    let frame = frames().alloc().ok_or(())?;
-                    // SAFETY: the allocation is uniquely owned by this process slot.
+                    let owner = unsafe { PROCESS_IDS[slot] };
+                    let lease = frames().alloc_owned(owner).ok_or(())?;
+                    let frame = lease.address;
+                    // SAFETY: the allocation lease is uniquely recorded for this process.
                     unsafe {
                         let count = USER_ELF_PAGE_COUNT[slot];
                         if count >= MAX_USER_IMAGE_PAGES {
-                            let _ = frames().free_contig(frame, 1);
+                            let _ = frames().release_lease(owner, lease);
                             return Err(());
                         }
                         USER_ELF_FRAMES[slot][count] = frame;
+                        USER_ELF_LEASES[slot][count] = lease.token;
                         USER_ELF_PAGE_COUNT[slot] = count + 1;
                     }
                     // SAFETY: the allocator returned a unique identity-mapped physical page.
@@ -767,9 +906,11 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
             if id == TIMER_PPI {
                 arch::timer_arm(tick_reload());
                 gic.eoi(id);
+                let _ = timekeeper().update(arch::counter());
                 sched().advance_time();
                 return reschedule(f);
             }
+            let _ = irq_table().dispatch(id);
             gic.eoi(id);
             f
         }
@@ -941,6 +1082,47 @@ fn writable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 2] {
     ranges
 }
 
+fn user_buffer_valid(
+    slot: usize,
+    address: u64,
+    length: u64,
+    write: bool,
+    allowed: &[(u64, u64)],
+) -> bool {
+    uaccess::range_ok_limit(address, length, allowed, length)
+        && arch::user_range_access_ok(slot, address, length, write)
+}
+
+fn copy_from_user(slot: usize, address: u64, output: &mut [u8], allowed: &[(u64, u64)]) -> bool {
+    let Ok(length) = u64::try_from(output.len()) else {
+        return false;
+    };
+    if !user_buffer_valid(slot, address, length, false, allowed) {
+        return false;
+    }
+    // SAFETY: every covered leaf was walked and checked readable while the single-CPU
+    // kernel lock prevents address-space mutation; output is a valid kernel slice.
+    unsafe {
+        core::ptr::copy_nonoverlapping(address as *const u8, output.as_mut_ptr(), output.len());
+    }
+    true
+}
+
+fn copy_to_user(slot: usize, address: u64, input: &[u8], allowed: &[(u64, u64)]) -> bool {
+    let Ok(length) = u64::try_from(input.len()) else {
+        return false;
+    };
+    if !user_buffer_valid(slot, address, length, true, allowed) {
+        return false;
+    }
+    // SAFETY: every covered leaf was walked and checked writable while the single-CPU
+    // kernel lock prevents address-space mutation; input is a valid kernel slice.
+    unsafe {
+        core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
+    }
+    true
+}
+
 fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
     let (n, a0, a1) = fr.syscall_args();
     if n == SYS_ABI_VERSION {
@@ -1058,7 +1240,8 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             a0,
             a1
         );
-        if !uaccess::range_ok_limit(a1, sector_bytes, &writable_user_ranges(slot), sector_bytes) {
+        let writable = writable_user_ranges(slot);
+        if !user_buffer_valid(slot, a1, sector_bytes, true, &writable) {
             kprintln!("syscall: block-read rejected user range");
             fr.set_ret(ERR);
             return f;
@@ -1067,16 +1250,11 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let read = locked(|| crate::virtio_blk::read_sector(a0, &mut sector));
         if read.is_ok() {
             kprintln!("syscall: block-read completed");
-            // SAFETY: the full 512-byte destination was validated against this process's
-            // writable mappings above; the temporary sector buffer is kernel-owned.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    sector.as_ptr(),
-                    a1 as usize as *mut u8,
-                    sector.len(),
-                );
-            }
-            fr.set_ret(sector_bytes);
+            fr.set_ret(if copy_to_user(slot, a1, &sector, &writable) {
+                sector_bytes
+            } else {
+                ERR
+            });
         } else {
             kprintln!("syscall: block-read failed: {:?}", read.err());
             fr.set_ret(ERR);
@@ -1092,16 +1270,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let slot = sched().current;
         let sector_bytes = 512u64;
         let allowed = readable_user_ranges(slot);
-        if !uaccess::range_ok_limit(a1, sector_bytes, &allowed, sector_bytes) {
+        let mut sector = [0u8; 512];
+        if !copy_from_user(slot, a1, &mut sector, &allowed) {
             fr.set_ret(ERR);
             return f;
-        }
-        let mut sector = [0u8; 512];
-        // SAFETY: the full source range was validated against this process's readable mappings.
-        unsafe {
-            for (index, byte) in sector.iter_mut().enumerate() {
-                *byte = core::ptr::read_volatile((a1 as usize + index) as *const u8);
-            }
         }
         let written = locked(|| crate::virtio_blk::write_sector(a0, &sector));
         fr.set_ret(if written.is_ok() { sector_bytes } else { ERR });
@@ -1115,13 +1287,22 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let allowed = readable_user_ranges(slot);
-        let size = core::mem::size_of::<UserIpcMessage>() as u64;
-        if !uaccess::range_ok(a1, size, &allowed) {
+        let size = core::mem::size_of::<UserIpcMessage>();
+        let mut message = UserIpcMessage {
+            len: 0,
+            bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
+        };
+        // SAFETY: message is a valid, writable kernel object for the duration of the copy.
+        let message_bytes = unsafe {
+            core::slice::from_raw_parts_mut(
+                (&mut message as *mut UserIpcMessage).cast::<u8>(),
+                size,
+            )
+        };
+        if !copy_from_user(slot, a1, message_bytes, &allowed) {
             fr.set_ret(ERR);
             return f;
         }
-        // SAFETY: the complete fixed-size message lies inside a readable user mapping.
-        let message = unsafe { core::ptr::read_unaligned(a1 as usize as *const UserIpcMessage) };
         if message.len == 0 || message.len as usize > message.bytes.len() {
             fr.set_ret(ERR);
         } else if send_message(slot, a0, &message.bytes[..message.len as usize]) {
@@ -1137,8 +1318,9 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let slot = sched().current;
-        let size = core::mem::size_of::<UserIpcMessage>() as u64;
-        if !uaccess::range_ok(a0, size, &writable_user_ranges(slot)) {
+        let writable = writable_user_ranges(slot);
+        let size = core::mem::size_of::<UserIpcMessage>();
+        if !user_buffer_valid(slot, a0, size as u64, true, &writable) {
             fr.set_ret(ERR);
             return f;
         }
@@ -1148,11 +1330,18 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
             };
             user_message.bytes[..message.len as usize].copy_from_slice(message.payload());
-            // SAFETY: the complete destination lies inside this process's writable stack page.
-            unsafe {
-                core::ptr::write_unaligned(a0 as usize as *mut UserIpcMessage, user_message);
-            }
-            fr.set_ret(message.len as u64);
+            // SAFETY: user_message is a valid kernel object for the duration of the copy.
+            let message_bytes = unsafe {
+                core::slice::from_raw_parts(
+                    (&user_message as *const UserIpcMessage).cast::<u8>(),
+                    size,
+                )
+            };
+            fr.set_ret(if copy_to_user(slot, a0, message_bytes, &writable) {
+                message.len as u64
+            } else {
+                ERR
+            });
         } else {
             fr.set_ret(0);
             return reschedule(f);
@@ -1192,15 +1381,18 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         SYS_WRITE => {
             let allowed = readable_user_ranges(s.current);
-            if from_user && uaccess::range_ok(a0, a1, &allowed) {
-                for i in 0..a1 {
-                    // SAFETY: the whole range was validated against the caller's mappings.
-                    let b = unsafe { core::ptr::read_volatile((a0 + i) as usize as *const u8) };
-                    if b == b'\n' {
+            let mut buffer = [0u8; uaccess::MAX_WRITE as usize];
+            let length = usize::try_from(a1).unwrap_or(usize::MAX);
+            if from_user
+                && length <= buffer.len()
+                && copy_from_user(s.current, a0, &mut buffer[..length], &allowed)
+            {
+                for b in &buffer[..length] {
+                    if *b == b'\n' {
                         virt::uart_put(b'\r');
                     }
-                    virt::uart_put(if b == b'\n' || (0x20..0x7f).contains(&b) {
-                        b
+                    virt::uart_put(if *b == b'\n' || (0x20..0x7f).contains(b) {
+                        *b
                     } else {
                         b'?'
                     });

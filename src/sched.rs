@@ -11,6 +11,7 @@ pub enum State {
     Ready,
     Running,
     Sleeping(u64),
+    Blocked,
     Dead,
     Zombie,
 }
@@ -73,6 +74,40 @@ impl Scheduler {
         }
     }
 
+    pub fn block_current(&mut self) {
+        if self.current != IDLE {
+            self.threads[self.current].state = State::Blocked;
+        }
+    }
+
+    /// Wake a blocked or sleeping thread. Returns false for stale/non-waiting slots.
+    pub fn wake(&mut self, id: usize) -> bool {
+        if id == IDLE || id >= MAX_THREADS {
+            return false;
+        }
+        if matches!(self.threads[id].state, State::Blocked | State::Sleeping(_)) {
+            self.threads[id].state = State::Ready;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_priority(&mut self, id: usize, priority: u8) -> bool {
+        if id >= MAX_THREADS || matches!(self.threads[id].state, State::Free | State::Dead) {
+            return false;
+        }
+        self.threads[id].prio = priority.max(1);
+        true
+    }
+
+    pub fn ready_count(&self) -> usize {
+        self.threads[1..]
+            .iter()
+            .filter(|thread| thread.state == State::Ready)
+            .count()
+    }
+
     pub fn exit_current(&mut self) {
         if self.current != IDLE {
             self.threads[self.current].state = State::Dead;
@@ -87,8 +122,9 @@ impl Scheduler {
     }
 
     pub fn advance_time(&mut self) {
-        self.now += 1;
-        self.threads[self.current].ran_ticks += 1;
+        self.now = self.now.saturating_add(1);
+        self.threads[self.current].ran_ticks =
+            self.threads[self.current].ran_ticks.saturating_add(1);
     }
 
     /// Save `sp` for the outgoing thread, choose the next, return its saved sp.
@@ -130,5 +166,38 @@ impl Scheduler {
         self.threads[next].state = State::Running;
         self.current = next;
         self.threads[next].sp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocked_threads_wake_and_priority_updates_are_checked() {
+        let mut scheduler = Scheduler::new();
+        let first = scheduler.spawn(0x1000, 2).unwrap();
+        let second = scheduler.spawn(0x2000, 1).unwrap();
+        assert!(scheduler.set_priority(second, 3));
+        assert!(!scheduler.set_priority(MAX_THREADS, 1));
+        scheduler.switch(0);
+        assert_eq!(scheduler.current, second);
+        scheduler.block_current();
+        assert_eq!(scheduler.threads[second].state, State::Blocked);
+        assert!(scheduler.wake(second));
+        assert_eq!(scheduler.threads[second].state, State::Ready);
+        assert!(!scheduler.wake(second));
+        assert_eq!(scheduler.ready_count(), 2);
+        assert!(!scheduler.wake(first));
+    }
+
+    #[test]
+    fn time_and_accounting_saturate_instead_of_wrapping() {
+        let mut scheduler = Scheduler::new();
+        scheduler.now = u64::MAX;
+        scheduler.threads[IDLE].ran_ticks = u64::MAX;
+        scheduler.advance_time();
+        assert_eq!(scheduler.now, u64::MAX);
+        assert_eq!(scheduler.threads[IDLE].ran_ticks, u64::MAX);
     }
 }
