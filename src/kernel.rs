@@ -901,7 +901,12 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                     let _ = arch::map_user_data(s.current, false);
                 }
                 locked(|| release_user_image_locked(s.current));
-                kprintln!("process: user pid {:#x} exit({})", PROCESS_IDS[s.current], a0 & 0xffff_ffff);
+                let process_id = unsafe { PROCESS_IDS[s.current] };
+                kprintln!(
+                    "process: user pid {:#x} exit({})",
+                    process_id,
+                    a0 & 0xffff_ffff
+                );
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
                 s.exit_current_zombie();
             } else {
