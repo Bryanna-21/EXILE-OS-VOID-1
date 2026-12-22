@@ -121,6 +121,13 @@ pub fn privilege() -> u64 {
     if v & 0x1f == 0x13 { 1 } else { 0 }
 }
 
+
+pub fn required_features_ok() -> bool {
+    // The ARMv7-A target establishes the A-profile/MMU contract; CNTFRQ is
+    // the optional architectural facility this kernel actively depends on.
+    timer_freq() >= 100
+}
+
 pub fn hardware_cpu_id() -> u64 {
     let value: u32;
     // SAFETY: MPIDR is a read-only architectural CPU identity register.
