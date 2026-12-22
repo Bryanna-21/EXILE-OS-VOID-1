@@ -40,8 +40,10 @@ primary_entry:
     ldr     r1, =0x70183007             // M A C I V WXN UWXN TRE AFE TE
     bic     r0, r0, r1
     mcr     p15, 0, r0, c1, c0, 0
-    mov     r0, #0
-    mcr     p15, 0, r0, c1, c0, 2       // CPACR: no VFP/NEON
+    ldr     r0, =0x00f00000             // CP10/CP11 full access at PL0 and PL1
+    mcr     p15, 0, r0, c1, c0, 2       // CPACR: permit VFP/NEON instructions
+    mov     r0, #(1 << 30)
+    vmsr    fpexc, r0                   // Enable the VFP/NEON register bank
     mcr     p15, 0, r0, c14, c1, 0      // CNTKCTL: no PL0 timer access
     mcr     p15, 0, r0, c13, c0, 2      // TPIDRURW
     mcr     p15, 0, r0, c13, c0, 3      // TPIDRURO
