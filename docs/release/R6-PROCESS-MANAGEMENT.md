@@ -12,10 +12,10 @@
 - The QEMU self-test now starts two independent copies of the embedded Zig init ELF before waiting for either, then requires both to exit successfully. Current-head QEMU evidence is pending CI.
 
 ## Not yet complete
-- The live scheduler and trap path still use the existing thread-slot metadata arrays in src/kernel.rs; the new registry is not yet authoritative there.
-- Multiple independent process execution exists only in the current fixed-image model; R6 has not yet demonstrated independently loaded Zig ELF processes under contention.
-- Kernel-side exit/reap cleanup still needs to be unified with the new registry and handle table.
-- General multi-page VM, resource-handle syscalls, and process-backed service state are not complete.
+- Scheduler slots still own execution contexts and architecture-specific address-space selection; the process registry owns user-process identity, lifecycle state and bounded accounting, rather than replacing the scheduler.
+- The two-ELF QEMU acceptance probe has been added but must pass on both AArch64 and ARMv7-A before this gate is accepted.
+- The handle table is connected to process-reap cleanup, but handle creation/close/transfer syscalls and live subsystem-object registration are not implemented.
+- General multi-page VM and process-backed service state are not complete.
 
 ## Acceptance evidence
 Do not mark R6 complete from compilation or host tests. Required evidence is current-head hosted AArch64 and ARMv7-A builds, QEMU logs showing at least two separately loaded Zig ELF processes executing concurrently, parent wait/reap, address-space separation probes, resource exhaustion rollback and post-exit frame reclamation.
