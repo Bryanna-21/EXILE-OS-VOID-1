@@ -50,3 +50,26 @@ Existing MMU permission controls, W^X mappings, user pointer validation, bounded
 - QEMU kernel boot does not prove Zig init execution.
 - No performance measurements are published until captured on a reproducible hosted run.
 - The release-readiness checklist is authoritative for release gating.
+
+## Latest verified revision
+
+Revision: `4cb76a3c2b1d529cd852dbc3b71afedd0f609863`
+
+All four hosted workflows passed on this exact commit:
+- [Quality](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781174): Zig/Rust formatting and host tests.
+- [Host checks](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781319): Rust host tests, Clippy and formatting.
+- [Zig userspace U1](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781244): AArch64 and ARMv7-A userspace/ABI build checks.
+- [ARM build and QEMU boot](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51056781342): both Rust kernel architecture builds, AArch64 and ARMv7-A boot/self-tests, and the existing QEMU acceptance matrix.
+
+### QEMU evidence on both architectures
+
+The hosted boot script ran QEMU `virt` with a blank VirtIO block backend and a user-mode VirtIO network backend. On both AArch64 and ARMv7-A, serial output confirmed:
+- PL011 discovered at `0x09000000`.
+- Eight VirtIO-MMIO windows discovered.
+- Block transport identified as device ID 2 at `0x0a000000`.
+- Network transport identified as device ID 1 at `0x0a000200`.
+- Parent process spawned a child, waited for its exit result and reaped it.
+- Parent and child exchanged bounded IPC messages.
+- `NEBULA-MOBILE SELFTEST: PASS`.
+
+This proves device-tree discovery and transport identification, not block I/O, packet transmission, or functional drivers. The process test proves scheduling and lifecycle for statically linked user-text entry points, not ELF image loading or dynamic address-space isolation.
