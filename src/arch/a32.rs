@@ -408,8 +408,7 @@ pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
         let table = &mut (*(&raw mut USER_L2S))[slot].0;
-        let physical =
-            pt32::unmap_page(table, index).map_err(|_| "user ELF page is not mapped")?;
+        let physical = pt32::unmap_page(table, index).map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
         Ok(physical as u64)
     }
