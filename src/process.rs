@@ -42,8 +42,13 @@ pub struct Process {
 
 impl Process {
     const EMPTY: Self = Self {
-        pid: 0, parent: 0, state: ProcessState::Vacant, scheduler_slot: 0,
-        user_pages: 0, owned_handles: 0, user_ticks: 0,
+        pid: 0,
+        parent: 0,
+        state: ProcessState::Vacant,
+        scheduler_slot: 0,
+        user_pages: 0,
+        owned_handles: 0,
+        user_ticks: 0,
     };
 }
 
@@ -54,12 +59,18 @@ pub struct ProcessTable {
 }
 
 impl Default for ProcessTable {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ProcessTable {
     pub const fn new() -> Self {
-        Self { entries: [Process::EMPTY; MAX_PROCESSES], generations: [1; MAX_PROCESSES], next_slot: 0 }
+        Self {
+            entries: [Process::EMPTY; MAX_PROCESSES],
+            generations: [1; MAX_PROCESSES],
+            next_slot: 0,
+        }
     }
 
     fn encode(slot: usize, generation: u32) -> u64 {
@@ -69,15 +80,19 @@ impl ProcessTable {
     fn decode(pid: u64) -> Result<(usize, u32), ProcessError> {
         let slot = (pid & PID_SLOT_MASK) as usize;
         let generation = (pid >> PID_SLOT_BITS) as u32;
-        if slot >= MAX_PROCESSES || generation == 0 { return Err(ProcessError::InvalidPid); }
+        if slot >= MAX_PROCESSES || generation == 0 {
+            return Err(ProcessError::InvalidPid);
+        }
         Ok((slot, generation))
     }
 
     fn locate(&self, pid: u64) -> Result<usize, ProcessError> {
         let (slot, generation) = Self::decode(pid)?;
-        if self.generations[slot] != generation || self.entries[slot].pid != pid
+        if self.generations[slot] != generation
+            || self.entries[slot].pid != pid
             || self.entries[slot].state == ProcessState::Vacant
-            || self.entries[slot].state == ProcessState::Reaped {
+            || self.entries[slot].state == ProcessState::Reaped
+        {
             return Err(ProcessError::StalePid);
         }
         Ok(slot)
@@ -85,14 +100,25 @@ impl ProcessTable {
 
     /// Reserve a process identity before allocating its address space or execution context.
     pub fn reserve(&mut self, parent: u64, scheduler_slot: u16) -> Result<u64, ProcessError> {
-        if parent != 0 { self.locate(parent).map_err(|_| ProcessError::ParentUnavailable)?; }
+        if parent != 0 {
+            self.locate(parent)
+                .map_err(|_| ProcessError::ParentUnavailable)?;
+        }
         for offset in 0..MAX_PROCESSES {
             let slot = (self.next_slot + offset) % MAX_PROCESSES;
-            if matches!(self.entries[slot].state, ProcessState::Vacant | ProcessState::Reaped) {
+            if matches!(
+                self.entries[slot].state,
+                ProcessState::Vacant | ProcessState::Reaped
+            ) {
                 let generation = self.generations[slot].max(1);
                 let pid = Self::encode(slot, generation);
-                self.entries[slot] = Process { pid, parent, state: ProcessState::Constructing,
-                    scheduler_slot, ..Process::EMPTY };
+                self.entries[slot] = Process {
+                    pid,
+                    parent,
+                    state: ProcessState::Constructing,
+                    scheduler_slot,
+                    ..Process::EMPTY
+                };
                 self.next_slot = (slot + 1) % MAX_PROCESSES;
                 return Ok(pid);
             }
@@ -103,22 +129,32 @@ impl ProcessTable {
     pub fn transition(&mut self, pid: u64, next: ProcessState) -> Result<(), ProcessError> {
         let slot = self.locate(pid)?;
         let current = self.entries[slot].state;
-        let allowed = matches!((current, next),
+        let allowed = matches!(
+            (current, next),
             (ProcessState::Constructing, ProcessState::Runnable)
-            | (ProcessState::Constructing, ProcessState::Exited(_))
-            | (ProcessState::Runnable, ProcessState::Running)
-            | (ProcessState::Running, ProcessState::Runnable)
-            | (ProcessState::Running, ProcessState::Blocked)
-            | (ProcessState::Blocked, ProcessState::Runnable)
-            | (ProcessState::Running, ProcessState::Exited(_))
-            | (ProcessState::Runnable, ProcessState::Exited(_))
-            | (ProcessState::Blocked, ProcessState::Exited(_)));
-        if !allowed { return Err(ProcessError::InvalidTransition); }
+                | (ProcessState::Constructing, ProcessState::Exited(_))
+                | (ProcessState::Runnable, ProcessState::Running)
+                | (ProcessState::Running, ProcessState::Runnable)
+                | (ProcessState::Running, ProcessState::Blocked)
+                | (ProcessState::Blocked, ProcessState::Runnable)
+                | (ProcessState::Running, ProcessState::Exited(_))
+                | (ProcessState::Runnable, ProcessState::Exited(_))
+                | (ProcessState::Blocked, ProcessState::Exited(_))
+        );
+        if !allowed {
+            return Err(ProcessError::InvalidTransition);
+        }
         self.entries[slot].state = next;
         Ok(())
     }
 
-    pub fn account(&mut self, pid: u64, pages: u16, handles: u16, ticks: u64) -> Result<(), ProcessError> {
+    pub fn account(
+        &mut self,
+        pid: u64,
+        pages: u16,
+        handles: u16,
+        ticks: u64,
+    ) -> Result<(), ProcessError> {
         let slot = self.locate(pid)?;
         let p = &mut self.entries[slot];
         p.user_pages = pages;
@@ -130,15 +166,24 @@ impl ProcessTable {
     pub fn wait_child(&self, parent: u64, child: u64) -> Result<Option<i32>, ProcessError> {
         let slot = self.locate(child)?;
         let p = self.entries[slot];
-        if p.parent != parent { return Err(ProcessError::NotChild); }
-        match p.state { ProcessState::Exited(code) => Ok(Some(code)), _ => Ok(None) }
+        if p.parent != parent {
+            return Err(ProcessError::NotChild);
+        }
+        match p.state {
+            ProcessState::Exited(code) => Ok(Some(code)),
+            _ => Ok(None),
+        }
     }
 
     /// Reap only an exited direct child. The caller must release its resources first.
     pub fn reap(&mut self, parent: u64, child: u64) -> Result<i32, ProcessError> {
         let slot = self.locate(child)?;
-        if self.entries[slot].parent != parent { return Err(ProcessError::NotChild); }
-        let ProcessState::Exited(code) = self.entries[slot].state else { return Err(ProcessError::NotExited); };
+        if self.entries[slot].parent != parent {
+            return Err(ProcessError::NotChild);
+        }
+        let ProcessState::Exited(code) = self.entries[slot].state else {
+            return Err(ProcessError::NotExited);
+        };
         self.entries[slot] = Process::EMPTY;
         self.generations[slot] = self.generations[slot].wrapping_add(1).max(1);
         Ok(code)
@@ -149,7 +194,10 @@ impl ProcessTable {
     }
 
     pub fn active(&self) -> usize {
-        self.entries.iter().filter(|p| !matches!(p.state, ProcessState::Vacant | ProcessState::Reaped)).count()
+        self.entries
+            .iter()
+            .filter(|p| !matches!(p.state, ProcessState::Vacant | ProcessState::Reaped))
+            .count()
     }
 }
 
@@ -182,14 +230,19 @@ mod tests {
         let child = table.reserve(parent, 2).unwrap();
         assert_eq!(table.reap(parent, child), Err(ProcessError::NotExited));
         assert_eq!(table.wait_child(child, parent), Err(ProcessError::NotChild));
-        assert_eq!(table.transition(child, ProcessState::Running), Err(ProcessError::InvalidTransition));
+        assert_eq!(
+            table.transition(child, ProcessState::Running),
+            Err(ProcessError::InvalidTransition)
+        );
     }
 
     #[test]
     fn bounded_capacity_and_accounting() {
         let mut table = ProcessTable::new();
         let mut ids = [0u64; MAX_PROCESSES];
-        for id in &mut ids { *id = table.reserve(0, 1).unwrap(); }
+        for id in &mut ids {
+            *id = table.reserve(0, 1).unwrap();
+        }
         assert_eq!(table.reserve(0, 1), Err(ProcessError::Capacity));
         table.account(ids[0], 4, 2, 10).unwrap();
         let p = table.get(ids[0]).unwrap();
