@@ -4,16 +4,22 @@ Nebula Mobile is an experimental operating-system implementation. **The authorit
 
 **Targets:** AArch64 primary; ARMv7-A compatibility. **Integration platform:** QEMU `virt`.
 
-## Implemented kernel and boot path
+## Implemented kernel foundation
 
 - Rust `no_std` kernel boot for AArch64 and ARMv7-A.
-- FDT discovery for RAM, CPUs, PSCI, GICv2, PL011 and VirtIO-MMIO topology.
-- MMU, physical frame allocator, user/kernel permissions and W^X enforcement.
-- GICv2 interrupt delivery, generic timer and PL011 serial.
-- Fixed-capacity priority scheduler, EL0/PL0 transitions, process IDs, parent-child spawn/wait/reap, bounded IPC, and one private data-page MMAP/MUNMAP.
-- ELF32/ELF64 static executable validation and page-backed PT_LOAD loading. The loader allocates process-private frames, copies file data, zeroes BSS, applies segment permissions and reclaims pages at process exit.
-- Syscall ABI v1, including validated UART writes and a read-only 512-byte VirtIO block-sector syscall.
-- The kernel embeds and executes a separately built Zig init ELF in user mode. Init writes a serial marker, reads the QEMU block test sector through the new syscall, validates its contents and exits.
+- Bounded FDT discovery for RAM banks, reserved regions, CPUs, PSCI, GICv2, PL011 and VirtIO-MMIO topology.
+- Managed frame pool with boot reservations and generational owner-bound leases; process ELF pages are reclaimed through their recorded leases.
+- Per-slot AArch64 and ARMv7 page tables with checked user-image leaf mapping, walking, unmapping, permission updates and translation invalidation.
+- Page-by-page user buffer permission checks and bounded syscall copy-in/copy-out.
+- GICv2 interrupt acknowledgement/EOI, shared interrupt registration, generic timer and monotonic timekeeping foundation.
+- Fixed-capacity priority scheduler, architecture context switching, EL0/PL0 transitions, generation-tagged process IDs, parent-child spawn/wait/reap and bounded IPC.
+- ELF32/ELF64 static executable validation and page-backed PT_LOAD loading, with process-owned frame leases.
+- Syscall ABI v1, including UART writes, process operations, bounded IPC, one-page data mapping and VirtIO block sector read/write entry points.
+- The kernel embeds and executes a separately built Zig init ELF in user mode. Init writes a serial marker and validates a QEMU block-sector read.
+
+## Important kernel limitations
+
+This is not yet a general-purpose or production-ready kernel. Page-table storage is still statically preallocated; dynamic page-table allocation/reclamation, general address-space lifecycle, kernel heap, multi-bank boot mapping and exception-fixup-safe user copies remain incomplete. GICv3 is unsupported. SMP remains disabled.
 
 ## Zig userspace
 
@@ -35,7 +41,7 @@ Zig 0.13.0 is pinned in hosted workflows. Rust 1.88.0 is pinned in `rust-toolcha
 |---|---|
 | PL011 serial | Operational |
 | GICv2 and generic timer | Operational |
-| VirtIO block | Device initialization and sector reads operational; no mounted filesystem or block writes |
+| VirtIO block | Sector reads exercised by boot test; sector write path exists but still needs QEMU write/read-back validation. No mounted filesystem. |
 | VirtIO network | Transport discovery only; no packet I/O driver |
 | VirtIO GPU | Transport discovery only; no display presentation |
 | VirtIO keyboard/mouse | Transport discovery only; no userspace input delivery |
@@ -44,9 +50,7 @@ No physical-device support is claimed.
 
 ## Hosted build and verification
 
-GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The ARM/QEMU workflow builds and verifies deterministic NBI v1 bundles and checks that Zig init performs the QEMU block read.
-
-The user does not need to install development tools locally to review hosted CI evidence.
+GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The current K2–K8 branch extends host tests for frame leases, page-table operations, user permissions, interrupt registration, timekeeping and scheduler wakeup. Check the branch's actual completed workflow runs before treating any new change as validated.
 
 For developers who already have the pinned toolchains:
 
@@ -71,12 +75,6 @@ zig build integration-tests
 
 ## Release engineering
 
-R1–R5 work is tracked on `release/r1-r5-integrated-system`. See:
-- `docs/release/R1-R5-IMPLEMENTATION-REPORT.md`
-- `docs/release/BOOT-TO-USERSPACE.md`
-- `docs/release/SYSTEM-IMAGE-FORMAT.md`
-- `docs/release/SECURITY-HARDENING.md`
-- `docs/release/PERFORMANCE-REPORT.md`
-- `docs/release/RELEASE-READINESS.md`
+R1–R5 work is tracked on `release/r1-r5-integrated-system`. U-series and R-series work is preserved separately and is not modified by the kernel implementation branch.
 
-Nebula Mobile is **not release ready**. Persistent service launch/recovery, a mounted root filesystem, operational network/display/input paths, complete process capabilities, stress/security campaigns and performance baselines remain open release gates.
+Nebula Mobile is **not release ready**. Persistent service launch/recovery, a mounted root filesystem, operational network/display/input paths, complete process capabilities, stress/security campaigns, performance baselines and physical-device qualification remain open release gates.
