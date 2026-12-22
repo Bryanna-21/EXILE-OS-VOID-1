@@ -124,6 +124,56 @@ u_ipc_child:
     SYS     3
     b       .
 
+.global u_mmap_parent
+u_mmap_parent:
+    SYS     11
+    mov     x19, x0
+    mov     x9, #-1
+    cmp     x19, x9
+    b.eq    8f
+    mov     w9, #90
+    strb    w9, [x19]
+    SYS     10
+    mov     x20, x0
+    adr     x0, u_mmap_child
+    mov     x1, x20
+    SYS     6
+    cbz     x0, 8f
+    mov     x21, x0
+1:  mov     x0, x21
+    SYS     7
+    cbz     x0, 1b
+    lsr     x9, x0, #32
+    cmp     x9, #1
+    b.ne    8f
+    cbnz    w0, 8f
+    ldrb    w9, [x19]
+    cmp     w9, #90
+    b.ne    8f
+    SYS     12
+    cbnz    x0, 8f
+    mov     x0, #0
+    SYS     3
+    b       .
+u_mmap_child:
+    SYS     11
+    mov     x19, x0
+    mov     x9, #-1
+    cmp     x19, x9
+    b.eq    8f
+    ldrb    w9, [x19]
+    cbnz    w9, 8f
+    mov     w9, #51
+    strb    w9, [x19]
+    SYS     12
+    cbnz    x0, 8f
+    mov     x0, #0
+    SYS     3
+    b       .
+8:  mov     x0, #1
+    SYS     3
+    b       .
+
 .global u_read_kernel
 u_read_kernel:          // x0 = kernel address
     ldr     x1, [x0]
