@@ -236,7 +236,10 @@ pub fn user_stack(slot: usize) -> (u64, u64) {
     (base, base + PAGE)
 }
 pub fn user_data_window() -> (u64, u64) {
-    (sym(&raw const __user_data_start), sym(&raw const __user_data_end))
+    (
+        sym(&raw const __user_data_start),
+        sym(&raw const __user_data_end),
+    )
 }
 
 pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
@@ -258,7 +261,13 @@ pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
         } else {
             spaces[slot].l3.0[index] = 0;
         }
-        asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+        asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack)
+        );
         if !enabled {
             core::ptr::write_bytes(backing, 0, PAGE as usize);
         }
