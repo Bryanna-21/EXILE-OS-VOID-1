@@ -83,5 +83,5 @@ test "surface clips rectangles, validates pixels and blits" {
     var other_pixels: [4]u32 = .{ 1, 2, 3, 4 };
     var other = try Surface.init(&other_pixels, 2, 2, 2, .argb8888);
     s.blit(&other, 6, 2);
-    try t.expectEqual(@as(u32, 3), pixels[22]);
+    try t.expectEqual(@as(u32, 3), pixels[30]);
 }
