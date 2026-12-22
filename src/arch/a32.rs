@@ -10,6 +10,58 @@ use nebula_core::sched::MAX_THREADS;
 
 global_asm!(include_str!("a32_boot.S"), options(raw));
 global_asm!(include_str!("a32_user.S"), options(raw));
+global_asm!(
+    r#"
+    .syntax unified
+    .arch armv7-a
+    .arm
+    .section .text.uaccess, "ax"
+    .balign 4
+    .global __uaccess_copy_from_start
+    .global __uaccess_copy_from_fixup
+    .global __uaccess_copy_from_end
+__uaccess_copy_from_start:
+    push {r4, r5, lr}
+    mov r4, #0
+.Luaccess_from_loop:
+    cmp r4, r2
+    bhs .Luaccess_from_done
+    ldrb r5, [r1, r4]
+    strb r5, [r0, r4]
+    add r4, r4, #1
+    b .Luaccess_from_loop
+.Luaccess_from_done:
+    mov r0, r4
+    pop {r4, r5, pc}
+__uaccess_copy_from_fixup:
+    mov r0, r4
+    pop {r4, r5, pc}
+__uaccess_copy_from_end:
+
+    .balign 4
+    .global __uaccess_copy_to_start
+    .global __uaccess_copy_to_fixup
+    .global __uaccess_copy_to_end
+__uaccess_copy_to_start:
+    push {r4, r5, lr}
+    mov r4, #0
+.Luaccess_to_loop:
+    cmp r4, r2
+    bhs .Luaccess_to_done
+    ldrb r5, [r1, r4]
+    strb r5, [r0, r4]
+    add r4, r4, #1
+    b .Luaccess_to_loop
+.Luaccess_to_done:
+    mov r0, r4
+    pop {r4, r5, pc}
+__uaccess_copy_to_fixup:
+    mov r0, r4
+    pop {r4, r5, pc}
+__uaccess_copy_to_end:
+    .previous
+    "#,
+);
 
 pub const NAME: &str = "ARMv7-A";
 pub const FRAME_BYTES: usize = 72;
@@ -112,7 +164,61 @@ pub extern "C" fn trap_entry(f: *mut Frame, kind: usize) -> *mut Frame {
     };
     // SAFETY: f is the frame the vector stub just pushed.
     let from_user = unsafe { (*f).cpsr } & 0x1f == 0x10;
+    // Unexpected faults in the copy loops are recoverable; unrelated kernel faults
+    // continue through the normal fatal-kernel path.
+    if !from_user && matches!(&ev, Event::Fault(_)) {
+        // SAFETY: f points to the exception frame saved by the vector stub.
+        if unsafe { recover_uaccess_fault(&mut *f) } {
+            return f;
+        }
+    }
     crate::kernel::on_trap(f, ev, from_user)
+}
+
+unsafe extern "C" {
+    fn __uaccess_copy_from_start(dst: *mut u8, src: *const u8, len: usize) -> usize;
+    fn __uaccess_copy_to_start(dst: *mut u8, src: *const u8, len: usize) -> usize;
+    static __uaccess_copy_from_end: u8;
+    static __uaccess_copy_from_fixup: u8;
+    static __uaccess_copy_to_end: u8;
+    static __uaccess_copy_to_fixup: u8;
+}
+
+/// Copy at SVC while recovering only data aborts in the dedicated copy loop.
+/// Returns the successfully copied prefix length.
+///
+/// # Safety
+/// The kernel destination/source pointer must be valid for len bytes.
+pub unsafe fn copy_from_user(dst: *mut u8, src: *const u8, len: usize) -> usize {
+    // SAFETY: the assembly routine preserves callee-saved registers and returns its
+    // successfully copied prefix through a dedicated exception fixup.
+    unsafe { __uaccess_copy_from_start(dst, src, len) }
+}
+
+/// Copy into user memory and return the successfully copied prefix length.
+///
+/// # Safety
+/// The kernel source pointer must be valid for len bytes.
+pub unsafe fn copy_to_user(dst: *mut u8, src: *const u8, len: usize) -> usize {
+    // SAFETY: see copy_from_user.
+    unsafe { __uaccess_copy_to_start(dst, src, len) }
+}
+
+unsafe fn recover_uaccess_fault(frame: &mut Frame) -> bool {
+    let pc = frame.pc as usize;
+    let from_start = __uaccess_copy_from_start as usize;
+    let from_end = core::ptr::addr_of!(__uaccess_copy_from_end) as usize;
+    let to_start = __uaccess_copy_to_start as usize;
+    let to_end = core::ptr::addr_of!(__uaccess_copy_to_end) as usize;
+    if (from_start..from_end).contains(&pc) {
+        frame.pc = core::ptr::addr_of!(__uaccess_copy_from_fixup) as usize as u32;
+        true
+    } else if (to_start..to_end).contains(&pc) {
+        frame.pc = core::ptr::addr_of!(__uaccess_copy_to_fixup) as usize as u32;
+        true
+    } else {
+        false
+    }
 }
 
 pub fn privilege() -> u64 {
