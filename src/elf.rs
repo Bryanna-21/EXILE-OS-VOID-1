@@ -330,7 +330,7 @@ mod tests {
         b[16..18].copy_from_slice(&2u16.to_le_bytes());
         b[18..20].copy_from_slice(&183u16.to_le_bytes());
         b[20..24].copy_from_slice(&1u32.to_le_bytes());
-        b[24..32].copy_from_slice(&0x4001_0000u64.to_le_bytes());
+        b[24..32].copy_from_slice(&0x6001_0000u64.to_le_bytes());
         b[32..40].copy_from_slice(&64u64.to_le_bytes());
         b[52..54].copy_from_slice(&64u16.to_le_bytes());
         b[54..56].copy_from_slice(&56u16.to_le_bytes());
@@ -338,7 +338,7 @@ mod tests {
         b[64..68].copy_from_slice(&1u32.to_le_bytes());
         b[68..72].copy_from_slice(&5u32.to_le_bytes());
         b[72..80].copy_from_slice(&0x78u64.to_le_bytes());
-        b[80..88].copy_from_slice(&0x4001_0000u64.to_le_bytes());
+        b[80..88].copy_from_slice(&0x6001_0000u64.to_le_bytes());
         b[96..104].copy_from_slice(&4u64.to_le_bytes());
         b[104..112].copy_from_slice(&8u64.to_le_bytes());
         b[112..120].copy_from_slice(&1u64.to_le_bytes());
@@ -352,14 +352,14 @@ mod tests {
         b[16..18].copy_from_slice(&2u16.to_le_bytes());
         b[18..20].copy_from_slice(&40u16.to_le_bytes());
         b[20..24].copy_from_slice(&1u32.to_le_bytes());
-        b[24..28].copy_from_slice(&0x4001_0000u32.to_le_bytes());
+        b[24..28].copy_from_slice(&0x6001_0000u32.to_le_bytes());
         b[28..32].copy_from_slice(&52u32.to_le_bytes());
         b[40..42].copy_from_slice(&52u16.to_le_bytes());
         b[42..44].copy_from_slice(&32u16.to_le_bytes());
         b[44..46].copy_from_slice(&1u16.to_le_bytes());
         b[52..56].copy_from_slice(&1u32.to_le_bytes());
         b[56..60].copy_from_slice(&84u32.to_le_bytes());
-        b[60..64].copy_from_slice(&0x4001_0000u32.to_le_bytes());
+        b[60..64].copy_from_slice(&0x6001_0000u32.to_le_bytes());
         b[68..72].copy_from_slice(&4u32.to_le_bytes());
         b[72..76].copy_from_slice(&8u32.to_le_bytes());
         b[76..80].copy_from_slice(&5u32.to_le_bytes());
@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn accepts_static_arm32_load_image() {
         let plan = validate(&arm_fixture(), Machine::Arm).unwrap();
-        assert_eq!(plan.entry, 0x4001_0000);
+        assert_eq!(plan.entry, 0x6001_0000);
         assert_eq!(plan.segment_count, 1);
         assert_eq!(plan.iter().next().unwrap().memory.len(), 8);
     }
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn accepts_static_aarch64_load_image() {
         let plan = validate(&a64_fixture(), Machine::Aarch64).unwrap();
-        assert_eq!(plan.entry, 0x4001_0000);
+        assert_eq!(plan.entry, 0x6001_0000);
         assert_eq!(plan.segment_count, 1);
         assert_eq!(plan.iter().next().unwrap().memory.len(), 8);
     }
@@ -389,7 +389,7 @@ mod tests {
         let b = a64_fixture();
         assert_eq!(validate(&b, Machine::Arm), Err(ElfError::WrongMachine));
         let mut bad = b;
-        bad[24..32].copy_from_slice(&0x4002_0000u64.to_le_bytes());
+        bad[24..32].copy_from_slice(&0x6002_0000u64.to_le_bytes());
         assert_eq!(
             validate(&bad, Machine::Aarch64),
             Err(ElfError::EntryNotExecutable)
@@ -428,7 +428,7 @@ mod tests {
         image[0x78..0x7c].copy_from_slice(&[1, 2, 3, 4]);
         let plan = validate(&image, Machine::Aarch64).unwrap();
         let mut memory = [0xa5u8; 8];
-        load_into(&image, &plan, 0x4001_0000, &mut memory).unwrap();
+        load_into(&image, &plan, 0x6001_0000, &mut memory).unwrap();
         assert_eq!(&memory[..4], &[1, 2, 3, 4]);
         assert_eq!(&memory[4..], &[0, 0, 0, 0]);
     }
@@ -439,7 +439,7 @@ mod tests {
         let plan = validate(&image, Machine::Aarch64).unwrap();
         let mut memory = [0u8; 4];
         assert_eq!(
-            load_into(&image, &plan, 0x4001_0000, &mut memory),
+            load_into(&image, &plan, 0x6001_0000, &mut memory),
             Err(ElfError::SegmentOutOfRange)
         );
     }
