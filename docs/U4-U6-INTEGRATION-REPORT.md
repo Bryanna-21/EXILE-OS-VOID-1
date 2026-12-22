@@ -39,4 +39,4 @@ The QEMU result validates the existing Rust kernel boot and self-test suite only
 
 ## Test scope
 
-The `platform-tests` target runs host tests for registry/service lifecycle and dependencies, U3 block binding foundations, graphics surfaces/display/window composition, and input event validation/routing. Cross-architecture CI additionally compiles the existing freestanding U1 userspace for AArch64 and ARMv7-A. Those builds do not establish physical hardware support.
+The `platform-tests` target runs host tests for registry/service lifecycle and dependencies, graphics surfaces/display/window composition, and input event validation/routing. The same hosted workflow separately runs the existing U3 storage/VFS/configuration tests. Cross-architecture CI additionally compiles the existing freestanding U1 userspace for AArch64 and ARMv7-A. Those builds do not establish physical hardware support.
