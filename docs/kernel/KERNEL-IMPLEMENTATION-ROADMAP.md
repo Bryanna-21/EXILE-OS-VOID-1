@@ -12,7 +12,7 @@ K1 and its FDT/boot-contract hardening are present in the verified main baseline
 ## K2 — Dynamic memory management (partially implemented)
 
 Implemented in this branch:
-- Managed frame-pool reservations and usable-page membership.
+- Managed frame-pool reservations and usable-page membership, with a separate 2,048-entry static owner-lease store.
 - Generational owner-bound frame leases, including shared lease lifetime and final-release reclamation.
 - Process ELF frames allocated/released through owner leases.
 - Checked AArch64 and ARMv7-A leaf mapping, walk, unmap and permission-update helpers, wired into user ELF page mapping with TLB invalidation.
@@ -64,6 +64,6 @@ See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 
 ## CI and branch policy
 
-Every milestone must pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
+Latest validation on `9837a21aefca475c1f9e25581c1375c2de6dedd8`: Host `51146523440`, Quality `51146523465`, ARM build/QEMU `51146523442`, Zig userspace U1 `51146523448` all passed. Every subsequent code milestone must also pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
 
 Keep K2/K3 contracts compatible, then validate K4 before widening K5/K6 integration. Do not enable SMP. Do not merge without explicit user authorization. Preserve the existing U-series/R-series work and report only tested functionality.
