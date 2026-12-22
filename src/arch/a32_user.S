@@ -152,8 +152,8 @@ u_mmap_parent:
     SYS     6
     cmp     r0, #0
     beq     8f
-    mov     r7, r0
-1:  mov     r0, r7
+    mov     r8, r0
+1:  mov     r0, r8
     SYS     7
     cmp     r0, #0
     bne     2f
