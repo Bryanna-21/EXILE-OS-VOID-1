@@ -10,17 +10,17 @@ pub const Surface = struct {
 
     pub fn init(pixels: []u32, width: u32, height: u32, stride: u32, format: PixelFormat) Error!Surface {
         if (width == 0 or height == 0 or stride < width) return error.InvalidDimensions;
-        const required = std.math.mul(usize, stride, height) catch return error.InvalidDimensions;
+        const required = std.math.mul(usize, @intCast(stride), @intCast(height)) catch return error.InvalidDimensions;
         if (pixels.len < required) return error.BufferTooSmall;
         return .{ .pixels = pixels, .width = width, .height = height, .stride = stride, .format = format };
     }
 
     pub fn clear(self: *Surface, color: u32) void {
-        for (0..self.height) |y| @memset(self.pixels[y * self.stride .. y * self.stride + self.width], normalize(self.format, color));
+        for (0..self.height) |y| @memset(self.pixels[y * @as(usize, self.stride) .. y * @as(usize, self.stride) + self.width], normalize(self.format, color));
     }
 
     pub fn pixel(self: *Surface, x: i32, y: i32, color: u32) Error!void {
-        if (x < 0 or y < 0 or x >= self.width or y >= self.height) return error.OutOfBounds;
+        if (x < 0 or y < 0 or @as(i64, x) >= self.width or @as(i64, y) >= self.height) return error.OutOfBounds;
         self.pixels[@as(usize, @intCast(y)) * self.stride + @as(usize, @intCast(x))] = normalize(self.format, color);
     }
 
@@ -33,18 +33,18 @@ pub const Surface = struct {
         if (left >= right or top >= bottom) return;
         const c = normalize(self.format, color);
         for (@as(usize, @intCast(top))..@as(usize, @intCast(bottom))) |row|
-            @memset(self.pixels[row * self.stride + @as(usize, @intCast(left)) .. row * self.stride + @as(usize, @intCast(right))], c);
+            @memset(self.pixels[row * @as(usize, self.stride) + @as(usize, @intCast(left)) .. row * self.stride + @as(usize, @intCast(right))], c);
     }
 
     pub fn blit(self: *Surface, source: *const Surface, dst_x: i32, dst_y: i32) void {
         for (0..source.height) |sy| {
             const dy = @as(i64, dst_y) + @as(i64, @intCast(sy));
-            if (dy < 0 or dy >= self.height) continue;
+            if (dy < 0 or dy >= @as(i64, self.height)) continue;
             for (0..source.width) |sx| {
                 const dx = @as(i64, dst_x) + @as(i64, @intCast(sx));
-                if (dx < 0 or dx >= self.width) continue;
+                if (dx < 0 or dx >= @as(i64, self.width)) continue;
                 const src = source.pixels[sy * source.stride + sx];
-                self.pixels[@as(usize, @intCast(dy)) * self.stride + @as(usize, @intCast(dx))] = normalize(self.format, src);
+                self.pixels[@as(usize, @intCast(dy)) * @as(usize, self.stride) + @as(usize, @intCast(dx))] = normalize(self.format, src);
             }
         }
     }
