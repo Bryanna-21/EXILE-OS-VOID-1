@@ -198,7 +198,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                     device.irq
                 );
                 if let crate::virtio::DeviceKind::Block = found.kind {
-                    match crate::virtio_blk::initialize(found.base, found.size) {
+                    match crate::virtio_blk::initialize(found.base, device.size) {
                         Ok(capacity) => {
                             let mut sector = [0u8; 512];
                             const MARKER: &[u8] = b"NEBULA-VIRTIO-BLOCK-OK";
