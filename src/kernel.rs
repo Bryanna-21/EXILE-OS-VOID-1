@@ -1051,6 +1051,57 @@ fn writable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 2] {
     ranges
 }
 
+fn user_buffer_valid(
+    slot: usize,
+    address: u64,
+    length: u64,
+    write: bool,
+    allowed: &[(u64, u64)],
+) -> bool {
+    uaccess::range_ok_limit(address, length, allowed, length)
+        && arch::user_range_access_ok(slot, address, length, write)
+}
+
+fn copy_from_user(
+    slot: usize,
+    address: u64,
+    output: &mut [u8],
+    allowed: &[(u64, u64)],
+) -> bool {
+    let Ok(length) = u64::try_from(output.len()) else {
+        return false;
+    };
+    if !user_buffer_valid(slot, address, length, false, allowed) {
+        return false;
+    }
+    // SAFETY: every covered leaf was walked and checked readable while the single-CPU
+    // kernel lock prevents address-space mutation; output is a valid kernel slice.
+    unsafe {
+        core::ptr::copy_nonoverlapping(address as *const u8, output.as_mut_ptr(), output.len());
+    }
+    true
+}
+
+fn copy_to_user(
+    slot: usize,
+    address: u64,
+    input: &[u8],
+    allowed: &[(u64, u64)],
+) -> bool {
+    let Ok(length) = u64::try_from(input.len()) else {
+        return false;
+    };
+    if !user_buffer_valid(slot, address, length, true, allowed) {
+        return false;
+    }
+    // SAFETY: every covered leaf was walked and checked writable while the single-CPU
+    // kernel lock prevents address-space mutation; input is a valid kernel slice.
+    unsafe {
+        core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
+    }
+    true
+}
+
 fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
     let (n, a0, a1) = fr.syscall_args();
     if n == SYS_ABI_VERSION {
@@ -1168,7 +1219,8 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             a0,
             a1
         );
-        if !uaccess::range_ok_limit(a1, sector_bytes, &writable_user_ranges(slot), sector_bytes) {
+        let writable = writable_user_ranges(slot);
+        if !user_buffer_valid(slot, a1, sector_bytes, true, &writable) {
             kprintln!("syscall: block-read rejected user range");
             fr.set_ret(ERR);
             return f;
@@ -1177,16 +1229,11 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let read = locked(|| crate::virtio_blk::read_sector(a0, &mut sector));
         if read.is_ok() {
             kprintln!("syscall: block-read completed");
-            // SAFETY: the full 512-byte destination was validated against this process's
-            // writable mappings above; the temporary sector buffer is kernel-owned.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    sector.as_ptr(),
-                    a1 as usize as *mut u8,
-                    sector.len(),
-                );
-            }
-            fr.set_ret(sector_bytes);
+            fr.set_ret(if copy_to_user(slot, a1, &sector, &writable) {
+                sector_bytes
+            } else {
+                ERR
+            });
         } else {
             kprintln!("syscall: block-read failed: {:?}", read.err());
             fr.set_ret(ERR);
@@ -1202,16 +1249,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let slot = sched().current;
         let sector_bytes = 512u64;
         let allowed = readable_user_ranges(slot);
-        if !uaccess::range_ok_limit(a1, sector_bytes, &allowed, sector_bytes) {
+        let mut sector = [0u8; 512];
+        if !copy_from_user(slot, a1, &mut sector, &allowed) {
             fr.set_ret(ERR);
             return f;
-        }
-        let mut sector = [0u8; 512];
-        // SAFETY: the full source range was validated against this process's readable mappings.
-        unsafe {
-            for (index, byte) in sector.iter_mut().enumerate() {
-                *byte = core::ptr::read_volatile((a1 as usize + index) as *const u8);
-            }
         }
         let written = locked(|| crate::virtio_blk::write_sector(a0, &sector));
         fr.set_ret(if written.is_ok() { sector_bytes } else { ERR });
@@ -1225,13 +1266,22 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let allowed = readable_user_ranges(slot);
-        let size = core::mem::size_of::<UserIpcMessage>() as u64;
-        if !uaccess::range_ok(a1, size, &allowed) {
+        let size = core::mem::size_of::<UserIpcMessage>();
+        let mut message = UserIpcMessage {
+            len: 0,
+            bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
+        };
+        // SAFETY: message is a valid, writable kernel object for the duration of the copy.
+        let message_bytes = unsafe {
+            core::slice::from_raw_parts_mut(
+                (&mut message as *mut UserIpcMessage).cast::<u8>(),
+                size,
+            )
+        };
+        if !copy_from_user(slot, a1, message_bytes, &allowed) {
             fr.set_ret(ERR);
             return f;
         }
-        // SAFETY: the complete fixed-size message lies inside a readable user mapping.
-        let message = unsafe { core::ptr::read_unaligned(a1 as usize as *const UserIpcMessage) };
         if message.len == 0 || message.len as usize > message.bytes.len() {
             fr.set_ret(ERR);
         } else if send_message(slot, a0, &message.bytes[..message.len as usize]) {
@@ -1247,8 +1297,9 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let slot = sched().current;
-        let size = core::mem::size_of::<UserIpcMessage>() as u64;
-        if !uaccess::range_ok(a0, size, &writable_user_ranges(slot)) {
+        let writable = writable_user_ranges(slot);
+        let size = core::mem::size_of::<UserIpcMessage>();
+        if !user_buffer_valid(slot, a0, size as u64, true, &writable) {
             fr.set_ret(ERR);
             return f;
         }
@@ -1258,11 +1309,18 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
             };
             user_message.bytes[..message.len as usize].copy_from_slice(message.payload());
-            // SAFETY: the complete destination lies inside this process's writable stack page.
-            unsafe {
-                core::ptr::write_unaligned(a0 as usize as *mut UserIpcMessage, user_message);
-            }
-            fr.set_ret(message.len as u64);
+            // SAFETY: user_message is a valid kernel object for the duration of the copy.
+            let message_bytes = unsafe {
+                core::slice::from_raw_parts(
+                    (&user_message as *const UserIpcMessage).cast::<u8>(),
+                    size,
+                )
+            };
+            fr.set_ret(if copy_to_user(slot, a0, message_bytes, &writable) {
+                message.len as u64
+            } else {
+                ERR
+            });
         } else {
             fr.set_ret(0);
             return reschedule(f);
@@ -1302,15 +1360,18 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         SYS_WRITE => {
             let allowed = readable_user_ranges(s.current);
-            if from_user && uaccess::range_ok(a0, a1, &allowed) {
-                for i in 0..a1 {
-                    // SAFETY: the whole range was validated against the caller's mappings.
-                    let b = unsafe { core::ptr::read_volatile((a0 + i) as usize as *const u8) };
-                    if b == b'\n' {
+            let mut buffer = [0u8; uaccess::MAX_WRITE as usize];
+            let length = usize::try_from(a1).unwrap_or(usize::MAX);
+            if from_user
+                && length <= buffer.len()
+                && copy_from_user(s.current, a0, &mut buffer[..length], &allowed)
+            {
+                for b in &buffer[..length] {
+                    if *b == b'\n' {
                         virt::uart_put(b'\r');
                     }
-                    virt::uart_put(if b == b'\n' || (0x20..0x7f).contains(&b) {
-                        b
+                    virt::uart_put(if *b == b'\n' || (0x20..0x7f).contains(b) {
+                        *b
                     } else {
                         b'?'
                     });
