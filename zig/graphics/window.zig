@@ -40,6 +40,20 @@ pub const Manager = struct {
         self.focused_id = id;
     }
 
+    pub fn setVisible(self: *Manager, id: u16, visible: bool) Error!void {
+        for (&self.windows) |*slot| if (slot.*) |*window| {
+            if (window.id == id) {
+                window.visible = visible;
+                if (!visible and self.focused_id == id) {
+                    window.focused = false;
+                    self.focused_id = null;
+                }
+                return;
+            }
+        };
+        return error.InvalidWindow;
+    }
+
     pub fn move(self: *Manager, id: u16, x: i32, y: i32) Error!void {
         for (&self.windows) |*slot| if (slot.*) |*w| {
             if (w.id == id) {
@@ -79,8 +93,7 @@ pub const Manager = struct {
                 for (0..@as(usize, w.width)) |col| {
                     const dx = @as(i64, w.x) + @as(i64, @intCast(col));
                     if (dx < 0 or dx >= @as(i64, target.width)) continue;
-                    target.pixels[@as(usize, @intCast(dy)) * @as(usize, target.stride) + @as(usize, @intCast(dx))] =
-                        w.surface.pixels[row * @as(usize, w.surface.stride) + col];
+                    target.pixel(@intCast(dx), @intCast(dy), w.surface.pixels[row * @as(usize, w.surface.stride) + col]) catch {};
                 }
             }
         };
@@ -103,5 +116,9 @@ test "window lifecycle focus and composition" {
     wm.compose(&out, 0);
     try t.expectEqual(@as(u32, 0x00ff0000), out_mem[0]);
     try t.expectEqual(@as(u32, 0x0000ff00), out_mem[5]);
+    try wm.setVisible(wb, false);
+    try t.expectEqual(@as(?u16, null), wm.focused_id);
+    wm.compose(&out, 0);
+    try t.expectEqual(@as(u32, 0x00ff0000), out_mem[5]);
     try wm.close(wa);
 }
