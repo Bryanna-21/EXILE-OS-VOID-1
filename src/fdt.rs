@@ -17,6 +17,7 @@ pub enum FdtError {
     BadNesting,
     TooManyRegions,
     AddressOverflow,
+    TooManyCpus,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -36,6 +37,7 @@ pub enum GicKind {
 pub const MAX_VIRTIO_MMIO: usize = 8;
 pub const MAX_MEMORY_BANKS: usize = 8;
 pub const MAX_RESERVED_REGIONS: usize = 32;
+pub const MAX_CPUS: usize = 8;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct MemoryRegion { pub base: u64, pub size: u64 }
@@ -60,6 +62,8 @@ pub struct BootInfo {
     pub reserved_regions: [Option<MemoryRegion>; MAX_RESERVED_REGIONS],
     pub reserved_count: usize,
     pub cpus: u32,
+    pub cpu_hardware_ids: [Option<u64>; MAX_CPUS],
+    pub cpu_id_count: usize,
     pub psci: PsciConduit,
     pub gic: GicKind,
     pub uart_base: Option<u64>,
@@ -215,6 +219,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut memory_count = 0usize;
     let mut mem: Option<(u64, u64)> = None;
     let mut cpus = 0u32;
+    let mut cpu_hardware_ids = [None; MAX_CPUS];
+    let mut cpu_id_count = 0usize;
+    let mut cpu_addr_cells = 1u32;
     let mut psci = PsciConduit::Absent;
     let mut gic = GicKind::None;
     let mut uart_base = None;
@@ -343,6 +350,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                         root_size_cells = size_cells;
                     }
+                } else if depth == 2 && top == Top::Cpus {
+                    if pname == b"#address-cells" {
+                        cpu_addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    }
                 } else if depth == 2 && top == Top::Soc {
                     if pname == b"#address-cells" {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
@@ -367,6 +378,14 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             device.enabled = data == b"okay\0" || data == b"ok\0";
                         }
                         _ => {}
+                    }
+                } else if depth == 3 && top == Top::Cpus {
+                    if pname == b"reg" {
+                        let (hardware_id, used) = cells(data, cpu_addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        if used != data.len() { return Err(FdtError::BadMemoryReg); }
+                        if cpu_id_count == MAX_CPUS { return Err(FdtError::TooManyCpus); }
+                        cpu_hardware_ids[cpu_id_count] = Some(hardware_id);
+                        cpu_id_count += 1;
                     }
                 } else if depth == 2 || (depth == 3 && top == Top::Device) {
                     match (top, pname) {
@@ -480,6 +499,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         reserved_regions,
         reserved_count,
         cpus,
+        cpu_hardware_ids,
+        cpu_id_count,
         psci,
         gic,
         uart_base,
