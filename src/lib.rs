@@ -5,6 +5,7 @@ pub mod boot;
 pub mod elf;
 pub mod fdt;
 pub mod frame;
+pub mod frame_pool;
 pub mod fs;
 pub mod handles;
 pub mod ipc;
