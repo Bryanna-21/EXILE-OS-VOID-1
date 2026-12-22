@@ -2,7 +2,7 @@
 use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use nebula_core::boot::{AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel};
+use nebula_core::boot::{AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel, MemoryHandoff, RegionKind};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::{FrameAlloc, PAGE};
@@ -186,9 +186,8 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if handoff.validate_level().is_err() {
         fatal("unsupported architecture boot level");
     }
-    if handoff.validate_dtb(ram, image).is_err() {
-        fatal("device tree range rejected");
-    }
+    let dtb_range = handoff.validate_dtb(ram, image)
+        .unwrap_or_else(|_| fatal("device tree range rejected"));
     // SAFETY: BootHandoff checked alignment, RAM containment, bounded size and image overlap.
     let blob = unsafe { core::slice::from_raw_parts(dtb_ptr as *const u8, total as usize) };
     let info = match fdt::parse(blob) {
@@ -198,6 +197,27 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             fatal("device tree rejected");
         }
     };
+    let mut memory_map = MemoryHandoff::new();
+    for bank in info.memory_banks.iter().flatten() {
+        if memory_map.push(bank.base, bank.size, RegionKind::UsableRam).is_err() {
+            fatal("overlapping or invalid RAM banks in device tree");
+        }
+    }
+    for reserved in info.reserved_regions.iter().flatten() {
+        if memory_map.push(reserved.base, reserved.size, RegionKind::ReservedRam).is_err() {
+            fatal("reserved-memory range conflicts with RAM topology");
+        }
+    }
+    if memory_map.push(image.start, image.end - image.start, RegionKind::KernelImage).is_err()
+        || memory_map.push(dtb_range.start, dtb_range.end - dtb_range.start, RegionKind::DeviceTree).is_err()
+    {
+        fatal("kernel image or DTB conflicts with reserved memory");
+    }
+    if !memory_map.is_in_ram(image) || !memory_map.is_in_ram(dtb_range)
+        || memory_map.is_usable(image) || memory_map.is_usable(dtb_range)
+    {
+        fatal("boot-owned memory was not safely classified");
+    }
     let mut cpu_topology = CpuTopology::new(arch::hardware_cpu_id());
     for hardware_id in info.cpu_hardware_ids.iter().flatten().copied() {
         if hardware_id != arch::hardware_cpu_id()
