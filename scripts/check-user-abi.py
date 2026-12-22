@@ -17,6 +17,8 @@ pairs = {
     "SYS_SEND": 8,
     "SYS_RECV": 9,
     "SYS_GETPID": 10,
+    "SYS_MMAP": 11,
+    "SYS_MUNMAP": 12,
     "SYS_ABI_VERSION": 0,
 }
 for name, expected in pairs.items():
