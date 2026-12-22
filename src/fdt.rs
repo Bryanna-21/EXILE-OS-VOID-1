@@ -530,7 +530,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             }
                         }
                         (Top::Device, b"compatible") => {
-                            if !valid_string_list(data) { return Err(FdtError::BadHeader); }
+                            if !valid_string_list(data) {
+                                return Err(FdtError::BadHeader);
+                            }
                             if has_compat(data, b"arm,pl011") {
                                 device.kind = Some(DeviceKind::Pl011);
                             } else if has_compat(data, b"virtio,mmio") {
