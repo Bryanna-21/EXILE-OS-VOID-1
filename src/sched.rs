@@ -102,7 +102,7 @@ impl Scheduler {
     }
 
     pub fn ready_count(&self) -> usize {
-        self.threads
+        self.threads[1..]
             .iter()
             .filter(|thread| thread.state == State::Ready)
             .count()
