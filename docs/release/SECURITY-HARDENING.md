@@ -1,24 +1,23 @@
 # Security Hardening
 
-## Existing controls
+## Implemented controls
 
-- Rust `no_std` kernel remains authoritative.
-- AArch64 and ARMv7-A MMU setup separates privileged and user access for current mappings.
-- Each user process can map one private 4 KiB data page at a fixed virtual window; mappings are absent by default, isolated by per-slot backing pages, zeroed on map/unmap and TLB-invalidated. QEMU tests verify that access after unmapping faults only the offending child.
-- Kernel text/rodata protection and W^X checks are exercised by QEMU self-tests.
-- User-mode faults terminate the offending user task rather than the kernel.
-- UART write validates user pointer ranges and caps writes.
-- New IPC is fixed-capacity, validates source/destination user buffers and restricts communication to parent/child process relationships.
-- ELF validation rejects malformed bounds, unsupported dynamic/TLS program headers, overlapping segments and writable-executable load segments.
+- Rust remains the authoritative kernel; Zig runs at user privilege.
+- AArch64 and ARMv7-A page-table policies separate kernel and user mappings and enforce W^X.
+- ELF loader validates architecture, file and memory ranges, alignment, entry point, segment overlap and writable-executable segments before mapping.
+- ELF image pages are allocated per process, populated by the kernel, and reclaimed on process exit.
+- User faults terminate the offending task and are contained by the supervisor.
+- User pointer checks reject overflow and ranges outside the calling process's readable or writable mappings.
+- IPC is bounded and limited to parent/child process relationships.
+- Syscall 13 validates a complete 512-byte writable userspace destination and copies data from a kernel-owned sector buffer; userspace never receives the driver's DMA buffer address.
+- VirtIO block requests are serialized on the current single-core polling driver.
 
-## Remaining hardening
+## Remaining security work
 
-- ELF validation is not yet connected to a page-backed loader.
-- Dynamic per-process mappings, ASIDs and address-space teardown are incomplete.
-- No guard pages or kernel stack canaries.
-- No capability/handle table or complete syscall argument policy.
-- Process identifiers are kernel-managed, but a full process table and orphan/reparent semantics are absent.
-- No service privilege separation or application permission enforcement.
-- No fuzzing campaign or independent security review.
+- General dynamic virtual-memory mappings and address-space teardown.
+- Capability/handle table and application permission enforcement.
+- Persistent service privilege separation and process supervision.
+- Block writes and asynchronous/concurrent DMA ownership.
+- Guard pages, stack canaries, broad fuzzing, fault-injection campaigns and independent review.
 
-The current controls are not a security certification.
+These controls are an engineering baseline, not a security certification.
