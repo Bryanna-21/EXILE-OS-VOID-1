@@ -18,6 +18,7 @@ static mut XPROBE: [u32; 2] = [arch::RETURN_INSN, arch::RETURN_INSN];
 unsafe extern "C" {
     fn u_hello();
     fn u_spawn_wait();
+    fn u_ipc_parent();
     fn u_read_kernel();
     fn u_write_text();
     fn u_peek_peer();
@@ -228,6 +229,12 @@ fn user_mode() {
     run_user(
         "user process spawns, waits for, and reaps its child",
         u_spawn_wait,
+        0,
+        EXITED,
+    );
+    run_user(
+        "user processes exchange bounded parent-child IPC messages",
+        u_ipc_parent,
         0,
         EXITED,
     );
