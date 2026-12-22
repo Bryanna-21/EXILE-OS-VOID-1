@@ -47,6 +47,9 @@ impl MemoryRegion {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct InterruptController { pub phandle: u32, pub interrupt_cells: u32 }
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct VirtioMmio {
     pub base: u64,
     pub size: u64,
@@ -66,6 +69,7 @@ pub struct BootInfo {
     pub cpu_id_count: usize,
     pub psci: PsciConduit,
     pub gic: GicKind,
+    pub interrupt_controller: Option<InterruptController>,
     pub uart_base: Option<u64>,
     pub virtio: [Option<VirtioMmio>; MAX_VIRTIO_MMIO],
     pub virtio_count: usize,
@@ -224,6 +228,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut cpu_addr_cells = 1u32;
     let mut psci = PsciConduit::Absent;
     let mut gic = GicKind::None;
+    let mut gic_phandle = None;
+    let mut gic_interrupt_cells = None;
     let mut uart_base = None;
     let mut virtio = [None; MAX_VIRTIO_MMIO];
     let mut virtio_count = 0usize;
@@ -415,6 +421,12 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 _ => PsciConduit::Absent,
                             };
                         }
+                        (Top::Intc, b"phandle") | (Top::Intc, b"linux,phandle") => {
+                            gic_phandle = be32(data, 0);
+                        }
+                        (Top::Intc, b"#interrupt-cells") => {
+                            gic_interrupt_cells = be32(data, 0);
+                        }
                         (Top::Intc, b"compatible") => {
                             if has_compat(data, b"arm,gic-v3") {
                                 gic = GicKind::V3Unsupported;
@@ -503,6 +515,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         cpu_id_count,
         psci,
         gic,
+        interrupt_controller: gic_phandle.zip(gic_interrupt_cells).map(|(phandle, interrupt_cells)| InterruptController { phandle, interrupt_cells }),
         uart_base,
         virtio,
         virtio_count,
