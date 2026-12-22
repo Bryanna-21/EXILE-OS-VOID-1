@@ -19,6 +19,7 @@ unsafe extern "C" {
     fn u_hello();
     fn u_spawn_wait();
     fn u_ipc_parent();
+    fn u_mmap_parent();
     fn u_read_kernel();
     fn u_write_text();
     fn u_peek_peer();
@@ -235,6 +236,12 @@ fn user_mode() {
     run_user(
         "user processes exchange bounded parent-child IPC messages",
         u_ipc_parent,
+        0,
+        EXITED,
+    );
+    run_user(
+        "processes receive isolated dynamically mapped user data pages",
+        u_mmap_parent,
         0,
         EXITED,
     );
