@@ -14,9 +14,19 @@ The U3 branch adds host-testable Zig storage primitives:
 
 Tests use fixed-size in-memory byte arrays behind the same block-device callbacks used by a future driver adapter. The fixture is explicitly test-only. No physical storage controller is discovered or exercised.
 
-## CI
+## CI results
 
-The branch workflow runs Zig formatting, the storage unit-test target, existing U1 ABI/runtime tests, Rust host tests, and the existing AArch64/ARMv7-A U1 builds. Results must be read from the branch's GitHub Actions run before declaring those checks passed.
+Validated on branch commit 075645bff791136787d2c6644201693975e3caa7:
+
+- Zig userspace U1 workflow run 51037004280: passed on both AArch64 and ARMv7-A matrix jobs. Each job passed Zig formatting, U1 tests, all six storage tests, Rust/Zig ABI checks, Rust host compatibility tests, userspace ELF build, architecture/entry-point checks, and unresolved-symbol validation.
+- Quality workflow run 51037013424: passed Zig formatting, Rust formatting, Zig host tests, and Rust host tests.
+- Host checks run 51037013421: passed formatting, Rust host tests, and Clippy.
+- Zig kernel run 51037013376 and Zig toolchain run 51037013578: passed.
+- ARM build/QEMU run 51037004379: both AArch64 and ARMv7-A kernel builds and QEMU self-tests passed. This is the existing kernel boot acceptance suite, not a storage-controller or filesystem integration test.
+
+An earlier QEMU run on the same source revision had one timing-sensitive AArch64 scheduler self-test fail; a separate run on that revision passed both architecture boots and the acceptance matrix. A retry of the failed run was also started. No U3 storage code changes Rust kernel behavior.
+
+These results validate the current host-testable substrate and cross-architecture U1 build compatibility. They do not verify physical storage or a userspace filesystem service.
 
 ## Not covered / release blockers
 
