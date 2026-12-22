@@ -553,6 +553,7 @@ fn synthetic_memory_fdt() -> Vec<u8> {
     push_fdt_prop(&mut structure, reg_off, &value);
     push_be32(&mut structure, 2);
     push_be32(&mut structure, 2);
+    push_be32(&mut structure, 2);
     push_be32(&mut structure, 9);
 
     let reserve_offset = 40u32;
