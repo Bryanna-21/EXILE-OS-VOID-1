@@ -1,36 +1,54 @@
 # Nebula Mobile
 
-Nebula Mobile is an experimental operating-system kernel and Zig userspace foundation. The authoritative bare-metal kernel is Rust; Zig is used for userspace, services, networking libraries, graphics abstractions and applications. Assembly is limited to architecture entry/trap and context-switch code.
+Nebula Mobile is an experimental operating-system implementation. **The authoritative bare-metal kernel is Rust**; Zig implements freestanding userspace and the service, storage, networking, graphics, input and application foundations. Assembly is limited to architecture entry, exception, context and privilege-transition code.
 
-**Current platform:** QEMU `virt`, AArch64 primary and ARMv7-A compatibility.
+**Targets:** AArch64 primary; ARMv7-A compatibility. **Integration platform:** QEMU `virt`.
 
-## Current kernel capabilities
+## Implemented kernel and boot path
 
 - Rust `no_std` kernel boot for AArch64 and ARMv7-A.
-- Flattened device-tree parsing for RAM, CPU, PSCI, GIC, PL011 and VirtIO-MMIO topology.
-- MMU enablement, physical frame allocator, kernel/user permission separation and W^X checks.
-- GICv2 interrupt controller, generic timer and PL011 serial on the QEMU `virt` baseline.
-- Fixed-capacity priority scheduler, EL0/PL0 transitions, per-task user stacks and fault containment.
-- Bounded syscalls for scheduling, sleep, exit, ticks and UART output.
-- On the R1–R5 development branch: ELF executable validation plus a tested PT_LOAD copy/BSS helper, parent/child process spawn/wait, bounded parent/child IPC, and a private one-page per-process mmap/munmap facility. The copy helper is **not yet wired to page-backed process mappings**; SPAWN only accepts code already linked into the kernel's user-text section.
+- FDT discovery for RAM, CPUs, PSCI, GICv2, PL011 and VirtIO-MMIO topology.
+- MMU, physical frame allocator, user/kernel permissions and W^X enforcement.
+- GICv2 interrupt delivery, generic timer and PL011 serial.
+- Fixed-capacity priority scheduler, EL0/PL0 transitions, process IDs, parent-child spawn/wait/reap, bounded IPC, and one private data-page MMAP/MUNMAP.
+- ELF32/ELF64 static executable validation and page-backed PT_LOAD loading. The loader allocates process-private frames, copies file data, zeroes BSS, applies segment permissions and reclaims pages at process exit.
+- Syscall ABI v1, including validated UART writes and a read-only 512-byte VirtIO block-sector syscall.
+- The kernel embeds and executes a separately built Zig init ELF in user mode. Init writes a serial marker, reads the QEMU block test sector through the new syscall, validates its contents and exits.
 
-## Zig userspace foundation
+## Zig userspace
 
-The repository contains Zig modules for:
-- U1 runtime and syscall bindings.
-- U2 service manager.
-- U3 storage/VFS abstractions.
-- U4–U6 hardware service, graphics/window and input abstractions.
-- U7 network protocol and service foundations.
-- U8 application metadata/package/lifecycle foundations.
-- U9 system application service foundations.
-- U10 boot dependency planning.
+Zig 0.13.0 is pinned in hosted workflows. Rust 1.88.0 is pinned in `rust-toolchain.toml`. Zig modules provide:
+- User ABI and runtime.
+- Service lifecycle/dependency manager foundation.
+- Storage block contract, VFS mount registry and configuration store.
+- Hardware registry and service lifecycle abstractions.
+- Graphics surfaces/windows/display backend contract and input event queue.
+- Network protocol and interface/service foundations.
+- Application package, permission, lifecycle and registry foundations.
+- Boot dependency planning.
 
-These modules are not yet a complete booted userspace. The Rust kernel does not yet load the separate Zig init ELF.
+**Important:** Most Zig subsystem modules are host-tested abstractions. They are not all wired to live kernel drivers or running as independent service processes.
 
-## Build and QEMU validation
+## Hardware status on QEMU virt
 
-The hosted GitHub Actions workflows build the Rust kernel for both supported architectures, run host tests and boot QEMU acceptance checks. The local scripts are provided for developers who already have the toolchains; no local installation is required to review hosted CI evidence.
+| Hardware | Current status |
+|---|---|
+| PL011 serial | Operational |
+| GICv2 and generic timer | Operational |
+| VirtIO block | Device initialization and sector reads operational; no mounted filesystem or block writes |
+| VirtIO network | Transport discovery only; no packet I/O driver |
+| VirtIO GPU | Transport discovery only; no display presentation |
+| VirtIO keyboard/mouse | Transport discovery only; no userspace input delivery |
+
+No physical-device support is claimed.
+
+## Hosted build and verification
+
+GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The ARM/QEMU workflow builds and verifies deterministic NBI v1 bundles and checks that Zig init performs the QEMU block read.
+
+The user does not need to install development tools locally to review hosted CI evidence.
+
+For developers who already have the pinned toolchains:
 
 ```sh
 ./build.sh all
@@ -38,22 +56,18 @@ The hosted GitHub Actions workflows build the Rust kernel for both supported arc
 ./run.sh armv7
 ./matrix.sh
 cargo test --locked --lib --tests
+zig build user-tests
+zig build storage-tests
+zig build platform-tests
+zig build network-tests
+zig build runtime-tests
+zig build app-tests
+zig build integration-tests
 ```
-
-The Rust kernel uses `linker-a64.ld` and `linker-a32.ld`; the produced raw kernel images are `dist/aarch64/Image` and `dist/armv7/zImage`.
-
-## Current limitations
-
-- QEMU `virt` is the supported integration platform; no phone port is claimed.
-- GICv2 is supported; GICv3 is rejected.
-- Storage, display, touchscreen, keyboard, USB, modem, Wi-Fi, audio and battery drivers are not yet operational.
-- There is no production filesystem mount path, general dynamic virtual-memory mapping, ELF segment loader, independent Zig init execution, full process handle/capability system, or integrated root filesystem/system image.
-- The current boot supervisor runs kernel and static user-mode self-tests and then powers off.
-- No performance measurements or independent security review are claimed.
 
 ## Experimental Zig kernel bring-up
 
-`build.zig` retains a small historical Zig freestanding bring-up target for experiments and host tests. It is **not** the production kernel and is not booted by the Rust boot path. The `Legacy Zig bring-up (non-production)` workflow only compiles that experimental target. Do not treat its ELF artifact as a bootable Nebula kernel.
+`build.zig` retains a historical Zig freestanding bring-up target for experiments and legacy host tests. It is **not** the production kernel, is not part of the Rust boot path, and must not be treated as a bootable Nebula kernel. The production kernel remains Rust.
 
 ## Release engineering
 
@@ -65,4 +79,4 @@ R1–R5 work is tracked on `release/r1-r5-integrated-system`. See:
 - `docs/release/PERFORMANCE-REPORT.md`
 - `docs/release/RELEASE-READINESS.md`
 
-Nebula Mobile is **not release ready** until the documented boot-to-userspace, filesystem, device and system-image gates pass on the current commit.
+Nebula Mobile is **not release ready**. Persistent service launch/recovery, a mounted root filesystem, operational network/display/input paths, complete process capabilities, stress/security campaigns and performance baselines remain open release gates.
