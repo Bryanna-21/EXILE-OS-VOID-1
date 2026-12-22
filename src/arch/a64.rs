@@ -58,7 +58,7 @@ __uaccess_copy_to_end:
 
 pub const NAME: &str = "AArch64";
 pub const FRAME_BYTES: usize = 288;
-pub const MAX_RAM: u64 = 1 << 30;
+pub const MAX_RAM: u64 = 2 << 30;
 pub const MMU_BLOCK_SIZE: u64 = 2 << 20;
 const PAGE: u64 = 4096;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
@@ -321,12 +321,14 @@ struct Table([u64; 512]);
 struct Space {
     l1: Table,
     l2: Table,
+    l2_high: Table,
     l3: Table,
 }
 const EMPTY: Table = Table([0; 512]);
 static mut SPACES: [Space; MAX_THREADS] = [Space {
     l1: EMPTY,
     l2: EMPTY,
+    l2_high: EMPTY,
     l3: EMPTY,
 }; MAX_THREADS];
 static mut USER_L3_PTRS: [*mut Table; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
@@ -701,6 +703,7 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
         for (n, s) in spaces.iter_mut().enumerate() {
             s.l1.0[0] = pt::block_desc(0, Kind::Device);
             s.l1.0[1] = pt::table_desc(s.l2.0.as_ptr() as u64);
+            s.l1.0[2] = pt::table_desc(s.l2_high.0.as_ptr() as u64);
             for i in 0..512usize {
                 let base = RAM_BASE + i as u64 * (2 << 20);
                 let size = 2 << 20;
@@ -712,6 +715,14 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                 } else if range_contains(banks, base, size) && !range_overlaps(reserved, base, size)
                 {
                     pt::block_desc(base, Kind::Data)
+                } else {
+                    0
+                };
+                let high_base = RAM_BASE + (1 << 30) + i as u64 * (2 << 20);
+                s.l2_high.0[i] = if range_contains(banks, high_base, size)
+                    && !range_overlaps(reserved, high_base, size)
+                {
+                    pt::block_desc(high_base, Kind::Data)
                 } else {
                     0
                 };
