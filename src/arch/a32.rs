@@ -18,6 +18,8 @@ pub const MAX_RAM: u64 = 1 << 30;
 pub const RETURN_INSN: u32 = 0xe12f_ff1e;
 const PAGE: u64 = 4096;
 const MIB: u64 = 1 << 20;
+const USER_IMAGE_BASE: u64 = 0x6000_0000;
+const USER_IMAGE_PAGES: usize = 256;
 
 #[repr(C)]
 pub struct Frame {
@@ -223,6 +225,7 @@ struct L1([u32; 4096]);
 struct L2([u32; 256]);
 static mut L1S: [L1; MAX_THREADS] = [L1([0; 4096]); MAX_THREADS];
 static mut L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
+static mut USER_L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
 
 #[repr(C, align(4096))]
 struct UserStacks([[u8; 4096]; MAX_THREADS]);
@@ -266,6 +269,47 @@ pub fn user_data_window() -> (u64, u64) {
         sym(&raw const __user_data_start),
         sym(&raw const __user_data_end),
     )
+}
+
+/// Map one private user-image page in the fixed 1 MiB ELF window.
+pub fn map_user_image_page(
+    slot: usize,
+    virtual_address: u64,
+    physical_address: u64,
+    kind: Kind,
+) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS
+        || virtual_address < USER_IMAGE_BASE
+        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
+        || !virtual_address.is_multiple_of(PAGE)
+        || !physical_address.is_multiple_of(PAGE)
+        || physical_address > u32::MAX as u64
+    {
+        return Err("invalid user ELF page mapping");
+    }
+    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
+    // SAFETY: caller serializes page-table edits with IRQs masked; USER_L2S is per-slot.
+    unsafe {
+        (*(&raw mut USER_L2S))[slot].0[index] =
+            pt32::small_page(physical_address as u32, kind);
+        asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
+            zero = in(reg) 0u32, options(nostack));
+    }
+    Ok(())
+}
+
+/// Remove all user ELF mappings for a slot before its backing frames are reclaimed.
+pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err("invalid user address-space slot");
+    }
+    // SAFETY: caller serializes page-table edits with IRQs masked.
+    unsafe {
+        (*(&raw mut USER_L2S))[slot].0.fill(0);
+        asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
+            zero = in(reg) 0u32, options(nostack));
+    }
+    Ok(())
 }
 
 pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
@@ -334,6 +378,11 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
                 } else {
                     0
                 };
+            }
+            if n != 0 {
+                let user_l2 = &mut (*(&raw mut USER_L2S))[n].0;
+                l1s[n].0[(USER_IMAGE_BASE / MIB) as usize] =
+                    pt32::table(user_l2.as_ptr() as usize as u32);
             }
             let own = user_stack(n).0;
             for (p, e) in l2.iter_mut().enumerate() {
