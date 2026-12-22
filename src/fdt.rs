@@ -254,7 +254,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     }
-                } else if depth == 2 || depth == 3 {
+                } else if depth == 2 || (depth == 3 && top == Top::Device) {
                     match (top, pname) {
                         (Top::Memory, b"reg") if mem.is_none() => {
                             let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadMemoryReg)?;
