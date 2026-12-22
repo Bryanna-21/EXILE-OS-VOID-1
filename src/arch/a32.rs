@@ -311,11 +311,8 @@ pub fn map_user_image_page(
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: caller serializes page-table edits with IRQs masked; USER_L2S is per-slot.
     unsafe {
-        let table = &mut (*(&raw mut USER_L2S))[slot].0;
-        if table[index] & 0b10 != 0 {
-            return Err("user ELF mapping already exists");
-        }
-        table[index] = pt32::small_page(physical_address as u32, kind);
+        pt32::map_page(&mut (*(&raw mut USER_L2S))[slot].0, index, physical_address, kind)
+            .map_err(|_| "user ELF mapping rejected")?;
         invalidate_user_page(virtual_address);
     }
     Ok(())
@@ -347,13 +344,12 @@ pub fn translate_user_image_address(slot: usize, virtual_address: u64) -> Option
     }
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: page-table reads are serialized with updates by the kernel lock.
-    let descriptor = unsafe { (*(&raw const USER_L2S))[slot].0[index] };
-    if descriptor & 0b10 == 0 {
-        return None;
-    }
-    Some(
-        (descriptor as u64 & 0xffff_f000) | (virtual_address & (PAGE - 1)),
+    pt32::walk_page(
+        unsafe { &(*(&raw const USER_L2S))[slot].0 },
+        index,
+        virtual_address & (PAGE - 1),
     )
+    .ok()
 }
 
 /// Remove one user ELF mapping before its backing frame can be reclaimed.
@@ -370,13 +366,10 @@ pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
         let table = &mut (*(&raw mut USER_L2S))[slot].0;
-        let descriptor = table[index];
-        if descriptor & 0b10 == 0 {
-            return Err("user ELF page is not mapped");
-        }
-        table[index] = 0;
+        let physical = pt32::unmap_page(table, index)
+            .map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
-        Ok((descriptor & 0xffff_f000) as u64)
+        Ok(physical as u64)
     }
 }
 
@@ -398,11 +391,8 @@ pub fn protect_user_image_page(
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
         let table = &mut (*(&raw mut USER_L2S))[slot].0;
-        let descriptor = table[index];
-        if descriptor & 0b10 == 0 {
-            return Err("user ELF page is not mapped");
-        }
-        table[index] = pt32::small_page(descriptor & 0xffff_f000, kind);
+        pt32::protect_page(table, index, kind)
+            .map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
     }
     Ok(())
