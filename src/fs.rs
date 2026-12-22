@@ -145,7 +145,7 @@ impl<D: BlockDevice> NebulaFs<D> {
     fn find_slot(&mut self, name: &[u8]) -> Result<Option<usize>, FsError<D::Error>> {
         for slot in 0..MAX_FILES {
             let r = self.read_record(slot)?;
-            if r[0] == USED && &r[4..28][..name.len()] == name { return Ok(Some(slot)); }
+            if r[0] == USED && &r[4..28] == padded_name(name) { return Ok(Some(slot)); }
         }
         Ok(None)
     }
@@ -196,13 +196,13 @@ impl<D: BlockDevice> NebulaFs<D> {
     }
 }
 
-fn validate_name(name: &[u8]) -> Result<(), FsError<core::convert::Infallible>> {
+fn validate_name<E>(name: &[u8]) -> Result<(), FsError<E>> {
     if name.is_empty() || name.len() > NAME_BYTES || name.iter().any(|b| !matches!(*b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-')) {
         return Err(FsError::InvalidName);
     }
     Ok(())
 }
-fn checksum(bytes: &[u8]) -> u32 {
+fn padded_name(name: &[u8]) -> [u8; NAME_BYTES] { let mut out = [0u8; NAME_BYTES]; out[..name.len()].copy_from_slice(name); out }\nfn checksum(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
 }
 
@@ -241,6 +241,6 @@ mod tests {
     #[test] fn rejects_traversal_and_corrupt_superblock() {
         assert_eq!(NebulaFs::format(disk()).unwrap().create(b"../etc"), Err(FsError::InvalidName));
         let mut d = disk(); d.sectors[0][0] = 1;
-        assert_eq!(NebulaFs::mount(d), Err(FsError::NotFormatted));
+        assert!(matches!(NebulaFs::mount(d), Err(FsError::NotFormatted)));
     }
 }
