@@ -17,4 +17,4 @@ SYS_SPAWN does not yet accept a user-supplied ELF buffer. The current spawn_user
 ## R6 kernel-core process registry
 src/process.rs adds a bounded process table with generation-tagged identities. PIDs are not scheduler slot numbers. The table enforces valid state transitions, direct-child wait/reap, stale-ID rejection and bounded resource accounting.
 
-This registry is not yet wired into syscall dispatch. Do not consume its internal representation as a stable userspace ABI. Any published extension must be versioned, mirrored in Zig and tested for layout and error compatibility on both supported ABIs.
+The registry is wired into kernel-side user-process creation, scheduler lifecycle synchronization, parent wait/reap and resource cleanup. It is not exposed as a new syscall ABI. Do not consume its internal representation as a stable userspace ABI. Any published extension must be versioned, mirrored in Zig and tested for layout and error compatibility on both supported ABIs.
