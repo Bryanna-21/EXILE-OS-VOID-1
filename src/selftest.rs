@@ -105,12 +105,19 @@ fn user_copy_fault_containment() {
     let from = unsafe {
         arch::copy_from_user(byte.as_mut_ptr(), 0x8000_0000usize as *const u8, byte.len())
     };
-    check("unexpected user read abort returns a zero-length copy", from == 0);
-    let to = unsafe {
-        arch::copy_to_user(0x8000_0000usize as *mut u8, byte.as_ptr(), byte.len())
-    };
-    check("unexpected user write abort returns a zero-length copy", to == 0);
-    check("faulted user-copy destination remains unchanged", byte == [0x5a]);
+    check(
+        "unexpected user read abort returns a zero-length copy",
+        from == 0,
+    );
+    let to = unsafe { arch::copy_to_user(0x8000_0000usize as *mut u8, byte.as_ptr(), byte.len()) };
+    check(
+        "unexpected user write abort returns a zero-length copy",
+        to == 0,
+    );
+    check(
+        "faulted user-copy destination remains unchanged",
+        byte == [0x5a],
+    );
 }
 
 fn memory_protection() {
