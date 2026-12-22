@@ -135,13 +135,23 @@ impl DeferredWorkQueue {
         Ok(())
     }
 
+    pub fn pop(&mut self) -> Option<(DeferredHandler, u64)> {
+        if self.len == 0 {
+            return None;
+        }
+        let item = self.entries[self.head].take()?;
+        self.head = (self.head + 1) % DEFERRED_CAPACITY;
+        self.len -= 1;
+        Some((item.handler, item.argument))
+    }
+
     pub fn run_budget(&mut self, budget: usize) -> usize {
         let mut completed = 0;
-        while completed < budget && self.len != 0 {
-            let item = self.entries[self.head].take().expect("occupied queue slot");
-            self.head = (self.head + 1) % DEFERRED_CAPACITY;
-            self.len -= 1;
-            (item.handler)(item.argument);
+        while completed < budget {
+            let Some((handler, argument)) = self.pop() else {
+                break;
+            };
+            handler(argument);
             completed += 1;
         }
         completed
