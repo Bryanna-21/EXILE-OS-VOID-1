@@ -26,12 +26,24 @@ pub enum GicKind {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub const MAX_VIRTIO_MMIO: usize = 8;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct VirtioMmio {
+    pub base: u64,
+    pub size: u64,
+    pub irq: Option<u32>,
+}
+
 pub struct BootInfo {
     pub mem_base: u64,
     pub mem_size: u64,
     pub cpus: u32,
     pub psci: PsciConduit,
     pub gic: GicKind,
+    pub uart_base: Option<u64>,
+    pub virtio: [Option<VirtioMmio>; MAX_VIRTIO_MMIO],
+    pub virtio_count: usize,
     pub total_size: u32,
 }
 
@@ -76,6 +88,25 @@ enum Top {
     Psci,
     Cpus,
     Intc,
+    Device,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceKind {
+    Pl011,
+    VirtioMmio,
+}
+
+#[derive(Clone, Copy)]
+struct PendingDevice {
+    kind: Option<DeviceKind>,
+    base: Option<u64>,
+    size: Option<u64>,
+    irq: Option<u32>,
+}
+
+impl PendingDevice {
+    const EMPTY: Self = Self { kind: None, base: None, size: None, irq: None };
 }
 
 /// Parse `blob` (the bytes at the DTB pointer, at least `totalsize` long).
@@ -113,6 +144,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut cpus = 0u32;
     let mut psci = PsciConduit::Absent;
     let mut gic = GicKind::None;
+    let mut uart_base = None;
+    let mut virtio = [None; MAX_VIRTIO_MMIO];
+    let mut virtio_count = 0usize;
+    let mut device = PendingDevice::EMPTY;
     let mut pos = 0usize;
     // Property values are only interpreted for the node they belong to.
     loop {
@@ -133,7 +168,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     } else if name.starts_with(b"intc") {
                         Top::Intc
                     } else {
-                        Top::Other
+                        device = PendingDevice::EMPTY;
+                        Top::Device
                     };
                 } else if depth == 3 && top == Top::Cpus && name.starts_with(b"cpu@") {
                     cpus = cpus.saturating_add(1);
@@ -144,6 +180,17 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     return Err(FdtError::BadToken);
                 }
                 if depth == 2 {
+                    if let (Some(kind), Some(base), Some(size)) = (device.kind, device.base, device.size) {
+                        match kind {
+                            DeviceKind::Pl011 if uart_base.is_none() => uart_base = Some(base),
+                            DeviceKind::VirtioMmio if virtio_count < MAX_VIRTIO_MMIO => {
+                                virtio[virtio_count] = Some(VirtioMmio { base, size, irq: device.irq });
+                                virtio_count += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    device = PendingDevice::EMPTY;
                     top = Top::Other;
                 }
                 depth -= 1;
@@ -188,6 +235,29 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 gic = GicKind::V2 { dist: 0, cpu: 0 };
                             }
                         }
+                        (Top::Device, b"compatible") => {
+                            if has_compat(data, b"arm,pl011") {
+                                device.kind = Some(DeviceKind::Pl011);
+                            } else if has_compat(data, b"virtio,mmio") {
+                                device.kind = Some(DeviceKind::VirtioMmio);
+                            }
+                        }
+                        (Top::Device, b"reg") => {
+                            let (base, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
+                            let (size, _) = cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
+                                .ok_or(FdtError::BadHeader)?;
+                            device.base = Some(base);
+                            device.size = Some(size);
+                        }
+                        (Top::Device, b"interrupts") if data.len() >= 12 => {
+                            let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
+                            let number = be32(data, 4).ok_or(FdtError::Truncated)?;
+                            device.irq = match kind {
+                                0 => number.checked_add(32),
+                                1 => number.checked_add(16),
+                                _ => None,
+                            };
+                        }
                         (Top::Intc, b"reg") => {
                             if let GicKind::V2 { .. } | GicKind::None = gic {
                                 let (d, n) = cells(data, addr_cells).ok_or(FdtError::BadHeader)?;
@@ -218,6 +288,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         cpus,
         psci,
         gic,
+        uart_base,
+        virtio,
+        virtio_count,
         total_size: total as u32,
     })
 }
