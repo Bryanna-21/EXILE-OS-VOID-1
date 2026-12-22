@@ -66,8 +66,6 @@ static mut FRAMES: Option<FramePool<'static>> = None;
 static mut KERNEL_HEAP: KernelHeap = KernelHeap::new();
 static mut FRAME_LEASE_STORE: FrameLeaseStore = FrameLeaseStore::new();
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
-static mut MANAGED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
-static mut RESERVED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut KSTACKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
@@ -546,18 +544,8 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     // SAFETY: single-threaded boot; BITMAP is used only through FRAMES afterwards.
     unsafe {
         let bits: &'static mut [u64] = &mut *(&raw mut BITMAP);
-        let managed: &'static mut [u64] = &mut *(&raw mut MANAGED_BITMAP);
-        let reserved_bitmap: &'static mut [u64] = &mut *(&raw mut RESERVED_BITMAP);
         let lease_store: &'static mut FrameLeaseStore = &mut *(&raw mut FRAME_LEASE_STORE);
-        let Ok(mut fa) = FramePool::new(
-            bits,
-            managed,
-            reserved_bitmap,
-            lease_store,
-            base,
-            count,
-            banks,
-        ) else {
+        let Ok(mut fa) = FramePool::new(bits, lease_store, base, count, banks) else {
             fatal("managed frame pool metadata or memory map invalid")
         };
         if dtb
