@@ -155,12 +155,9 @@ mod dynamic_table_tests {
     }
 }
 
-
 /// Check EL0 access permissions for a valid 4 KiB leaf descriptor.
 pub fn permits(desc: u64, write: bool) -> bool {
-    desc & 0b11 == PAGE_DESC
-        && desc & AP_EL0 != 0
-        && (!write || desc & AP_RO == 0)
+    desc & 0b11 == PAGE_DESC && desc & AP_EL0 != 0 && (!write || desc & AP_RO == 0)
 }
 
 #[cfg(test)]
