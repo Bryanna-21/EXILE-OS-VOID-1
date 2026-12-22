@@ -122,7 +122,7 @@ impl KernelHeap {
                         <= block_end
                     {
                         let old_next = current.next;
-                        let remainder = (block_end - split_at);
+                        let remainder = block_end - split_at;
                         let tail = split_at as *mut Block;
                         // SAFETY: split_at and the complete tail header are within this block.
                         unsafe {
@@ -320,11 +320,11 @@ mod tests {
 
     #[test]
     fn invalid_initialization_and_zero_sized_layout_are_defined() {
-        let mut heap = KernelHeap::new();
+        let mut uninitialized = KernelHeap::new();
         let mut too_small = Backing([0; 16 * 1024]);
         // SAFETY: this intentionally supplies a too-small region; no write occurs.
         assert_eq!(
-            unsafe { heap.initialize(too_small.0.as_mut_ptr(), 8) },
+            unsafe { uninitialized.initialize(too_small.0.as_mut_ptr(), 8) },
             Err(HeapError::BackingTooSmall)
         );
         let mut backing = Backing([0; 16 * 1024]);
