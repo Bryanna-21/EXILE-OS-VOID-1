@@ -1,0 +1,59 @@
+const builtin = @import("builtin");
+const abi = @import("abi.zig");
+
+/// Invoke the verified two-argument kernel ABI.
+///
+/// AArch64: x8=number, x0=arg0, x1=arg1, result x0.
+/// ARMv7-A: r7=number, r0=arg0, r1=arg1, result r1:r0 (AAPCS EABI).
+/// The kernel handles SVC and validates user pointers for SYS_WRITE.
+pub fn invoke(number: u64, arg0: u64, arg1: u64) u64 {
+    if (comptime builtin.cpu.arch == .aarch64) {
+        return asm volatile ("svc #0"
+            : [result] "={x0}" (-> u64)
+            : [number] "{x8}" (number),
+              [arg0] "0" (arg0),
+              [arg1] "{x1}" (arg1)
+            : "memory"
+        );
+    } else if (comptime builtin.cpu.arch == .arm) {
+        const result = asm volatile ("svc #0"
+            : [lo] "={r0}" (-> u32),
+              [hi] "={r1}" (-> u32)
+            : [number] "{r7}" (@as(u32, @truncate(number))),
+              [arg0] "0" (@as(u32, @truncate(arg0))),
+              [arg1] "1" (@as(u32, @truncate(arg1)))
+            : "memory"
+        );
+        return (@as(u64, result.hi) << 32) | result.lo;
+    } else {
+        @compileError("Nebula userspace supports only AArch64 and ARMv7-A");
+    }
+}
+
+pub fn yield() void {
+    _ = invoke(abi.SYS_YIELD, 0, 0);
+}
+
+pub fn sleep(ticks: u64) void {
+    _ = invoke(abi.SYS_SLEEP, ticks, 0);
+}
+
+pub fn ticks() u64 {
+    return invoke(abi.SYS_TICKS, 0, 0);
+}
+
+pub fn write(bytes: []const u8) abi.Error!usize {
+    if (bytes.len == 0 or bytes.len > abi.MAX_WRITE) return error.InvalidLength;
+    const result = try abi.decode(invoke(abi.SYS_WRITE, @intFromPtr(bytes.ptr), bytes.len));
+    return @intCast(result);
+}
+
+/// Exit the current user task. The kernel marks the task dead and schedules another task.
+pub fn exit(code: u32) noreturn {
+    _ = invoke(abi.SYS_EXIT, code, 0);
+    while (true) {
+        if (comptime builtin.cpu.arch == .aarch64 or builtin.cpu.arch == .arm) {
+            asm volatile ("wfi");
+        }
+    }
+}
