@@ -12,7 +12,7 @@ Nebula Mobile is an experimental operating-system kernel and Zig userspace found
 - GICv2 interrupt controller, generic timer and PL011 serial on the QEMU `virt` baseline.
 - Fixed-capacity priority scheduler, EL0/PL0 transitions, per-task user stacks and fault containment.
 - Bounded syscalls for scheduling, sleep, exit, ticks and UART output.
-- On the R1–R5 development branch: ELF executable validation, parent/child process spawn/wait, and bounded parent/child IPC. The ELF validator is **not yet an ELF segment loader**; SPAWN only accepts code already linked into the kernel's user-text section.
+- On the R1–R5 development branch: ELF executable validation plus a tested PT_LOAD copy/BSS helper, parent/child process spawn/wait, and bounded parent/child IPC. The copy helper is **not yet wired to page-backed process mappings**; SPAWN only accepts code already linked into the kernel's user-text section.
 
 ## Zig userspace foundation
 
