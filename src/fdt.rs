@@ -142,6 +142,7 @@ struct PendingDevice {
     reg: [u8; 16],
     reg_len: usize,
     irq: Option<u32>,
+    interrupt_parent: Option<u32>,
     enabled: bool,
 }
 
@@ -151,6 +152,7 @@ impl PendingDevice {
         reg: [0; 16],
         reg_len: 0,
         irq: None,
+        interrupt_parent: None,
         enabled: true,
     };
 }
@@ -230,6 +232,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut gic = GicKind::None;
     let mut gic_phandle = None;
     let mut gic_interrupt_cells = None;
+    let mut default_interrupt_parent = None;
+    let mut soc_interrupt_parent = None;
     let mut uart_base = None;
     let mut virtio = [None; MAX_VIRTIO_MMIO];
     let mut virtio_count = 0usize;
@@ -267,6 +271,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         Top::Soc
                     } else {
                         device = PendingDevice::EMPTY;
+                        device.interrupt_parent = default_interrupt_parent;
                         Top::Device
                     };
                 } else if depth == 3 && reserved_memory {
@@ -274,6 +279,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     top = Top::Other;
                 } else if depth == 3 && soc_depth {
                     device = PendingDevice::EMPTY;
+                    device.interrupt_parent = soc_interrupt_parent.or(default_interrupt_parent);
                     top = Top::Device;
                 } else if depth == 3 && top == Top::Cpus && name.starts_with(b"cpu@") {
                     cpus = cpus.saturating_add(1);
@@ -355,6 +361,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                         root_size_cells = size_cells;
+                    } else if pname == b"interrupt-parent" {
+                        default_interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
                     }
                 } else if depth == 2 && top == Top::Cpus {
                     if pname == b"#address-cells" {
@@ -365,6 +373,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    } else if pname == b"interrupt-parent" {
+                        soc_interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
                     }
                 } else if depth == 2 && reserved_memory {
                     if pname == b"#address-cells" {
@@ -462,7 +472,13 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 _ => return Err(FdtError::BadHeader),
                             };
                         }
-                        (Top::Device, b"interrupts") if data.len() == 12 => {
+                        (Top::Device, b"interrupt-parent") => {
+                            device.interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
+                        }
+                        (Top::Device, b"interrupts") if data.len() == 12
+                            && gic_interrupt_cells == Some(3)
+                            && device.interrupt_parent == gic_phandle =>
+                        {
                             let kind = be32(data, 0).ok_or(FdtError::Truncated)?;
                             let number = be32(data, 4).ok_or(FdtError::Truncated)?;
                             device.irq = match kind {
