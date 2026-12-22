@@ -15,6 +15,7 @@ pub const SYS_GETPID: u64 = 10;
 pub const SYS_MMAP: u64 = 11;
 pub const SYS_MUNMAP: u64 = 12;
 pub const SYS_BLOCK_READ_SECTOR: u64 = 13;
+pub const SYS_BLOCK_WRITE_SECTOR: u64 = 14;
 pub const BLOCK_SECTOR_BYTES: usize = 512;
 pub const ERR: u64 = 0xffff_ffff_ffff_ffff;
 pub const MAX_WRITE: usize = 128;
@@ -50,6 +51,7 @@ test "kernel ABI syscall numbers remain stable" {
     try std.testing.expectEqual(@as(u64, 11), SYS_MMAP);
     try std.testing.expectEqual(@as(u64, 12), SYS_MUNMAP);
     try std.testing.expectEqual(@as(u64, 13), SYS_BLOCK_READ_SECTOR);
+    try std.testing.expectEqual(@as(u64, 14), SYS_BLOCK_WRITE_SECTOR);
     try std.testing.expectEqual(@as(usize, 512), BLOCK_SECTOR_BYTES);
     try std.testing.expectEqual(@as(usize, 128), MAX_WRITE);
 }
