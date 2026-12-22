@@ -1,120 +1,74 @@
 # Nebula Mobile Rust Kernel — Dependency Map
 
-K1 merged into main at 3e3fee4afc1bec829e1533000262e707b066a244. K2–K8 work is on kernel/k2-k8-complete-kernel-foundation.
-This map describes current code dependencies and the intended future layering. It is not evidence that every future subsystem exists.
+**Baseline:** `main` at `16b91784d0c4b12752161edeb9e9d618c36f8d82`  
+**Current implementation branch:** `kernel/k2-k8-accelerated-completion`
 
-## 1. Current source dependency graph
+This document describes actual code and its remaining integration boundaries. A present module does not imply that its full subsystem is complete.
 
-    Cargo/build/linker
+## Current source layers
+
+    Zig init and userspace foundations
+                 |
+          Versioned syscall ABI
+                 |
+        src/kernel.rs policy and lifecycle
+          |        |         |
+       sched     process    handles / IPC
+          |        |
+       architecture context and address-space tables
           |
-       src/main.rs
+       frame_pool / pt / pt32 / uaccess
           |
-      +---+---+
-      |       |
-    arch/a64 arch/a32
-      |       |
-      +-- trap ABI --+
-                     |
-                 kernel.rs
-       +-------------+-------------+
-       |             |             |
-      fdt           frame         sched
-       |             |             |
-       +-------------+-------------+
-                     |
-                   virt
-                     |
-                 selftest
+       arch traps, timer, MMU, GICv2 platform
+          |
+       FDT discovery and QEMU virt devices
 
-Host-testable library:
-src/lib.rs exports boot, elf, fdt, frame, frame_pool, fs, handles, ipc, process, pt, pt32, sched and uaccess.
-tests/host.rs tests those modules and checked-in DTB fixtures.
+## Current module responsibilities
 
-## 2. Existing module responsibilities
-
-| Module | Responsibility | Dependencies and constraints |
+| Module | Current responsibility | Remaining boundary |
 |---|---|---|
-| src/fdt.rs | Bounded FDT parser | Header/block/token/property validation; bounded multi-bank and reservation-map representation; GICv2/V3Unsupported |
-| src/frame.rs | Legacy bitmap frame allocator | Caller supplies a contiguous span; retained for compatibility |
-| src/frame_pool.rs | Managed frame pool | Tracks usable-page membership and boot reservations; discontiguous ranges supported by host-tested pool, while current boot MMU remains single-bank |
-| src/pt.rs | AArch64 descriptor encoding | No dynamic table allocator or walker |
-| src/pt32.rs | ARMv7 short-descriptor encoding | Uses shared page-kind policy |
-| src/sched.rs | Fixed-slot scheduler state machine | No SMP, locks or process objects |
-| src/uaccess.rs | Bounded user-range predicate | Not fault-safe copyin/copyout |
-| src/arch/a64.rs | AArch64 trap, timer, PSCI and MMU | Coupled to kernel, virt, descriptor/FDT/scheduler APIs; static mapping templates |
-| src/arch/a32.rs | ARMv7 trap, timer, PSCI and MMU | Same high-level coupling; static mapping templates |
-| src/arch/*_boot.S | Entry, mode transition, vectors, context frame | Linker symbols and Rust kmain/trap ABI; frame layout must match exactly |
-| src/arch/*_user.S | Linked-in user test payloads | Current syscall ABI; not an app runtime |
-| src/virt.rs | QEMU PL011 and GICv2 | Fixed MMIO addresses and timer interrupt ID |
-| src/kernel.rs | Boot, globals, thread lifecycle, trap/syscall policy | Single-CPU global mutable state and IRQ-mask locking |
-| src/selftest.rs | On-boot runtime tests | Kernel and architecture interfaces |
-| tests/host.rs | Host regression tests | Core library and DTB fixtures |
-| build.rs/scripts/workflows | Build, link and boot automation | Rust targets, LLVM objcopy and QEMU |
+| src/fdt.rs | Bounded FDT discovery for RAM banks, reserved regions, CPUs, GIC and VirtIO-MMIO | Boot currently passes only first RAM region to the allocator; GICv3 unsupported |
+| src/frame.rs | Legacy bitmap allocator | Retained for compatibility and contiguous kernel stacks |
+| src/frame_pool.rs | Managed RAM membership, reservations, generational owner leases and shared lease lifetime | No per-zone allocation classes or full multi-bank boot mapping |
+| src/pt.rs | AArch64 4 KiB descriptor helpers, map/walk/unmap/protect and EL0 permission checks | Static table storage; no dynamic table allocator |
+| src/pt32.rs | ARMv7 short-descriptor small-page helpers and permission checks | Static table storage; no dynamic table allocator |
+| src/uaccess.rs | Bounded pointer/range arithmetic | Architecture page walks are in arch modules; no exception fixup table |
+| src/interrupt.rs | Bounded IRQ registry and deferred-work queue | Driver IRQ handlers and a dedicated worker remain |
+| src/time.rs | Monotonic counter conversion and deadline queue | Deadline callbacks and scheduler wakeups remain |
+| src/sched.rs | Fixed-slot priority scheduler with sleep, block, wake and accounting | No general wait queues or SMP synchronization |
+| src/process.rs | Generation-tagged PID and parent-child lifecycle | Fixed scheduler slots and limited resource accounting |
+| src/ipc.rs | Fixed-capacity message queue | Parent/child policy in kernel; no general blocking channels |
+| src/handles.rs | Generational rights/owner/transfer/revoke table | Complete syscall integration remains |
+| src/virt.rs | PL011 and GICv2 MMIO | No generic driver framework; GICv3 unsupported |
+| src/virtio_blk.rs | Polling VirtIO-MMIO v1 block sector read/write | Single request queue; write QEMU regression pending |
+| src/virtio.rs | VirtIO-MMIO transport discovery | Network/GPU/input are discovery only |
+| src/kernel.rs | Boot, process lifecycle, syscalls, frame ownership, IRQ dispatch and timekeeping | Single CPU, constrained address spaces, no heap |
+| src/arch/a64.rs | AArch64 trap, MMU, page-table operations, timer and PSCI | Fixed table templates and fixed user image window |
+| src/arch/a32.rs | ARMv7 trap, short-descriptor MMU, page-table operations, timer and PSCI | Fixed table templates and fixed user image window |
 
-## 3. Intended future layering
+## Milestone dependencies
 
-    Zig userspace and services
-              |
-       Versioned syscall ABI
-              |
-    Kernel interfaces: syscalls, handles, permissions
-              |
-    Process/thread/IPC services
-              |
-    Virtual + physical memory
-              |
-    Architecture HAL: CPU, MMU, traps, timer, IRQ
-              |
-    Platform discovery + driver model
-              |
-    SoC/QEMU device drivers
-              |
-       ARM64 / ARMv7 hardware
+| Milestone | Prerequisites | Current state | Unlocks |
+|---|---|---|---|
+| K1 | K0 | Present in main baseline | Boot and platform handoff |
+| K2 | K1 | Partial: frame leases, leaf mapping ops, page-checked user copies | Dynamic VM, heap, complete address spaces |
+| K3 | K1 | Partial: GICv2 registry, monotonic time, deferred queue | Device IRQs and deadline-aware scheduling |
+| K4 | K2 + K3 + synchronization | Partial: fixed-slot context switch and process lifecycle | Robust process/thread services |
+| K5 | K2 + K4 | Partial: ABI v1 and bounded services | Full Zig-facing kernel API |
+| K6 | K1 + K2 + K3 | Partial: serial/timer/block read; others discovery only | Operational storage/network/display/input |
+| K7 | K2 + K4 + K5 + K6 | Partial: W^X, leases, permission checks and handles | Complete resource isolation |
+| K8 | K1–K7 | Not complete | Full integration and qualification |
 
-Cross-cutting dependencies:
-- Synchronization is required before SMP, concurrent IRQ handlers or shared driver queues.
-- FDT/platform discovery feeds memory ownership, interrupt-controller selection and driver matching.
-- Fault-safe user access depends on address-space metadata and page-fault handling.
-- Process lifecycle depends on VM teardown, thread cleanup and resource ownership.
-- Driver registration depends on interrupt abstraction, MMIO mapping and synchronization.
-- Zig integration depends on a stable syscall ABI, not Rust internal layouts.
+K2 and K3 can progress in parallel. K4 must remain single CPU until memory, interrupt and synchronization contracts are complete. SMP is explicitly disabled.
 
-## 4. Milestone dependency order
+## Critical invariants
 
-| Milestone | Prerequisites | Unlocks |
-|---|---|---|
-| K0 assessment | Existing baseline | Factual inventory and plan |
-| K1 boot/architecture | K0 | DTB handoff validation, bounded platform memory description, CPU setup and per-CPU groundwork; multi-bank allocator support remains K2 |
-| K2 memory | K1 | Frame ownership, dynamic VM, heap and address spaces |
-| K3 interrupts/timers | K1 plus synchronization groundwork | GICv2/v3, interrupt dispatch and timer service |
-| K4 multitasking | K2 + K3 + synchronization | Process/thread lifecycle and optional SMP |
-| K5 interfaces | K2 + K4 | Stable syscall ABI, safe user copy, handles and permissions |
-| K6 drivers | K1 + K2 + K3 | Driver model and device services |
-| K7 security | K2 + K4 + K5 + K6 | Enforced isolation and resource policy |
-| K8 integration | K1–K7 | Zig userspace integration and reliability evidence |
-
-K2 and K3 can proceed in parallel after K1. K4 must not enable SMP before memory, interrupt and synchronization prerequisites pass. K5 should stabilize only after process and memory contracts exist.
-
-## 5. Zig ABI boundary
-
-Zig userspace must depend only on documented, versioned contracts:
-- ABI version, syscall numbers and register conventions per architecture.
-- Fixed-width integer types and explicit error encoding.
-- Process/thread lifecycle semantics.
-- Memory mapping and protection semantics.
-- Handle ownership and permission rules.
-- User buffer validation and lifetime rules.
-
-Do not expose Rust enums, usize, compiler layout, internal scheduler IDs or raw kernel pointers as stable ABI. Use fixed-width ABI structures with explicit size/version fields. Document AArch64 and ARMv7 calling conventions separately where they differ.
-
-## 6. Critical invariants
-
-1. Exception assembly frame layout must exactly match each architecture's Rust Frame.
-2. No physical page may be freed while any page table, stack, image, DTB or device mapping references it.
-3. No user mapping may be writable and executable simultaneously.
-4. User pointers must be checked against the current process mapping; copies must be fault-safe.
-5. IRQ handlers must not acquire locks held by interrupted code unless the protocol prevents deadlock.
-6. IRQ masking is not an SMP lock; replace single-core assumptions before enabling secondary CPUs.
-7. GIC selection must follow discovered hardware data and be validated before enabling interrupts.
-8. Heap and page-table allocation need explicit failure and rollback semantics.
-9. Zig ABI changes must be versioned and tested against an independently built userspace caller.
+1. A frame must not be returned while any lease or mapping still references it.
+2. Page-table mutation must invalidate the affected translation before backing memory is reclaimed.
+3. User mappings must not be writable and executable simultaneously.
+4. User buffer copies must validate the entire range and every covered page's permissions.
+5. IRQ handlers must remain bounded and nonblocking; deferred work runs outside the handler.
+6. IRQ masking is not an SMP lock.
+7. GIC selection follows validated FDT discovery; GICv3 remains unsupported.
+8. Kernel heap and page-table allocation require rollback and exhaustion behavior.
+9. Zig ABI exposes fixed-width documented contracts, never Rust internal layouts.
