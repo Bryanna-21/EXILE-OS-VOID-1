@@ -22,12 +22,14 @@ fn fdt_real_qemu_gicv2_128m() {
         }
     );
     assert_ne!(i.psci, PsciConduit::Absent);
+    assert_eq!(i.uart_base, Some(0x0900_0000));
 }
 
 #[test]
 fn fdt_real_qemu_1g_4cpu() {
     let i = fdt::parse(B).unwrap();
     assert_eq!((i.mem_size, i.cpus), (1 << 30, 4));
+    assert_eq!(i.uart_base, Some(0x0900_0000));
 }
 
 #[test]
