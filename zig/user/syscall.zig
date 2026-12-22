@@ -1,0 +1,68 @@
+const builtin = @import("builtin");
+const abi = @import("abi.zig");
+
+/// Invoke the verified two-argument kernel ABI.
+///
+/// AArch64: x8=number, x0=arg0, x1=arg1, result x0.
+/// ARMv7-A: r7=number, r0=arg0, r1=arg1, result r1:r0 (AAPCS EABI).
+/// The kernel handles SVC and validates user pointers for SYS_WRITE.
+pub fn invoke(number: u64, arg0: u64, arg1: u64) u64 {
+    if (comptime builtin.cpu.arch == .aarch64) {
+        return asm volatile ("svc #0"
+            : [result] "={x0}" (-> u64),
+            : [number] "{x8}" (number),
+              [arg0] "0" (arg0),
+              [arg1] "{x1}" (arg1),
+            : "memory"
+        );
+    } else if (comptime builtin.cpu.arch == .arm) {
+        // The Rust trap frame returns the 64-bit result in r1:r0. Store both
+        // words through a caller-provided pointer because Zig inline assembly supports one output.
+        var result: u64 = undefined;
+        asm volatile (
+            \\mov r0, r4
+            \\mov r1, r5
+            \\mov r7, r6
+            \\svc #0
+            \\str r0, [r3]
+            \\str r1, [r3, #4]
+            :
+            : [arg0] "{r4}" (@as(u32, @truncate(arg0))),
+              [arg1] "{r5}" (@as(u32, @truncate(arg1))),
+              [number] "{r6}" (@as(u32, @truncate(number))),
+              [result_ptr] "{r3}" (&result),
+            : "r0", "r1", "r7", "memory"
+        );
+        return result;
+    } else {
+        @compileError("Nebula userspace supports only AArch64 and ARMv7-A");
+    }
+}
+
+pub fn yield() void {
+    _ = invoke(abi.SYS_YIELD, 0, 0);
+}
+
+pub fn sleep(duration_ticks: u64) void {
+    _ = invoke(abi.SYS_SLEEP, duration_ticks, 0);
+}
+
+pub fn ticks() u64 {
+    return invoke(abi.SYS_TICKS, 0, 0);
+}
+
+pub fn write(bytes: []const u8) abi.Error!usize {
+    if (bytes.len == 0 or bytes.len > abi.MAX_WRITE) return error.InvalidLength;
+    const result = try abi.decode(invoke(abi.SYS_WRITE, @intCast(@intFromPtr(bytes.ptr)), @intCast(bytes.len)));
+    return @intCast(result);
+}
+
+/// Exit the current user task. The kernel marks the task dead and schedules another task.
+pub fn exit(code: u32) noreturn {
+    _ = invoke(abi.SYS_EXIT, code, 0);
+    while (true) {
+        if (comptime builtin.cpu.arch == .aarch64 or builtin.cpu.arch == .arm) {
+            asm volatile ("wfi");
+        }
+    }
+}
