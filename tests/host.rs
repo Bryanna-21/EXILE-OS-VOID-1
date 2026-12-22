@@ -233,7 +233,7 @@ fn user_pages_are_el0_only_where_intended() {
     }
     assert_ne!(pt::attrs(Kind::UserText) & pt::PXN, 0);
     assert_ne!(pt::attrs(Kind::UserRodata) & pt::UXN, 0);
-    assert_eq!(nebula_core::pt32::policy(Kind::UserRodata).1, true);
+    assert!(nebula_core::pt32::policy(Kind::UserRodata).1);
 }
 
 #[test]
