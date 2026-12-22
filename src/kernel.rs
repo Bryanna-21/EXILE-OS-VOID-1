@@ -11,7 +11,7 @@ use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FramePool};
 use nebula_core::handles::HandleTable;
 use nebula_core::interrupt::{
-    DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler,
+    DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
 };
 use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
@@ -187,7 +187,10 @@ pub fn unregister_irq(id: u32) -> Result<(), IrqError> {
 }
 
 /// Queue bounded work for execution outside the IRQ handler.
-pub fn defer_work(handler: DeferredHandler, argument: u64) -> Result<(), ()> {
+pub fn defer_work(
+    handler: DeferredHandler,
+    argument: u64,
+) -> Result<(), WorkQueueError> {
     locked(|| deferred_work().enqueue(handler, argument))
 }
 
