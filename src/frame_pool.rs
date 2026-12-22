@@ -92,8 +92,7 @@ impl<'a> FramePool<'a> {
         lease_store.entries.fill(None);
         lease_store.generations.fill(1);
         lease_store.active = 0;
-        let mut allocator = FrameAlloc::new(bits, base, frames)?;
-        allocator.reserve(base, span);
+        let mut allocator = FrameAlloc::new_reserved(bits, base, frames)?;
 
         for &(region_base, region_size) in usable {
             if region_size == 0 {
