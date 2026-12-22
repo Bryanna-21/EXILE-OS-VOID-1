@@ -16,20 +16,20 @@ pub const Surface = struct {
     }
 
     pub fn clear(self: *Surface, color: u32) void {
-        for (0..self.height) |y| @memset(self.pixels[y * @as(usize, self.stride) .. y * @as(usize, self.stride) + self.width], normalize(self.format, color));
+        for (0..@as(usize, self.height)) |y| @memset(self.pixels[y * @as(usize, self.stride) .. y * @as(usize, self.stride) + @as(usize, self.width)], normalize(self.format, color));
     }
 
     pub fn pixel(self: *Surface, x: i32, y: i32, color: u32) Error!void {
         if (x < 0 or y < 0 or @as(i64, x) >= self.width or @as(i64, y) >= self.height) return error.OutOfBounds;
-        self.pixels[@as(usize, @intCast(y)) * self.stride + @as(usize, @intCast(x))] = normalize(self.format, color);
+        self.pixels[@as(usize, @intCast(y)) * @as(usize, self.stride) + @as(usize, @intCast(x))] = normalize(self.format, color);
     }
 
     pub fn rect(self: *Surface, x: i32, y: i32, w: u32, h: u32, color: u32) void {
         if (w == 0 or h == 0) return;
         const left = @max(@as(i64, 0), x);
         const top = @max(@as(i64, 0), y);
-        const right = @min(@as(i64, self.width), @as(i64, x) + w);
-        const bottom = @min(@as(i64, self.height), @as(i64, y) + h);
+        const right = @min(@as(i64, self.width), @as(i64, x) + @as(i64, w));
+        const bottom = @min(@as(i64, self.height), @as(i64, y) + @as(i64, h));
         if (left >= right or top >= bottom) return;
         const c = normalize(self.format, color);
         for (@as(usize, @intCast(top))..@as(usize, @intCast(bottom))) |row|
@@ -37,10 +37,10 @@ pub const Surface = struct {
     }
 
     pub fn blit(self: *Surface, source: *const Surface, dst_x: i32, dst_y: i32) void {
-        for (0..source.height) |sy| {
+        for (0..@as(usize, source.height)) |sy| {
             const dy = @as(i64, dst_y) + @as(i64, @intCast(sy));
             if (dy < 0 or dy >= @as(i64, self.height)) continue;
-            for (0..source.width) |sx| {
+            for (0..@as(usize, source.width)) |sx| {
                 const dx = @as(i64, dst_x) + @as(i64, @intCast(sx));
                 if (dx < 0 or dx >= @as(i64, self.width)) continue;
                 const src = source.pixels[sy * @as(usize, source.stride) + sx];
