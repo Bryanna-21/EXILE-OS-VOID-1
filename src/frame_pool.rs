@@ -239,7 +239,8 @@ impl<'a> FramePool<'a> {
         self.lease_store.generations[slot] =
             self.lease_store.generations[slot].wrapping_add(1).max(1);
         if !self
-            .leases
+            .lease_store
+            .entries
             .iter()
             .flatten()
             .any(|other| other.address == entry.address)
@@ -281,7 +282,8 @@ impl<'a> FramePool<'a> {
                 let address = self.base + index as u64 * PAGE;
                 if self.lease_store.active != 0
                     && self
-                        .leases
+                        .lease_store
+            .entries
                         .iter()
                         .flatten()
                         .any(|entry| entry.address == address)
@@ -320,7 +322,8 @@ impl<'a> FramePool<'a> {
             let address = self.base + index as u64 * PAGE;
             if self.lease_store.active != 0
                 && self
-                    .leases
+                    .lease_store
+            .entries
                     .iter()
                     .flatten()
                     .any(|entry| entry.address == address)
