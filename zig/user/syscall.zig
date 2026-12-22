@@ -20,15 +20,18 @@ pub fn invoke(number: u64, arg0: u64, arg1: u64) u64 {
         // words through r2 because Zig inline assembly supports one output.
         var result: u64 = undefined;
         asm volatile (
+            \\mov r0, r4
+            \\mov r1, r5
+            \\mov r7, r6
             \\svc #0
-            \\str r0, [r2]
-            \\str r1, [r2, #4]
+            \\str r0, [r3]
+            \\str r1, [r3, #4]
             :
-            : [number] "{r7}" (@as(u32, @truncate(number))),
-              [arg0] "{r0}" (@as(u32, @truncate(arg0))),
-              [arg1] "{r1}" (@as(u32, @truncate(arg1))),
-              [result_ptr] "{r2}" (&result),
-            : "memory"
+            : [arg0] "{r4}" (@as(u32, @truncate(arg0))),
+              [arg1] "{r5}" (@as(u32, @truncate(arg1))),
+              [number] "{r6}" (@as(u32, @truncate(number))),
+              [result_ptr] "{r3}" (&result),
+            : "r0", "r1", "r7", "memory"
         );
         return result;
     } else {
