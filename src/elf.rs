@@ -187,7 +187,7 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
 mod tests {
     use super::*;
 
-    fn a64_fixture() -> [u8; 120] {
+    fn a64_fixture() -> [u8; 124] {
         let mut b = [0u8; 124];
         b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         b[16..18].copy_from_slice(&2u16.to_le_bytes());
@@ -201,7 +201,7 @@ mod tests {
         b[64..68].copy_from_slice(&1u32.to_le_bytes());
         b[68..72].copy_from_slice(&5u32.to_le_bytes()); // R-X
         b[72..80].copy_from_slice(&0x78u64.to_le_bytes());
-        b[80..88].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        b[80..88].copy_from_slice(&0x4001_0000u64.to_le_bytes());
         b[96..104].copy_from_slice(&4u64.to_le_bytes());
         b[104..112].copy_from_slice(&8u64.to_le_bytes());
         b[112..120].copy_from_slice(&1u64.to_le_bytes());
