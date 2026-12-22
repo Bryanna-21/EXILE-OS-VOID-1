@@ -58,6 +58,13 @@ pub fn mmap() abi.Error![*]u8 {
     return @ptrFromInt(@as(usize, @intCast(result)));
 }
 
+/// Read one 512-byte sector from the initialized kernel VirtIO block device.
+/// The kernel validates the complete writable user buffer before copying data.
+pub fn readBlockSector(sector: u64, output: *[abi.BLOCK_SECTOR_BYTES]u8) abi.Error!void {
+    const result = try abi.decode(invoke(abi.SYS_BLOCK_READ_SECTOR, sector, @intCast(@intFromPtr(output))));
+    if (result != abi.BLOCK_SECTOR_BYTES) return error.KernelRejected;
+}
+
 pub fn munmap() abi.Error!void {
     _ = try abi.decode(invoke(abi.SYS_MUNMAP, 0, 0));
 }
