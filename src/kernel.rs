@@ -1180,12 +1180,12 @@ fn copy_from_user(slot: usize, address: u64, output: &mut [u8], allowed: &[(u64,
     if !user_buffer_valid(slot, address, length, false, allowed) {
         return false;
     }
-    // SAFETY: every covered leaf was walked and checked readable while the single-CPU
-    // kernel lock prevents address-space mutation; output is a valid kernel slice.
+    // SAFETY: output is a valid kernel slice. The architecture copy routine catches
+    // an unexpected hardware fault and returns the copied prefix length.
     unsafe {
-        core::ptr::copy_nonoverlapping(address as *const u8, output.as_mut_ptr(), output.len());
+        arch::copy_from_user(output.as_mut_ptr(), address as *const u8, output.len())
+            == output.len()
     }
-    true
 }
 
 fn copy_to_user(slot: usize, address: u64, input: &[u8], allowed: &[(u64, u64)]) -> bool {
@@ -1195,12 +1195,11 @@ fn copy_to_user(slot: usize, address: u64, input: &[u8], allowed: &[(u64, u64)])
     if !user_buffer_valid(slot, address, length, true, allowed) {
         return false;
     }
-    // SAFETY: every covered leaf was walked and checked writable while the single-CPU
-    // kernel lock prevents address-space mutation; input is a valid kernel slice.
+    // SAFETY: input is a valid kernel slice. The architecture copy routine catches
+    // an unexpected hardware fault and returns the copied prefix length.
     unsafe {
-        core::ptr::copy_nonoverlapping(input.as_ptr(), address as *mut u8, input.len());
+        arch::copy_to_user(address as *mut u8, input.as_ptr(), input.len()) == input.len()
     }
-    true
 }
 
 fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
