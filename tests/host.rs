@@ -29,6 +29,8 @@ fn fdt_real_qemu_gicv2_128m() {
 fn fdt_real_qemu_1g_4cpu() {
     let i = fdt::parse(B).unwrap();
     assert_eq!((i.mem_size, i.cpus), (1 << 30, 4));
+    assert_eq!(i.cpu_id_count, 4);
+    assert_eq!(i.cpu_hardware_ids[..4], [Some(0), Some(1), Some(2), Some(3)]);
     assert_eq!(i.uart_base, Some(0x0900_0000));
 }
 
@@ -374,4 +376,16 @@ fn fdt_rejects_unaligned_reservation_map_and_bad_property_string_offset() {
     }
     assert!(changed);
     assert_eq!(fdt::parse(&property), Err(FdtError::BadPropertyName));
+}
+
+
+#[test]
+fn cpu_topology_records_secondaries_without_online_transition() {
+    use nebula_core::boot::{CpuTopology, BootError};
+    let mut topology = CpuTopology::new(0);
+    assert_eq!(topology.add_secondary(1), Ok(1));
+    assert_eq!(topology.add_secondary(2), Ok(2));
+    assert_eq!(topology.add_secondary(1), Err(BootError::InvalidCpuId));
+    assert_eq!(topology.len(), 3);
+    assert!(topology.iter().skip(1).all(|cpu| !cpu.online));
 }
