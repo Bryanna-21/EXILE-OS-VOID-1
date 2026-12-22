@@ -207,7 +207,10 @@ impl<D: BlockDevice> NebulaFs<D> {
     fn read_record(&mut self, slot: usize) -> Result<[u8; RECORD_BYTES], FsError<D::Error>> {
         let mut sector = [0u8; SECTOR_SIZE];
         self.device
-            .read_sector(INODE_START + (slot / RECORDS_PER_SECTOR) as u64, &mut sector)
+            .read_sector(
+                INODE_START + (slot / RECORDS_PER_SECTOR) as u64,
+                &mut sector,
+            )
             .map_err(FsError::Device)?;
         let start = (slot % RECORDS_PER_SECTOR) * RECORD_BYTES;
         let mut record = [0u8; RECORD_BYTES];
@@ -356,13 +359,10 @@ mod tests {
         let mut fs = NebulaFs::format(disk()).unwrap();
         fs.create(b"a").unwrap();
         fs.create(b"b").unwrap();
-        let mut entries = [
-            DirEntry {
-                name: [0; NAME_BYTES],
-                size: 0,
-            };
-            2
-        ];
+        let mut entries = [DirEntry {
+            name: [0; NAME_BYTES],
+            size: 0,
+        }; 2];
         assert_eq!(fs.list(&mut entries).unwrap(), 2);
         fs.remove(b"a").unwrap();
         assert_eq!(fs.read_file(b"a", 0, &mut [0; 1]), Err(FsError::NotFound));
