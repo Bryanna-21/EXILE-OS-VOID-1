@@ -27,13 +27,13 @@ No physical hardware discovery, storage driver integration, userspace serial dri
 
 ## Hosted verification
 
-On branch commit 76510d3ec4e8171f507b91e124d78c5c15aa4a5d:
+On implementation commit 37035fc0c75dbdc7d6a7b20af9bf1048810ede7b:
 
-- Zig userspace workflow run 51041079746 passed on both AArch64 and ARMv7-A. Both jobs passed Zig formatting, U1 runtime tests, U3 storage tests, all U4–U6 platform tests (including serial chunking), Rust/Zig ABI checks, Rust host tests, freestanding userspace builds, ELF entry/architecture checks and unresolved-symbol validation.
-- Quality workflow run 51041079797 passed Zig formatting, Rust formatting, Zig host tests and Rust host tests.
-- Host checks run 51041079570 passed Rust formatting, host tests and Clippy.
-- Zig kernel run 51041079654 and Zig toolchain run 51041079608 passed.
-- ARM build/QEMU run 51041079692 passed both architecture builds, AArch64 and ARMv7-A kernel boot self-tests, and the existing QEMU acceptance matrix.
+- Zig userspace workflow run 51041987454 passed on both AArch64 and ARMv7-A. Both jobs passed Zig formatting, U1 runtime tests, U3 storage tests, all U4–U6 platform tests (including serial chunking), Rust/Zig ABI checks, Rust host tests, freestanding userspace builds, ELF entry/architecture checks and unresolved-symbol validation.
+- Quality workflow run 51041987366 passed Zig formatting, Rust formatting, Zig host tests and Rust host tests.
+- Host checks run 51041987381 passed Rust formatting, host tests and Clippy.
+- Zig kernel run 51041888534 and Zig toolchain run 51041987345 passed.
+- ARM build/QEMU run 51041079692 (kernel-only QEMU verification on the preceding source revision; no Rust kernel source changed afterward) passed both architecture builds, AArch64 and ARMv7-A kernel boot self-tests, and the existing QEMU acceptance matrix.
 
 The QEMU result validates the existing Rust kernel boot and self-test suite only. It does not exercise a QEMU framebuffer, display presentation, input device or U4–U6 hardware driver. All new platform tests are host-side software tests using caller-owned buffers and explicit fixtures.
 
