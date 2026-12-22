@@ -15,7 +15,7 @@ one() { # arch cpu mem smp machine-extra
   if [[ $rc == 0 ]] && grep -aq "SELFTEST: PASS" "$log" && ! grep -aqE "\[FAIL\]|FATAL|PANIC" "$log"; then
     pass=$((pass+1)); printf 'PASS %-8s %-11s mem=%-5s smp=%s %-22s %s\n' "$1" "$2" "$3" "$4" "${5:-}" "$summary"
   else
-    fail=$((fail+1)); printf 'FAIL %-8s %-11s mem=%-5s smp=%s %s rc=%s\n' "$1" "$2" "$3" "$4" "${5:-}" "$rc"; tail -15 "$log"
+    fail=$((fail+1)); printf 'FAIL %-8s %-11s mem=%-5s smp=%s %s rc=%s\n' "$1" "$2" "$3" "$4" "${5:-}" "$rc"; tail -100 "$log"
   fi
   rm -f "$log"
 }
