@@ -9,6 +9,7 @@ use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
+use nebula_core::heap::KernelHeap;
 use nebula_core::handles::HandleTable;
 use nebula_core::interrupt::{
     DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
@@ -62,6 +63,10 @@ pub enum Event {
 
 static mut SCHED: Scheduler = Scheduler::new();
 static mut FRAMES: Option<FramePool<'static>> = None;
+#[repr(C, align(4096))]
+struct KernelHeapBacking([u8; 64 * 1024]);
+static mut KERNEL_HEAP_BACKING: KernelHeapBacking = KernelHeapBacking([0; 64 * 1024]);
+static mut KERNEL_HEAP: KernelHeap = KernelHeap::new();
 static mut FRAME_LEASE_STORE: FrameLeaseStore = FrameLeaseStore::new();
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
 static mut MANAGED_BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
@@ -430,6 +435,20 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         arch::image_start(),
         arch::image_end()
     );
+    // The heap backing is static kernel-image memory, already covered by the
+    // established identity map. It is initialized only after MMU activation.
+    // SAFETY: boot is single-threaded; this region is exclusive and remains mapped.
+    unsafe {
+        let backing = &raw mut KERNEL_HEAP_BACKING;
+        let heap = &mut *(&raw mut KERNEL_HEAP);
+        if heap
+            .initialize((*backing).0.as_mut_ptr(), (*backing).0.len())
+            .is_err()
+        {
+            fatal("kernel heap initialization failed");
+        }
+    }
+    kprintln!("kernel heap: 64 KiB initialized (single-CPU serialized)");
     for device in info.virtio.iter().flatten() {
         match crate::virtio::probe(device.base, device.size) {
             Ok(found) => {
