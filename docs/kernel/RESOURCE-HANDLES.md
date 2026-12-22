@@ -13,4 +13,4 @@ src/handles.rs provides a fixed-capacity handle table with:
 The table stores references to kernel-owned object identifiers; it does not allocate or expose kernel object memory. Object lifetime remains the responsibility of the owning subsystem.
 
 ## Outstanding integration
-The table is not yet attached to each live process in src/kernel.rs; there are no handle create/close/transfer syscalls yet. IPC still uses the existing PID-targeted queue authorization. These APIs are kernel-core foundations, not a completed capability ABI.
+The kernel currently owns one bounded handle table and revokes entries by owner PID during process reap. There are no handle create/close/transfer syscalls or live subsystem-object registration yet. IPC still uses the existing PID-targeted queue authorization. These APIs are kernel-core foundations, not a completed capability ABI.
