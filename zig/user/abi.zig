@@ -14,6 +14,8 @@ pub const SYS_RECV: u64 = 9;
 pub const SYS_GETPID: u64 = 10;
 pub const SYS_MMAP: u64 = 11;
 pub const SYS_MUNMAP: u64 = 12;
+pub const SYS_BLOCK_READ_SECTOR: u64 = 13;
+pub const BLOCK_SECTOR_BYTES: usize = 512;
 pub const ERR: u64 = 0xffff_ffff_ffff_ffff;
 pub const MAX_WRITE: usize = 128;
 
