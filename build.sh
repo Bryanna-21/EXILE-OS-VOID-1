@@ -26,7 +26,12 @@ build() { # name target image
   mkdir -p "dist/$1"
   cp "target/$2/release/nebula-mobile" "dist/$1/nebula-mobile.elf"
   "$OBJCOPY" -O binary "dist/$1/nebula-mobile.elf" "dist/$1/$3"
-  if [[ -n "$init_elf" ]]; then touch "dist/$1/zig-init-embedded"; else rm -f "dist/$1/zig-init-embedded"; fi
+  if [[ -n "$init_elf" ]]; then
+    cp "$init_elf" "dist/$1/nebula-init.elf"
+    touch "dist/$1/zig-init-embedded"
+  else
+    rm -f "dist/$1/zig-init-embedded" "dist/$1/nebula-init.elf"
+  fi
   echo "built dist/$1/$3"
 }
 
