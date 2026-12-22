@@ -156,14 +156,44 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let off_strings = be32(blob, 12).ok_or(FdtError::BadHeader)? as usize;
     let sz_strings = be32(blob, 32).ok_or(FdtError::BadHeader)? as usize;
     let sz_struct = be32(blob, 36).ok_or(FdtError::BadHeader)? as usize;
-    let st_end = off_struct
-        .checked_add(sz_struct)
-        .ok_or(FdtError::BadHeader)?;
-    let sr_end = off_strings
-        .checked_add(sz_strings)
-        .ok_or(FdtError::BadHeader)?;
-    if st_end > total || sr_end > total || !off_struct.is_multiple_of(4) {
+    let off_reserve = be32(blob, 16).ok_or(FdtError::BadHeader)? as usize;
+    let version = be32(blob, 20).ok_or(FdtError::BadHeader)?;
+    let last_compatible = be32(blob, 24).ok_or(FdtError::BadHeader)?;
+    if !(16..=17).contains(&version) || last_compatible > version || last_compatible > 17 {
+        return Err(FdtError::BadVersion);
+    }
+    let st_end = off_struct.checked_add(sz_struct).ok_or(FdtError::BadHeader)?;
+    let sr_end = off_strings.checked_add(sz_strings).ok_or(FdtError::BadHeader)?;
+    if off_struct < 40 || off_strings < 40 || off_reserve < 40
+        || st_end > total || sr_end > total || !off_struct.is_multiple_of(4)
+        || !off_reserve.is_multiple_of(8)
+    {
         return Err(FdtError::BadHeader);
+    }
+    let overlaps = |a: usize, ae: usize, b: usize, be: usize| a < be && b < ae;
+    if overlaps(off_struct, st_end, off_strings, sr_end) {
+        return Err(FdtError::OverlappingBlocks);
+    }
+    let mut reserved_regions = [None; MAX_RESERVED_REGIONS];
+    let mut reserved_count = 0usize;
+    let mut reserve_pos = off_reserve;
+    let reserve_end;
+    loop {
+        let address = be64(blob, reserve_pos).ok_or(FdtError::BadHeader)?;
+        let size = be64(blob, reserve_pos.checked_add(8).ok_or(FdtError::BadHeader)?)
+            .ok_or(FdtError::BadHeader)?;
+        reserve_pos = reserve_pos.checked_add(16).ok_or(FdtError::BadHeader)?;
+        if address == 0 && size == 0 { reserve_end = reserve_pos; break; }
+        if size == 0 || address.checked_add(size).is_none() { return Err(FdtError::AddressOverflow); }
+        if reserved_count == MAX_RESERVED_REGIONS { return Err(FdtError::TooManyRegions); }
+        reserved_regions[reserved_count] = Some(MemoryRegion { base: address, size });
+        reserved_count += 1;
+        if reserve_pos > total { return Err(FdtError::BadHeader); }
+    }
+    if reserve_end > total || overlaps(off_reserve, reserve_end, off_struct, st_end)
+        || overlaps(off_reserve, reserve_end, off_strings, sr_end)
+    {
+        return Err(FdtError::OverlappingBlocks);
     }
     let st = &blob[off_struct..st_end];
     let strs = &blob[off_strings..sr_end];
