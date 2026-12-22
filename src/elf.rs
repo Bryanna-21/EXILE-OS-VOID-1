@@ -303,7 +303,7 @@ mod tests {
 
     fn arm_fixture() -> [u8; 88] {
         let mut b = [0u8; 88];
-        b[..7].copy_from_slice(b"\\x7fELF\\x01\\x01\\x01");
+        b[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
         b[16..18].copy_from_slice(&2u16.to_le_bytes());
         b[18..20].copy_from_slice(&40u16.to_le_bytes());
         b[20..24].copy_from_slice(&1u32.to_le_bytes());
