@@ -1,0 +1,67 @@
+name: ARM build and QEMU boot
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm-qemu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm-qemu:
+    name: Build and boot ARM32 + ARM64
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain components
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src, llvm-tools-preview
+
+      - name: Install QEMU and LLVM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-system-arm llvm
+
+      - name: Verify required tools
+        run: |
+          rustc --version
+          cargo --version
+          qemu-system-aarch64 --version
+          qemu-system-arm --version
+          llvm-objcopy --version
+
+      - name: Build both architectures
+        run: |
+          chmod +x build.sh run.sh matrix.sh
+          ./build.sh all
+
+      - name: Boot AArch64 and require self-test PASS
+        run: ./run.sh aarch64
+
+      - name: Boot ARMv7-A and require self-test PASS
+        run: ./run.sh armv7
+
+      - name: Run QEMU acceptance matrix
+        env:
+          REPEAT: "1"
+        run: ./matrix.sh
+
+      - name: Upload build outputs and QEMU logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nebula-mobile-arm-qemu-${{ github.run_id }}
+          path: |
+            dist/
+          if-no-files-found: ignore
+          retention-days: 14
