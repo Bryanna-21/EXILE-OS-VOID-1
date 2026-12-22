@@ -23,7 +23,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .linkage = .static,
-        .entry = .{ .symbol_name = "_start" },
     });
     kernel.root_module.strip = false;
     b.installArtifact(kernel);
