@@ -203,6 +203,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut depth = 0usize;
     let mut top = Top::Other;
     let mut soc_depth = false;
+    let mut memory_banks = [None; MAX_MEMORY_BANKS];
+    let mut memory_count = 0usize;
     let mut mem: Option<(u64, u64)> = None;
     let mut cpus = 0u32;
     let mut psci = PsciConduit::Absent;
@@ -307,12 +309,24 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     }
                 } else if depth == 2 || (depth == 3 && top == Top::Device) {
                     match (top, pname) {
-                        (Top::Memory, b"reg") if mem.is_none() => {
-                            let (a, n) = cells(data, addr_cells).ok_or(FdtError::BadMemoryReg)?;
-                            let (s, _) =
-                                cells(data.get(n..).ok_or(FdtError::Truncated)?, size_cells)
-                                    .ok_or(FdtError::BadMemoryReg)?;
-                            mem = Some((a, s));
+                        (Top::Memory, b"reg") => {
+                            let tuple = (addr_cells as usize + size_cells as usize) * 4;
+                            if tuple == 0 || !data.len().is_multiple_of(tuple) {
+                                return Err(FdtError::BadMemoryReg);
+                            }
+                            for chunk in data.chunks_exact(tuple) {
+                                let (a, n) = cells(chunk, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                                let (s, _) = cells(&chunk[n..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                                if s == 0 || a.checked_add(s).is_none() {
+                                    return Err(FdtError::AddressOverflow);
+                                }
+                                if memory_count == MAX_MEMORY_BANKS {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                memory_banks[memory_count] = Some(MemoryRegion { base: a, size: s });
+                                memory_count += 1;
+                                if mem.is_none() { mem = Some((a, s)); }
+                            }
                         }
                         (Top::Psci, b"method") => {
                             psci = match cstr(data, 0) {
@@ -391,6 +405,10 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     Ok(BootInfo {
         mem_base,
         mem_size,
+        memory_banks,
+        memory_count,
+        reserved_regions,
+        reserved_count,
         cpus,
         psci,
         gic,
