@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Boot the Rust kernel on QEMU virt with FDT-described virtio block and network devices.
-# The kernel currently probes the virtio transport; it does not yet operate these devices.
+# Boot the Rust kernel on QEMU virt with FDT-described virtio block, network, GPU and input devices.
+# The kernel currently probes the virtio transports; it does not yet operate these devices.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
