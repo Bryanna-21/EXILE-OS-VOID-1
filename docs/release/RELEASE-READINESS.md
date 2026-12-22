@@ -21,3 +21,17 @@
 | Performance baselines | Not measured | Reproducible benchmark runs with raw logs |
 
 A release may be declared ready only after all mandatory end-to-end gates are supported by current-commit evidence. Compilation and packaging alone are insufficient.
+
+
+## R6 process-runtime foundation (in progress)
+
+| R6 gate | State | Evidence / remaining work |
+|---|---|---|
+| Bounded process identity and lifecycle state machine | Foundation implemented | src/process.rs host tests; not yet authoritative in live kernel trap path |
+| Generation-safe PID reuse and parent wait/reap | Foundation implemented | stale PID and parent authorization tests; kernel integration outstanding |
+| Resource handle rights and revocation | Foundation implemented | src/handles.rs host tests; per-process attachment and syscalls outstanding |
+| General multi-page address-space lifecycle | Not implemented | Current per-slot page tables and fixed one-page mmap remain |
+| User-supplied ELF process creation | Not implemented | Current syscall spawn accepts linked entry points; kernel-side embedded ELF loader only |
+| Zig service state from kernel lifecycle | Not implemented | Existing service manager remains a host-side state machine |
+| Two independently loaded Zig processes under QEMU | Not yet verified | Requires real runtime tests on both architectures |
+| AArch64 and ARMv7-A R6 regressions | Pending | Hosted workflows must pass on final R6 head |
