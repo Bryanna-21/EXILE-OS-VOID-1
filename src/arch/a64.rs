@@ -122,7 +122,7 @@ pub fn hardware_cpu_id() -> u64 {
     let value: u64;
     // SAFETY: MPIDR_EL1 is a read-only architectural CPU identity register.
     unsafe { asm!("mrs {0}, mpidr_el1", out(reg) value, options(nomem, nostack)) };
-    value & 0x00ff_ffff
+    value & 0x0000_00ff_00ff_ffff
 }
 
 pub fn protection_ok() -> bool {
