@@ -1,7 +1,9 @@
 const checksum = @import("checksum.zig");
 pub const Error = error{ Truncated, InvalidVersion, InvalidHeaderLength, InvalidTotalLength, BadChecksum, FragmentUnsupported };
 pub const Header = struct { header_length: usize, total_length: usize, identification: u16, flags_fragment: u16, ttl: u8, protocol: u8, source: [4]u8, destination: [4]u8, payload: []const u8 };
-fn read16(b: []const u8, i: usize) u16 { return (@as(u16, b[i]) << 8) | b[i + 1]; }
+fn read16(b: []const u8, i: usize) u16 {
+    return (@as(u16, b[i]) << 8) | b[i + 1];
+}
 
 pub fn parse(packet: []const u8) Error!Header {
     if (packet.len < 20) return error.Truncated;

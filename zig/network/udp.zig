@@ -1,7 +1,9 @@
 const checksum = @import("checksum.zig");
 pub const Error = error{ Truncated, InvalidLength, BadChecksum };
 pub const Datagram = struct { source_port: u16, destination_port: u16, payload: []const u8 };
-fn read16(b: []const u8, i: usize) u16 { return (@as(u16, b[i]) << 8) | b[i + 1]; }
+fn read16(b: []const u8, i: usize) u16 {
+    return (@as(u16, b[i]) << 8) | b[i + 1];
+}
 
 pub fn parse(packet: []const u8, source: [4]u8, destination: [4]u8) Error!Datagram {
     if (packet.len < 8) return error.Truncated;

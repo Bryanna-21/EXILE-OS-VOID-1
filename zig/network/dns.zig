@@ -2,8 +2,12 @@ pub const Error = error{ Truncated, InvalidHeader, InvalidName, CompressionLoop,
 pub const max_answers: usize = 16;
 pub const Answer = struct { name: []const u8, address: [4]u8, ttl: u32 };
 pub const Response = struct { id: u16, flags: u16, answers: [max_answers]Answer, answer_count: usize };
-fn read16(b: []const u8, i: usize) u16 { return (@as(u16, b[i]) << 8) | b[i + 1]; }
-fn read32(b: []const u8, i: usize) u32 { return (@as(u32, b[i]) << 24) | (@as(u32, b[i + 1]) << 16) | (@as(u32, b[i + 2]) << 8) | b[i + 3]; }
+fn read16(b: []const u8, i: usize) u16 {
+    return (@as(u16, b[i]) << 8) | b[i + 1];
+}
+fn read32(b: []const u8, i: usize) u32 {
+    return (@as(u32, b[i]) << 24) | (@as(u32, b[i + 1]) << 16) | (@as(u32, b[i + 2]) << 8) | b[i + 3];
+}
 
 fn skipName(packet: []const u8, start: usize) Error!usize {
     var pos = start;
@@ -63,9 +67,9 @@ pub fn parseAResponse(packet: []const u8, expected_id: u16) Error!Response {
 test "DNS parser accepts bounded A answers and rejects mismatched IDs" {
     const t = @import("std").testing;
     const packet = [_]u8{
-        0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0,
-        1, 'a', 0, 0, 1, 0, 1,
-        0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 203, 0, 113, 7,
+        0x12, 0x34, 0x81, 0x80, 0,  1, 0, 1,    0,    0,   0, 0,
+        1,    'a',  0,    0,    1,  0, 1, 0xc0, 0x0c, 0,   1, 0,
+        1,    0,    0,    0,    60, 0, 4, 203,  0,    113, 7,
     };
     const result = try parseAResponse(&packet, 0x1234);
     try t.expectEqual(@as(usize, 1), result.answer_count);

@@ -4,15 +4,25 @@ pub const Error = error{ InvalidAddress, InvalidName, DuplicateInterface, Capaci
 
 pub const MacAddress = struct {
     octets: [6]u8,
-    pub fn isUnicast(self: MacAddress) bool { return (self.octets[0] & 1) == 0 and !self.isZero(); }
-    pub fn isZero(self: MacAddress) bool { return std.mem.allEqual(u8, &self.octets, 0); }
-    pub fn eql(a: MacAddress, b: MacAddress) bool { return std.mem.eql(u8, &a.octets, &b.octets); }
+    pub fn isUnicast(self: MacAddress) bool {
+        return (self.octets[0] & 1) == 0 and !self.isZero();
+    }
+    pub fn isZero(self: MacAddress) bool {
+        return std.mem.allEqual(u8, &self.octets, 0);
+    }
+    pub fn eql(a: MacAddress, b: MacAddress) bool {
+        return std.mem.eql(u8, &a.octets, &b.octets);
+    }
 };
 
 pub const IPv4 = struct {
     octets: [4]u8,
-    pub fn value(self: IPv4) u32 { return (@as(u32, self.octets[0]) << 24) | (@as(u32, self.octets[1]) << 16) | (@as(u32, self.octets[2]) << 8) | self.octets[3]; }
-    pub fn eql(a: IPv4, b: IPv4) bool { return a.value() == b.value(); }
+    pub fn value(self: IPv4) u32 {
+        return (@as(u32, self.octets[0]) << 24) | (@as(u32, self.octets[1]) << 16) | (@as(u32, self.octets[2]) << 8) | self.octets[3];
+    }
+    pub fn eql(a: IPv4, b: IPv4) bool {
+        return a.value() == b.value();
+    }
     pub fn inPrefix(self: IPv4, network: IPv4, prefix: u8) bool {
         if (prefix > 32) return false;
         const mask: u32 = if (prefix == 0) 0 else (~@as(u32, 0)) << @as(u5, @intCast(32 - prefix));
@@ -45,11 +55,16 @@ pub const Registry = struct {
         for (self.entries) |entry| if (entry) |old| {
             if (old.id == iface.id or std.mem.eql(u8, old.name, iface.name)) return error.DuplicateInterface;
         };
-        for (&self.entries) |*entry| if (entry.* == null) { entry.* = iface; return; };
+        for (&self.entries) |*entry| if (entry.* == null) {
+            entry.* = iface;
+            return;
+        };
         return error.CapacityExceeded;
     }
     pub fn get(self: *Registry, id: u8) Error!*Interface {
-        for (&self.entries) |*entry| if (entry.*) |*iface| { if (iface.id == id) return iface; };
+        for (&self.entries) |*entry| if (entry.*) |*iface| {
+            if (iface.id == id) return iface;
+        };
         return error.UnknownInterface;
     }
     pub fn setState(self: *Registry, id: u8, state: InterfaceState) Error!void {
@@ -58,7 +73,9 @@ pub const Registry = struct {
     }
     pub fn count(self: *const Registry) usize {
         var n: usize = 0;
-        for (self.entries) |entry| if (entry != null) { n += 1; };
+        for (self.entries) |entry| if (entry != null) {
+            n += 1;
+        };
         return n;
     }
 };
@@ -72,7 +89,10 @@ pub const RouteTable = struct {
         for (self.entries) |entry| if (entry) |old| {
             if (old.network.eql(route.network) and old.prefix == route.prefix and old.metric == route.metric) return error.DuplicateRoute;
         };
-        for (&self.entries) |*entry| if (entry.* == null) { entry.* = route; return; };
+        for (&self.entries) |*entry| if (entry.* == null) {
+            entry.* = route;
+            return;
+        };
         return error.CapacityExceeded;
     }
     pub fn lookup(self: *const RouteTable, destination: IPv4) ?Route {

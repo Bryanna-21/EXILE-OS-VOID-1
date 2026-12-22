@@ -1,8 +1,12 @@
 const checksum = @import("checksum.zig");
 pub const Error = error{ Truncated, InvalidHeaderLength, InvalidChecksum };
 pub const Segment = struct { source_port: u16, destination_port: u16, sequence: u32, acknowledgement: u32, flags: u9, window: u16, payload: []const u8 };
-fn read16(b: []const u8, i: usize) u16 { return (@as(u16, b[i]) << 8) | b[i + 1]; }
-fn read32(b: []const u8, i: usize) u32 { return (@as(u32, b[i]) << 24) | (@as(u32, b[i + 1]) << 16) | (@as(u32, b[i + 2]) << 8) | b[i + 3]; }
+fn read16(b: []const u8, i: usize) u16 {
+    return (@as(u16, b[i]) << 8) | b[i + 1];
+}
+fn read32(b: []const u8, i: usize) u32 {
+    return (@as(u32, b[i]) << 24) | (@as(u32, b[i + 1]) << 16) | (@as(u32, b[i + 2]) << 8) | b[i + 3];
+}
 fn accumulate(initial: u64, bytes: []const u8) u64 {
     var sum = initial;
     var i: usize = 0;

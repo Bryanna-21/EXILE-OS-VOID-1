@@ -1,6 +1,8 @@
 pub const Error = error{ Truncated, InvalidVersion, InvalidPayloadLength, ExtensionHeadersUnsupported };
 pub const Header = struct { traffic_class: u8, flow_label: u20, payload_length: u16, next_header: u8, hop_limit: u8, source: [16]u8, destination: [16]u8, payload: []const u8 };
-fn read16(b: []const u8, i: usize) u16 { return (@as(u16, b[i]) << 8) | b[i + 1]; }
+fn read16(b: []const u8, i: usize) u16 {
+    return (@as(u16, b[i]) << 8) | b[i + 1];
+}
 pub fn parse(packet: []const u8) Error!Header {
     if (packet.len < 40) return error.Truncated;
     if (packet[0] >> 4 != 6) return error.InvalidVersion;

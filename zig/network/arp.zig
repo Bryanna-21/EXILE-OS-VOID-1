@@ -8,7 +8,11 @@ pub const Cache = struct {
         if (address.value() == 0 or !mac.isUnicast()) return error.InvalidAddress;
         var free: ?usize = null;
         for (&self.entries, 0..) |*entry, i| {
-            if (entry.valid and entry.address.eql(address)) { entry.mac = mac; entry.updated_at = now; return; }
+            if (entry.valid and entry.address.eql(address)) {
+                entry.mac = mac;
+                entry.updated_at = now;
+                return;
+            }
             if (!entry.valid and free == null) free = i;
         }
         const slot = free orelse return error.CapacityExceeded;

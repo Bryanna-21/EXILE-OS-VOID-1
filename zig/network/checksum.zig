@@ -10,7 +10,9 @@ pub fn internet(data: []const u8) u16 {
     return ~@as(u16, @truncate(sum));
 }
 
-pub fn valid(data: []const u8) bool { return internet(data) == 0; }
+pub fn valid(data: []const u8) bool {
+    return internet(data) == 0;
+}
 
 test "internet checksum handles even and odd payloads" {
     const t = @import("std").testing;

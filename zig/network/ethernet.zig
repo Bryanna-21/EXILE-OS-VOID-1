@@ -4,8 +4,13 @@ pub const header_len: usize = 14;
 pub const max_frame: usize = 9014;
 pub const Frame = struct { destination: types.MacAddress, source: types.MacAddress, ether_type: u16, payload: []const u8 };
 
-fn read16(bytes: []const u8, at: usize) u16 { return (@as(u16, bytes[at]) << 8) | bytes[at + 1]; }
-fn write16(bytes: []u8, at: usize, value: u16) void { bytes[at] = @truncate(value >> 8); bytes[at + 1] = @truncate(value); }
+fn read16(bytes: []const u8, at: usize) u16 {
+    return (@as(u16, bytes[at]) << 8) | bytes[at + 1];
+}
+fn write16(bytes: []u8, at: usize, value: u16) void {
+    bytes[at] = @truncate(value >> 8);
+    bytes[at + 1] = @truncate(value);
+}
 
 pub fn parse(bytes: []const u8) Error!Frame {
     if (bytes.len < header_len) return error.Truncated;
