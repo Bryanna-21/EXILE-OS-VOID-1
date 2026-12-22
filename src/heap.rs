@@ -56,11 +56,7 @@ impl KernelHeap {
     /// `memory..memory+length` must remain mapped and writable for the heap's lifetime,
     /// must not overlap any other allocator or live object, and callers must serialize
     /// all heap operations. This allocator is single-CPU only; it is not an SMP lock.
-    pub unsafe fn initialize(
-        &mut self,
-        memory: *mut u8,
-        length: usize,
-    ) -> Result<(), HeapError> {
+    pub unsafe fn initialize(&mut self, memory: *mut u8, length: usize) -> Result<(), HeapError> {
         if self.initialized {
             return Err(HeapError::AlreadyInitialized);
         }
@@ -163,13 +159,19 @@ impl KernelHeap {
     ///
     /// # Safety
     /// The pointer must be a live allocation from this heap and must not have been freed.
-    pub unsafe fn deallocate(&mut self, pointer: NonNull<u8>, layout: Layout) -> Result<(), HeapError> {
+    pub unsafe fn deallocate(
+        &mut self,
+        pointer: NonNull<u8>,
+        layout: Layout,
+    ) -> Result<(), HeapError> {
         if !self.initialized {
             return Err(HeapError::NotInitialized);
         }
         let address = pointer.as_ptr() as usize;
         let start = self.start as usize;
-        let end = start.checked_add(self.length).ok_or(HeapError::AddressOverflow)?;
+        let end = start
+            .checked_add(self.length)
+            .ok_or(HeapError::AddressOverflow)?;
         let minimum_payload = start
             .checked_add(size_of::<Block>())
             .and_then(|value| value.checked_add(size_of::<*mut Block>()))
@@ -178,9 +180,7 @@ impl KernelHeap {
             return Err(HeapError::AddressOverflow);
         }
         // SAFETY: caller guarantees a live allocation returned by this heap.
-        let block = unsafe {
-            ((address - size_of::<*mut Block>()) as *const *mut Block).read()
-        };
+        let block = unsafe { ((address - size_of::<*mut Block>()) as *const *mut Block).read() };
         if block.is_null() || (block as usize) < start || (block as usize) >= end {
             return Err(HeapError::AddressOverflow);
         }
@@ -199,7 +199,9 @@ impl KernelHeap {
         unsafe {
             let next = (*block).next;
             if !next.is_null() && (*next).magic == BLOCK_MAGIC && (*next).free {
-                (*block).size = (*block).size.checked_add((*next).size)
+                (*block).size = (*block)
+                    .size
+                    .checked_add((*next).size)
                     .ok_or(HeapError::AddressOverflow)?;
                 (*block).next = (*next).next;
                 if !(*next).next.is_null() {
@@ -209,7 +211,9 @@ impl KernelHeap {
             }
             let previous = (*block).previous;
             if !previous.is_null() && (*previous).magic == BLOCK_MAGIC && (*previous).free {
-                (*previous).size = (*previous).size.checked_add((*block).size)
+                (*previous).size = (*previous)
+                    .size
+                    .checked_add((*block).size)
                     .ok_or(HeapError::AddressOverflow)?;
                 (*previous).next = (*block).next;
                 if !(*block).next.is_null() {
@@ -245,7 +249,9 @@ impl Default for KernelHeap {
 }
 
 fn align_up(value: usize, alignment: usize) -> Option<usize> {
-    value.checked_add(alignment.checked_sub(1)?).map(|v| v & !(alignment - 1))
+    value
+        .checked_add(alignment.checked_sub(1)?)
+        .map(|v| v & !(alignment - 1))
 }
 
 #[cfg(test)]
@@ -259,7 +265,8 @@ mod tests {
         let mut heap = KernelHeap::new();
         // SAFETY: the aligned test backing outlives the heap and is exclusively borrowed.
         unsafe {
-            heap.initialize(backing.0.as_mut_ptr(), backing.0.len()).unwrap();
+            heap.initialize(backing.0.as_mut_ptr(), backing.0.len())
+                .unwrap();
         }
         heap
     }
