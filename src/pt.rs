@@ -162,3 +162,16 @@ pub fn permits(desc: u64, write: bool) -> bool {
         && desc & AP_EL0 != 0
         && (!write || desc & AP_RO == 0)
 }
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn user_permissions_enforce_read_only_text_and_kernel_separation() {
+        assert!(permits(page_desc(0x1000, Kind::UserData), true));
+        assert!(permits(page_desc(0x2000, Kind::UserText), false));
+        assert!(!permits(page_desc(0x2000, Kind::UserText), true));
+        assert!(!permits(page_desc(0x3000, Kind::Data), false));
+    }
+}
