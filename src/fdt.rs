@@ -610,11 +610,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                             data.len(),
                                         ))?;
                                 let rest = data.get(n + n2..).ok_or(FdtError::Truncated)?;
-                                let (c, n3) = cells(rest, addr_cells).ok_or(FdtError::BadGicReg(
-                                    addr_cells,
-                                    size_cells,
-                                    data.len(),
-                                ))?;
+                                let (c, n3) = cells(rest, addr_cells).ok_or(
+                                    FdtError::BadGicReg(addr_cells, size_cells, data.len()),
+                                )?;
                                 let (cpu_size, used) =
                                     cells(rest.get(n3..).ok_or(FdtError::Truncated)?, size_cells)
                                         .ok_or(FdtError::BadGicReg(
