@@ -402,13 +402,11 @@ mod tests {
 
     #[test]
     fn discontiguous_banks_never_allocate_the_gap() {
-        let (mut bits, mut managed, mut reserved) = ([0; 2], [0; 2], [0; 2]);
+        let mut bits = [0; 2];
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 3 * PAGE), (0x6000, 2 * PAGE)];
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -430,12 +428,10 @@ mod tests {
 
     #[test]
     fn reservation_cannot_be_released_and_is_idempotent() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -453,12 +449,10 @@ mod tests {
 
     #[test]
     fn non_ram_gaps_and_unaligned_edges_are_not_releasable() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -472,12 +466,10 @@ mod tests {
 
     #[test]
     fn frame_leases_enforce_owner_and_reclaim_only_after_last_release() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -499,12 +491,10 @@ mod tests {
 
     #[test]
     fn leases_cannot_be_reserved_while_owned() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -520,14 +510,12 @@ mod tests {
 
     #[test]
     fn overlapping_banks_are_rejected() {
-        let (mut bits, mut managed, mut reserved) = ([0; 2], [0; 2], [0; 2]);
+        let mut bits = [0; 2];
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 3 * PAGE), (0x3000, 2 * PAGE)];
         assert_eq!(
             FramePool::new(
                 &mut bits,
-                &mut managed,
-                &mut reserved,
                 &mut lease_store,
                 0x1000,
                 8,
@@ -540,13 +528,11 @@ mod tests {
 
     #[test]
     fn adjacent_banks_are_valid_and_exhaustion_is_deterministic() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 2 * PAGE), (0x3000, 2 * PAGE)];
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             4,
@@ -562,13 +548,11 @@ mod tests {
 
     #[test]
     fn malformed_regions_and_metadata_capacity_are_rejected() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         assert_eq!(
             FramePool::new(
                 &mut bits,
-                &mut managed,
-                &mut reserved,
                 &mut lease_store,
                 0x1000,
                 8,
@@ -580,8 +564,6 @@ mod tests {
         assert_eq!(
             FramePool::new(
                 &mut bits[..0],
-                &mut managed,
-                &mut reserved,
                 &mut lease_store,
                 0x1000,
                 8,
