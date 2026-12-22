@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Boot in QEMU and fail unless the kernel self-test reports PASS.
+# Boot the Rust kernel on QEMU virt with FDT-described virtio block and network devices.
+# The kernel currently probes the virtio transport; it does not yet operate these devices.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -9,7 +10,17 @@ case "$arch" in
   armv7)   q=(qemu-system-arm -machine virt,gic-version=2 -cpu cortex-a7 -m 256M -kernel dist/armv7/zImage) ;;
   *) echo "unknown arch $arch" >&2; exit 2 ;;
 esac
-log="$(mktemp)"; trap 'rm -f "$log"' EXIT
-timeout 90 "${q[@]}" -display none -monitor none -nic none -serial "file:$log" "$@" || { cat "$log"; echo "QEMU failed or timed out" >&2; exit 1; }
+log="$(mktemp)"
+disk="$(mktemp)"
+truncate -s 16M "$disk"
+trap 'rm -f "$log" "$disk"' EXIT
+timeout 90 "${q[@]}" -display none -monitor none \
+  -drive "if=none,format=raw,file=$disk,id=vd0" \
+  -device virtio-blk-device,drive=vd0 \
+  -netdev user,id=net0 \
+  -device virtio-net-device,netdev=net0 \
+  -serial "file:$log" "$@" || { cat "$log"; echo "QEMU failed or timed out" >&2; exit 1; }
 cat "$log"
 grep -q "NEBULA-MOBILE SELFTEST: PASS" "$log"
+grep -q "virtio-mmio: Block" "$log"
+grep -q "virtio-mmio: Network" "$log"
