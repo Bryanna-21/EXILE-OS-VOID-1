@@ -538,7 +538,7 @@ fn synthetic_memory_fdt() -> Vec<u8> {
     push_be32(&mut structure, 9);
 
     let reserve_offset = 40u32;
-    let structure_offset = 56u32;
+    let structure_offset = 72u32;
     let strings_offset = structure_offset + structure.len() as u32;
     let total = strings_offset + strings.len() as u32;
     let mut blob = vec![0u8; 40];
@@ -552,7 +552,7 @@ fn synthetic_memory_fdt() -> Vec<u8> {
     blob[28..32].copy_from_slice(&0u32.to_be_bytes());
     blob[32..36].copy_from_slice(&(strings.len() as u32).to_be_bytes());
     blob[36..40].copy_from_slice(&(structure.len() as u32).to_be_bytes());
-    blob.extend_from_slice(&[0u8; 16]);
+    push_cells(&mut blob, &[0, 0x4000_3000, 0, 0x1000, 0, 0, 0, 0]);
     blob.extend_from_slice(&structure);
     blob.extend_from_slice(strings);
     blob
@@ -578,7 +578,9 @@ fn fdt_discovers_multiple_ram_banks_reserved_memory_and_cpu_ids() {
             size: 0x0800_0000
         })
     );
-    assert_eq!(info.reserved_count, 1);
+    assert_eq!(info.reserved_count, 2);
+    assert_eq!(info.reserved_regions[0], Some(fdt::MemoryRegion { base: 0x4000_3000, size: 0x1000 }));
+    assert_eq!(info.reserved_regions[1], Some(fdt::MemoryRegion { base: 0x4000_1000, size: 0x2000 }));
     assert_eq!(
         info.reserved_regions[0],
         Some(fdt::MemoryRegion {
@@ -587,4 +589,18 @@ fn fdt_discovers_multiple_ram_banks_reserved_memory_and_cpu_ids() {
         })
     );
     assert_eq!(info.cpu_hardware_ids[..2], [Some(0), Some(1)]);
+}
+
+
+#[test]
+fn fdt_rejects_invalid_structure_tokens_and_unbalanced_nesting() {
+    let mut token = A.to_vec();
+    let structure = u32::from_be_bytes(token[8..12].try_into().unwrap()) as usize;
+    token[structure..structure + 4].copy_from_slice(&0xfeed_beefu32.to_be_bytes());
+    assert_eq!(fdt::parse(&token), Err(FdtError::BadToken));
+
+    let mut nesting = A.to_vec();
+    let structure = u32::from_be_bytes(nesting[8..12].try_into().unwrap()) as usize;
+    nesting[structure..structure + 4].copy_from_slice(&2u32.to_be_bytes());
+    assert_eq!(fdt::parse(&nesting), Err(FdtError::BadNesting));
 }
