@@ -27,6 +27,8 @@ This document records the implemented ABI in `src/kernel.rs` and the AArch64 / A
 | 8 | SEND | destination PID in arg0, pointer to message in arg1 | Enqueue a bounded parent/child message; returns payload length |
 | 9 | RECV | writable message pointer in arg0 | Dequeue a message into the caller's user stack; returns payload length or yields and returns 0 if empty |
 | 10 | GETPID | none | Returns current process ID |
+| 11 | MMAP | none | Map the caller's private one-page user data window; returns its base address |
+| 12 | MUNMAP | none | Unmap and zero the caller's private user data page |
 
 The kernel error sentinel is `u64::MAX`.
 
@@ -38,10 +40,12 @@ The kernel error sentinel is `u64::MAX`.
 - IPC queues are bounded to four messages per process. Queue overflow is reported as an error; messages are not silently overwritten.
 - SEND is restricted to parent/child process relationships. This is not a general capability or handle system.
 - WAIT yields cooperatively while the child is active; zero means the child is still active. A nonzero result contains the kernel's EXITED or FAULTED marker in its high word.
+- MMAP exposes one fixed 4 KiB virtual window per process, backed by a distinct zeroed page. The mapping is initially absent, can be created once, and MUNMAP removes it, flushes the TLB and clears the backing page.
+- This is a deliberately limited one-page mapping, not a general multi-page allocator, arbitrary mmap API or full dynamic address-space manager.
 
 ## Important limitations
 
-SPAWN only accepts an entry point already present in the statically linked user-text section. It does **not** load the separate Zig init ELF or arbitrary ELF applications. Each user task still uses the existing fixed per-slot address-space layout and one fixed user stack page. Dynamic virtual-memory mapping, independent ELF image mappings, general thread management, file operations and a capability handle table remain unimplemented.
+SPAWN only accepts an entry point already present in the statically linked user-text section. It does **not** load the separate Zig init ELF or arbitrary ELF applications. Each user task still uses the existing fixed per-slot address-space layout and one fixed user stack page. General multi-page virtual-memory mapping, independent ELF image mappings, general thread management, file operations and a capability handle table remain unimplemented.
 
 ## Compatibility
 
