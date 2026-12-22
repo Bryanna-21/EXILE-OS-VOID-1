@@ -133,7 +133,6 @@ mod dynamic_table_tests {
     }
 }
 
-
 /// Check PL0 access permissions for a valid 4 KiB small-page descriptor.
 pub fn permits(desc: u32, write: bool) -> bool {
     if desc & 0b10 == 0 {
