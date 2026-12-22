@@ -2,6 +2,14 @@
 
 ## Implemented in this branch
 
+### Bounded persistent NebulaFS v1 core (R7-B, kernel-independent)
+
+- Added `src/fs.rs`, a no-allocator filesystem core over a sector-device trait.
+- Provides a formatted superblock, version check, metadata checksums, bounded root directory (32 entries), validated names, fixed four-sector file extents, create/read/write/list/remove operations, and mount-time metadata validation.
+- Host tests cover unmount/remount data persistence, directory listing/removal, traversal-name rejection, and invalid superblocks.
+- This first format is intentionally bounded: no subdirectories, no file growth beyond 2 KiB, no free-space allocator, no journaling or power-loss atomicity, and no live kernel VFS/syscall integration yet.
+
+
 ### Kernel block-sector write path (partial R7-A)
 
 - The existing QEMU VirtIO-MMIO v1 block driver now supports one-sector writes as well as reads.
@@ -21,7 +29,7 @@ This is not a completed R7 milestone. In particular:
 
 - No general multi-request asynchronous block queue, interrupt completion, timeout recovery, reset/reinitialization or device shutdown path.
 - The driver still targets the existing legacy VirtIO-MMIO v1 transport and uses a serialized polling queue.
-- No general on-disk filesystem, directory hierarchy, allocation map, metadata validation/recovery, or interrupted-operation recovery.
+- No general-purpose hierarchical filesystem, free-space allocator, journaling, or interrupted-operation recovery. The bounded NebulaFS v1 root-directory core is present, but is not mounted by the running kernel.
 - No writable VFS/file descriptor syscall interface or process-owned file handles.
 - No Zig storage service or root-filesystem mount during boot.
 - No QEMU format/mount/write/reboot/read acceptance test; persistent survival has not been demonstrated.
@@ -33,7 +41,7 @@ The existing block-read syscall number and behavior are preserved. The new write
 ## Next R7 work
 
 1. Add block-device discovery and a validated writable block backend abstraction.
-2. Implement and test a versioned persistent filesystem with directory and file operations.
+2. Extend NebulaFS with allocation/journaling and integrate its block-device adapter into the running kernel.
 3. Add kernel-owned file handles and process-local descriptor semantics with cleanup on process reap.
 4. Integrate a Zig storage service and boot-time root mount only after the kernel ABI exists.
 5. Add QEMU disk-image tests that verify data after a full reboot and inject invalid/interrupted metadata.
