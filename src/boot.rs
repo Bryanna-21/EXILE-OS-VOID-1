@@ -90,7 +90,12 @@ impl MemoryHandoff {
     pub fn push(&mut self, base: u64, size: u64, kind: RegionKind) -> Result<(), BootError> {
         let range = AddressRange::from_base_size(base, size)?;
         if self.len == MAX_BOOT_REGIONS { return Err(BootError::TooManyRegions); }
-        if self.regions[..self.len].iter().flatten().any(|r| r.range.overlaps(range)) {
+        if self.regions[..self.len].iter().flatten().any(|r| {
+            r.range.overlaps(range)
+                && !(kind != RegionKind::UsableRam
+                    && r.kind == RegionKind::UsableRam
+                    && r.range.contains(range))
+        }) {
             return Err(BootError::RegionOverlap);
         }
         self.regions[self.len] = Some(MemoryRegion { range, kind });
@@ -103,6 +108,7 @@ impl MemoryHandoff {
     /// True only if an entire candidate range is covered by a single usable region.
     pub fn is_usable(&self, candidate: AddressRange) -> bool {
         self.iter().any(|r| r.kind == RegionKind::UsableRam && r.range.contains(candidate))
+            && !self.iter().any(|r| r.kind != RegionKind::UsableRam && r.range.overlaps(candidate))
     }
 }
 
