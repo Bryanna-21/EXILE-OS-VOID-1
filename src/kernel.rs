@@ -170,7 +170,16 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if !dtb.is_multiple_of(8) || dtb < RAM_BASE || header_end > limit {
         fatal("invalid device tree handoff pointer");
     }
-    // SAFETY: the aligned 40-byte FDT header lies within the supported RAM window.
+    let image = AddressRange::from_base_size(arch::image_start(), arch::image_end() - arch::image_start())
+        .unwrap_or_else(|_| fatal("invalid kernel image range"));
+    let header_range = AddressRange::from_base_size(dtb, 40)
+        .unwrap_or_else(|_| fatal("invalid device tree header range"));
+    let ram = AddressRange::from_base_size(RAM_BASE, arch::MAX_RAM)
+        .unwrap_or_else(|_| fatal("invalid platform RAM range"));
+    if !ram.contains(header_range) || header_range.overlaps(image) {
+        fatal("device tree header overlaps image or lies outside RAM");
+    }
+    // SAFETY: the aligned 40-byte header is in RAM and disjoint from the kernel image.
     let total = u32::from_be(unsafe { core::ptr::read((dtb_ptr + 4) as *const u32) }) as u64;
     #[cfg(target_arch = "aarch64")]
     let (boot_arch, boot_level) = (Architecture::Aarch64, ExceptionLevel::El1);
@@ -182,10 +191,6 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         dtb_address: dtb,
         dtb_size: total,
     };
-    let ram = AddressRange::from_base_size(RAM_BASE, arch::MAX_RAM)
-        .unwrap_or_else(|_| fatal("invalid platform RAM range"));
-    let image = AddressRange::from_base_size(arch::image_start(), arch::image_end() - arch::image_start())
-        .unwrap_or_else(|_| fatal("invalid kernel image range"));
     if handoff.validate_level().is_err() {
         fatal("unsupported architecture boot level");
     }
