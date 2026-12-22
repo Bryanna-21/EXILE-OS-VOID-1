@@ -467,16 +467,42 @@ pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Identity map: 0..1 GiB Device, RAM Normal. The first 2 MiB of RAM (the image) uses
-/// 4 KiB pages: text R-X, rodata R--, user text R-X at EL0 only, everything else RW-.
-pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
-    if mem_base != RAM_BASE {
-        return Err("unsupported RAM base");
+/// Identity-map only complete usable RAM blocks. Reserved overlays and physical gaps
+/// remain unmapped; the image's first 2 MiB and the private ELF window use leaf tables.
+fn range_contains(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
+    let Some(end) = base.checked_add(size) else { return false };
+    regions.iter().any(|&(start, len)| {
+        start.checked_add(len).is_some_and(|region_end| start <= base && end <= region_end)
+    })
+}
+
+fn range_overlaps(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
+    let Some(end) = base.checked_add(size) else { return true };
+    regions.iter().any(|&(start, len)| {
+        start.checked_add(len).is_none_or(|region_end| base < region_end && start < end)
+    })
+}
+
+pub fn mmu_enable(
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+) -> Result<u64, &'static str> {
+    if banks.is_empty() {
+        return Err("no usable RAM banks");
     }
-    let size = mem_size.min(MAX_RAM) & !0x1f_ffff;
-    if size < 4 << 20 {
-        return Err("RAM too small");
+    let aperture_end = RAM_BASE.checked_add(MAX_RAM).ok_or("RAM aperture overflow")?;
+    let mut highest = RAM_BASE;
+    for &(base, size) in banks {
+        let end = base.checked_add(size).ok_or("RAM bank overflow")?;
+        if size == 0 || base < RAM_BASE || end > aperture_end {
+            return Err("RAM bank outside supported identity-map aperture");
+        }
+        highest = highest.max(end);
     }
+    if !range_contains(banks, RAM_BASE, PAGE) {
+        return Err("kernel boot RAM does not include the image base");
+    }
+    let mapped = highest - RAM_BASE;
     let (ts, te) = (sym(&raw const __text_start), sym(&raw const __text_end));
     let (rs, re) = (sym(&raw const __rodata_start), sym(&raw const __rodata_end));
     let (us, ue) = user_text();
@@ -488,23 +514,28 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
             s.l1.0[0] = pt::block_desc(0, Kind::Device);
             s.l1.0[1] = pt::table_desc(s.l2.0.as_ptr() as u64);
             for i in 0..512usize {
-                let pa = RAM_BASE + i as u64 * (2 << 20);
-                s.l2.0[i] = if pa >= RAM_BASE + size {
-                    0
+                let base = RAM_BASE + i as u64 * (2 << 20);
+                let size = 2 << 20;
+                let user_window = base == USER_IMAGE_BASE;
+                s.l2.0[i] = if user_window {
+                    pt::table_desc(s.user_l3.0.as_ptr() as u64)
                 } else if i == 0 {
                     pt::table_desc(s.l3.0.as_ptr() as u64)
+                } else if range_contains(banks, base, size)
+                    && !range_overlaps(reserved, base, size)
+                {
+                    pt::block_desc(base, Kind::Data)
                 } else {
-                    pt::block_desc(pa, Kind::Data)
+                    0
                 };
-            }
-            if n != 0 {
-                s.l2.0[((USER_IMAGE_BASE - RAM_BASE) / (2 << 20)) as usize] =
-                    pt::table_desc(s.user_l3.0.as_ptr() as u64);
             }
             let own = user_stack(n).0;
             for p in 0..512usize {
                 let pa = RAM_BASE + p as u64 * PAGE;
-                if pa >= uds && pa < ude && n != 0 {
+                if !range_contains(banks, pa, PAGE)
+                    || range_overlaps(reserved, pa, PAGE)
+                    || (pa >= uds && pa < ude && n != 0)
+                {
                     s.l3.0[p] = 0;
                     continue;
                 }
@@ -541,12 +572,12 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
             mair = in(reg) pt::MAIR,
             tcr = in(reg) pt::tcr(parange & 0xf),
             ttbr = in(reg) spaces[0].l1.0.as_ptr() as u64,
-            bits = in(reg) (1u64 | 1 << 2 | 1 << 3 | 1 << 12 | 1 << 19), // M C SA I WXN
+            bits = in(reg) (1u64 | 1 << 2 | 1 << 3 | 1 << 12 | 1 << 19),
             t = out(reg) _,
             options(nostack)
         );
     }
-    Ok(size)
+    Ok(mapped)
 }
 
 /// Switch to thread slot `n`'s address space (0 = kernel only) and clear the EL0-writable
