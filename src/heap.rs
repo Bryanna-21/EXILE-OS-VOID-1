@@ -100,6 +100,8 @@ impl KernelHeap {
             return None;
         }
         let requested = layout.size().max(1);
+        let next_allocations = self.allocations.checked_add(1)?;
+        let next_allocated_bytes = self.allocated_bytes.checked_add(requested)?;
         let alignment = layout.align().max(align_of::<*mut Block>());
         let mut block = self.first;
         while !block.is_null() {
@@ -147,8 +149,8 @@ impl KernelHeap {
                     unsafe {
                         ((payload - size_of::<*mut Block>()) as *mut *mut Block).write(block);
                     }
-                    self.allocations = self.allocations.checked_add(1)?;
-                    self.allocated_bytes = self.allocated_bytes.checked_add(requested)?;
+                    self.allocations = next_allocations;
+                    self.allocated_bytes = next_allocated_bytes;
                     return NonNull::new(payload as *mut u8);
                 }
             }
@@ -168,7 +170,11 @@ impl KernelHeap {
         let address = pointer.as_ptr() as usize;
         let start = self.start as usize;
         let end = start.checked_add(self.length).ok_or(HeapError::AddressOverflow)?;
-        if address < start + size_of::<Block>() + size_of::<*mut Block>() || address >= end {
+        let minimum_payload = start
+            .checked_add(size_of::<Block>())
+            .and_then(|value| value.checked_add(size_of::<*mut Block>()))
+            .ok_or(HeapError::AddressOverflow)?;
+        if address < minimum_payload || address >= end {
             return Err(HeapError::AddressOverflow);
         }
         // SAFETY: caller guarantees a live allocation returned by this heap.
@@ -308,11 +314,11 @@ mod tests {
     #[test]
     fn invalid_initialization_and_zero_sized_layout_are_defined() {
         let mut heap = KernelHeap::new();
-        let mut bytes = [0u8; 8];
+        let mut too_small = Backing([0; 16 * 1024]);
         // SAFETY: this intentionally supplies a too-small region; no write occurs.
         assert_eq!(
-            unsafe { heap.initialize(bytes.as_mut_ptr(), bytes.len()) },
-            Err(HeapError::UnalignedBacking)
+            unsafe { heap.initialize(too_small.0.as_mut_ptr(), 8) },
+            Err(HeapError::BackingTooSmall)
         );
         let mut backing = Backing([0; 16 * 1024]);
         let mut heap = heap(&mut backing);
