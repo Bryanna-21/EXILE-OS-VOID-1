@@ -102,7 +102,7 @@ pub fn validate(bytes: &[u8], expected: Machine) -> Result<LoadPlan, ElfError> {
     if bytes.len() < 16 {
         return Err(ElfError::Truncated);
     }
-    if &bytes[..4] != b"\\x7fELF" {
+    if &bytes[..4] != b"\x7fELF" {
         return Err(ElfError::BadMagic);
     }
     let class = bytes[4];
@@ -189,7 +189,7 @@ mod tests {
 
     fn a64_fixture() -> [u8; 120] {
         let mut b = [0u8; 124];
-        b[..7].copy_from_slice(b"\\x7fELF\\x02\\x01\\x01");
+        b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         b[16..18].copy_from_slice(&2u16.to_le_bytes());
         b[18..20].copy_from_slice(&183u16.to_le_bytes());
         b[20..24].copy_from_slice(&1u32.to_le_bytes());
