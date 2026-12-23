@@ -2,7 +2,7 @@
 
 **Branch:** \`kernel/k2-granular-ram-mappings\`  
 **Base:** \`457019581ebc1be4b53d7ac7fa7cca429e674f85\` (merged PR #22)  
-**Implementation commit validated:** \`44ddcd997c4d45feaa816737288a3c411dc5761d\`  
+**Implementation commit validated: \`457dead6e6ca89b87792e84b4a901e19e468f850\`  
 **Status:** In progress; K2 is not complete.
 
 ## Reused baseline
@@ -38,13 +38,14 @@ The architecture backends are now connected to the live process path; the earlie
 
 ## Remaining address-space limits
 
-The managed process path is real, but K2 is not yet a fully general virtual-memory subsystem.
+The managed process path supports arbitrary validated page mappings within the configured user virtual range, but it remains intentionally bounded.
 
-- The current ELF loader and shared-user-page interfaces still use the fixed 1 MiB ELF virtual window. Arbitrary validated user mapping ranges and general-purpose shared mapping outside that window remain outstanding.
-- Per-slot ELF bookkeeping arrays still track image page addresses, segment metadata, and rollback state for the existing loader/syscall contract. The address-space object owns installed mapping leases, but the loader bookkeeping has not yet been collapsed into a single process memory-map abstraction.
-- Per-slot user stack setup and legacy static roots remain part of the current compatibility path. Migrating every user stack and process mapping to the same dynamic address-space abstraction is still required.
-- The architecture backend table-lease registries are persistent state objects capped at 64 live table records per architecture. This is adequate for the current bounded workload but not an unrestricted fragmented address-space workload.
-- \`AddressSpace\` currently has a fixed metadata capacity of 512 mappings per address space. The ELF workload is separately bounded at 256 image pages.
+- The ELF loader itself retains its 1 MiB image window and 256-page image limit. This is an ELF-loader policy, not a restriction on the reusable mapping API.
+- Kernel process-memory APIs support arbitrary page-aligned user addresses in \`[0x1000, 0xe0000000)\`, single-page and contiguous-range map/unmap/protect operations, and shared single-page or range mappings. Range mapping rolls back newly installed target pages on collision or allocation failure. The boot self-test exercises mappings outside the ELF image window, cross-process shared leases, protection changes, source-before-target unmapping, and private/shared range rollback.
+- The version-1 \`SYS_MMAP\`/\`SYS_MUNMAP\` syscall contract remains a single compatibility mapping at the architecture's established user-data window. The generalized range APIs are currently kernel interfaces; a userspace ABI for arbitrary mmap ranges has not been added.
+- Each user process receives a private one-page stack through its managed address space, with the adjacent guard page left unmapped. A growable stack policy and demand paging are not implemented.
+- \`AddressSpace\` has a fixed capacity of 512 leaf mappings. Each architecture backend has a 512-record managed page-table registry; exhaustion is explicit and deterministic, and the boot self-test proves release restores the frame count. The global frame lease store is bounded at 4096 leases and has exhaustion/recovery coverage.
+- The static per-slot roots remain kernel mapping templates and fallback roots for non-user slots; live user process mappings and stacks are installed in their managed roots.
 - SMP remains disabled. Page-table and allocator mutation are serialized by the existing single-CPU kernel lock; no SMP-safety claim is made.
 
 ## Fault-contained user access
@@ -87,14 +88,16 @@ The implementation branch adds or retains coverage for:
 
 ## Validation record
 
-Implementation commit \`44ddcd997c4d45feaa816737288a3c411dc5761d\` passed all four required workflows:
+Implementation commit \`457dead6e6ca89b87792e84b4a901e19e468f850\` passed all four required workflows:
 
-- Host checks: run **51361025180** — passed.
-- Quality: run **51361025102** — passed.
-- Zig userspace U1: run **51361013106** — AArch64 and ARMv7-A jobs passed.
-- ARM build and QEMU: run **51361025269** — both architecture builds, deterministic system-image verification, both default QEMU boots, and the QEMU acceptance matrix passed, including the new partial-block memory configurations.
+- Host checks: run **51371640836** — formatting, host tests, and Clippy passed.
+- Quality: run **51371641178** — Zig/Rust formatting and host tests passed.
+- Zig userspace U1: run **51371640977** — AArch64 and ARMv7-A userspace tests and freestanding builds passed.
+- ARM build and QEMU: run **51371640969** — both architecture builds, deterministic system-image verification, both default QEMU boots, and the complete QEMU acceptance matrix passed.
 
-The retained default-boot artifact logs show the AArch64 reserved-overlay case installing one granular table for 256 usable pages and passing the full 40-test self-test. The ARMv7-A default boot passes the same 40-test self-test; the additional ARMv7-A partial-section case is exercised by the acceptance matrix. The artifact is \`nebula-mobile-arm-qemu-51361025269\`.
+All four workflows completed successfully on the same implementation commit.
+
+The retained default-boot artifact logs show the AArch64 reserved-overlay case installing one granular table for 256 usable pages and passing the full 40-test self-test. The ARMv7-A default boot passes the same 40-test self-test; the additional ARMv7-A partial-section case is exercised by the acceptance matrix. The latest run artifact is available from workflow run **51371640969**.
 
 ## Remaining K2 completion gates
 
