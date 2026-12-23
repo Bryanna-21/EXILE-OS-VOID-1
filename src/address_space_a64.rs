@@ -41,7 +41,10 @@ pub struct Aarch64PageTableBackend<'pool, 'memory, 'state> {
 }
 
 impl<'pool, 'memory, 'state> Aarch64PageTableBackend<'pool, 'memory, 'state> {
-    pub fn new(frames: &'pool mut FramePool<'memory>, state: &'state mut Aarch64PageTableState) -> Self {
+    pub fn new(
+        frames: &'pool mut FramePool<'memory>,
+        state: &'state mut Aarch64PageTableState,
+    ) -> Self {
         Self { frames, state }
     }
 
