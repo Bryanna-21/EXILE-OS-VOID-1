@@ -6,9 +6,7 @@
 //! edits are performed. It deliberately does not activate TTBR0: architecture
 //! activation remains a separate integration gate until process switching has
 //! been migrated from the legacy per-slot roots.
-use crate::address_space::{
-    AddressSpaceError, EntryKind, PageTableBackend, Permissions,
-};
+use crate::address_space::{AddressSpaceError, EntryKind, PageTableBackend, Permissions};
 use crate::frame_pool::{FrameLease, FramePool};
 use crate::pt;
 
@@ -45,9 +43,7 @@ impl<'pool, 'memory> Aarch64PageTableBackend<'pool, 'memory> {
     fn record_slot(&self, owner: u64, level: usize, physical: u64) -> Option<usize> {
         self.tables.iter().position(|record| {
             record.is_some_and(|known| {
-                known.owner == owner
-                    && known.level == level
-                    && known.lease.address == physical
+                known.owner == owner && known.level == level && known.lease.address == physical
             })
         })
     }
@@ -80,9 +76,7 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_> {
         }
         let slot = self.tables.iter().position(Option::is_none)?;
         let lease = self.frames.alloc_owned(owner)?;
-        if !lease.address.is_multiple_of(PAGE_BYTES as u64)
-            || lease.address & !pt::ADDR_MASK != 0
-        {
+        if !lease.address.is_multiple_of(PAGE_BYTES as u64) || lease.address & !pt::ADDR_MASK != 0 {
             let _ = self.frames.release_lease(owner, lease);
             return None;
         }
@@ -91,7 +85,11 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_> {
         unsafe {
             core::ptr::write_bytes(Self::table_ptr(lease.address), 0, PAGE_BYTES);
         }
-        self.tables[slot] = Some(TableRecord { owner, level, lease });
+        self.tables[slot] = Some(TableRecord {
+            owner,
+            level,
+            lease,
+        });
         Some(lease.address)
     }
 
@@ -106,9 +104,8 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_> {
             .ok_or(AddressSpaceError::Ownership)?;
         // A table is reclaimable only after every descriptor has been cleared.
         // SAFETY: the record proves this address is a live table frame owned here.
-        let entries = unsafe {
-            core::slice::from_raw_parts(Self::table_ptr(physical), ENTRIES_PER_TABLE)
-        };
+        let entries =
+            unsafe { core::slice::from_raw_parts(Self::table_ptr(physical), ENTRIES_PER_TABLE) };
         if entries.iter().any(|entry| *entry != 0) {
             return Err(AddressSpaceError::Backend);
         }
@@ -148,11 +145,7 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_> {
             .then_some(descriptor & pt::ADDR_MASK)
     }
 
-    fn table_descriptor(
-        &self,
-        physical: u64,
-        level: usize,
-    ) -> Result<u64, AddressSpaceError> {
+    fn table_descriptor(&self, physical: u64, level: usize) -> Result<u64, AddressSpaceError> {
         if level >= 2
             || !physical.is_multiple_of(PAGE_BYTES as u64)
             || physical & !pt::ADDR_MASK != 0
@@ -195,11 +188,7 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_> {
             .map_err(|_| AddressSpaceError::Ownership)
     }
 
-    fn release_lease(
-        &mut self,
-        owner: u64,
-        lease: FrameLease,
-    ) -> Result<(), AddressSpaceError> {
+    fn release_lease(&mut self, owner: u64, lease: FrameLease) -> Result<(), AddressSpaceError> {
         self.frames
             .release_lease(owner, lease)
             .map_err(|_| AddressSpaceError::InvalidLease)
