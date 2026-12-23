@@ -842,7 +842,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     }
     // Allocate the heap arena from managed RAM instead of placing it in .bss.
     // This preserves the A32 boot-image size limit while keeping the arena identity mapped.
-    const KERNEL_HEAP_FRAMES: usize = 16; // 64 KiB
+    const KERNEL_HEAP_FRAMES: usize = 64; // 256 KiB
     let heap_backing = with_frames(|pool| pool.alloc_contig(KERNEL_HEAP_FRAMES))
         .unwrap_or_else(|| fatal("kernel heap backing allocation failed"));
     let heap_backing = usize::try_from(heap_backing)
@@ -857,7 +857,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             fatal("kernel heap initialization failed");
         }
     }
-    kprintln!("kernel heap: 64 KiB initialized from managed frames (single-CPU serialized)");
+    kprintln!("kernel heap: 256 KiB initialized from managed frames (single-CPU serialized)");
     managed_page_table_backend_self_test();
     let free = with_frames(|f| f.free_frames());
     kprintln!("frames: {} free ({} MiB)", free, (free as u64 * PAGE) >> 20);
