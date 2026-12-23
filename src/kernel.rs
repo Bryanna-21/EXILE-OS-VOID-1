@@ -269,7 +269,7 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
     let space = with_frames(|pool| -> Result<AddressSpace, ()> {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
         let mut backend = Aarch64PageTableBackend::new(pool, state);
-        let mut space = AddressSpace::create(&mut backend, owner, &[30, 21, 12], &[512, 512, 512])
+        let space = AddressSpace::create(&mut backend, owner, &[30, 21, 12], &[512, 512, 512])
             .map_err(|_| ())?;
         arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
         Ok(space)
@@ -278,7 +278,7 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
     let space = with_frames(|pool| -> Result<AddressSpace, ()> {
         let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
         let mut backend = Armv7PageTableBackend::new(pool, state);
-        let mut space =
+        let space =
             AddressSpace::create(&mut backend, owner, &[20, 12], &[4096, 256]).map_err(|_| ())?;
         arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
         Ok(space)
