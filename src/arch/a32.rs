@@ -693,7 +693,7 @@ pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'
         let source = (*(&raw const L1S))[slot].0.as_ptr();
         let destination = root_physical as usize as *mut u32;
         core::ptr::copy_nonoverlapping(source, destination, 4096);
-        let user_l1_index = ((crate::elf::USER_IMAGE_BASE >> 20) & 0xfff) as usize;
+        let user_l1_index = ((nebula_core::elf::USER_MIN >> 20) & 0xfff) as usize;
         core::ptr::write_volatile(destination.add(user_l1_index), 0);
         (*(&raw mut USER_L2_PTRS))[slot] = core::ptr::null_mut();
     }
