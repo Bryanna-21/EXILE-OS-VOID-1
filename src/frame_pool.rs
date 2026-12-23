@@ -577,6 +577,33 @@ mod tests {
     }
 
     #[test]
+    fn aligned_run_leases_preserve_alignment_and_shared_frame_lifetime() {
+        let mut bits = [0; 1];
+        let mut lease_store = FrameLeaseStore::new();
+        let mut pool = FramePool::new(
+            &mut bits,
+            &mut lease_store,
+            0x1000,
+            16,
+            &[(0x1000, 16 * PAGE)],
+        )
+        .unwrap();
+        let run = pool.alloc_run_owned(41, 4, 4).unwrap();
+        assert_eq!(run.base % (4 * PAGE), 0);
+        assert_eq!(run.count, 4);
+        let first = run.leases[0].unwrap();
+        assert!(pool.validate_lease(41, first));
+        assert!(!pool.validate_lease(42, first));
+        let shared = pool.clone_lease(41, 42, first).unwrap();
+        pool.release_run_owned(41, run).unwrap();
+        assert_eq!(pool.lease_count(first.address), 1);
+        assert_eq!(pool.free_frames(), 13);
+        pool.release_lease(42, shared).unwrap();
+        assert_eq!(pool.free_frames(), 16);
+        assert!(!pool.validate_lease(42, shared));
+    }
+
+    #[test]
     fn leases_cannot_be_reserved_while_owned() {
         let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
