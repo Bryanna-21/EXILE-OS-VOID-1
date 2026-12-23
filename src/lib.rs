@@ -1,6 +1,7 @@
 //! Nebula Mobile core: hardware-independent kernel logic. Host-testable.
 #![cfg_attr(not(test), no_std)]
 
+pub mod address_space;
 pub mod boot;
 pub mod elf;
 pub mod fdt;
