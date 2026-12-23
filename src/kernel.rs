@@ -1004,6 +1004,14 @@ fn managed_page_table_backend_self_test() {
                     if target.translate(&backend, 0x5000_1abc)? != lease.address + 0xabc {
                         return Err(AddressSpaceError::InvalidDescriptor);
                     }
+                    target.unmap_page(&mut backend, 0x5000_1000)?;
+                    target.map_shared_page(
+                        &mut backend,
+                        SOURCE_OWNER,
+                        lease,
+                        0x5000_1000,
+                        permissions,
+                    )?;
                     target.protect_page(
                         &mut backend,
                         0x5000_1000,
@@ -1104,6 +1112,14 @@ fn managed_page_table_backend_self_test() {
                     if target.translate(&backend, 0x7000_1abc)? != lease.address + 0xabc {
                         return Err(AddressSpaceError::InvalidDescriptor);
                     }
+                    target.unmap_page(&mut backend, 0x7000_1000)?;
+                    target.map_shared_page(
+                        &mut backend,
+                        SOURCE_OWNER,
+                        lease,
+                        0x7000_1000,
+                        permissions,
+                    )?;
                     target.protect_page(
                         &mut backend,
                         0x7000_1000,
