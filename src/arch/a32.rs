@@ -681,7 +681,9 @@ pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
 /// Seed a managed 16-KiB root with the established kernel section mappings.
 /// The user ELF section is cleared so the managed engine can allocate its coarse table.
 pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'static str> {
-    if slot == 0 || slot >= MAX_THREADS || !root_physical.is_multiple_of(16 * 1024)
+    if slot == 0
+        || slot >= MAX_THREADS
+        || !root_physical.is_multiple_of(16 * 1024)
         || root_physical > u32::MAX as u64
     {
         return Err("invalid managed ARMv7-A root");
