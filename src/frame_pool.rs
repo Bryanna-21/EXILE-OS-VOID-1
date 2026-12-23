@@ -19,7 +19,7 @@ pub enum PoolError {
     WrongOwner,
 }
 
-pub const MAX_FRAME_LEASES: usize = 2048;
+pub const MAX_FRAME_LEASES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameLease {
@@ -452,6 +452,30 @@ impl<'a> FramePool<'a> {
         Ok(())
     }
 
+    /// Allocate and lease one page from a physical range that the architecture
+    /// guarantees is already identity mapped. Reservations and bank holes remain
+    /// excluded by the underlying allocator.
+    pub fn alloc_owned_in_range(
+        &mut self,
+        owner: u64,
+        range_start: u64,
+        range_end: u64,
+    ) -> Option<FrameLease> {
+        if !self.lease_store.entries.iter().any(Option::is_none) {
+            return None;
+        }
+        let address = self
+            .allocator
+            .alloc_contig_in_range(1, range_start, range_end)?;
+        match self.allocate_lease_slot(address, owner) {
+            Some(lease) => Some(lease),
+            None => {
+                let _ = self.allocator.free_contig(address, 1);
+                None
+            }
+        }
+    }
+
     pub fn alloc(&mut self) -> Option<u64> {
         self.allocator.alloc()
     }
@@ -529,6 +553,32 @@ mod tests {
                 .all(|p| (0x1000..0x4000).contains(p) || (0x6000..0x8000).contains(p))
         );
         assert_eq!(pool.alloc(), None);
+    }
+
+    #[test]
+    fn lease_store_capacity_exhaustion_is_deterministic_and_recoverable() {
+        const FRAME_COUNT: usize = MAX_FRAME_LEASES * 2;
+        const OWNER: u64 = 0x55;
+        let mut bits = [0u64; 128];
+        let mut lease_store = FrameLeaseStore::new();
+        let banks = [(0x1000, FRAME_COUNT as u64 * PAGE)];
+        let mut pool =
+            FramePool::new(&mut bits, &mut lease_store, 0x1000, FRAME_COUNT, &banks).unwrap();
+        let mut leases = Vec::with_capacity(MAX_FRAME_LEASES);
+        for _ in 0..MAX_FRAME_LEASES {
+            leases.push(pool.alloc_owned(OWNER).expect("lease capacity available"));
+        }
+        assert_eq!(pool.free_frames(), MAX_FRAME_LEASES);
+        assert!(pool.alloc_owned(OWNER).is_none());
+        assert_eq!(pool.free_frames(), MAX_FRAME_LEASES);
+
+        for lease in leases {
+            pool.release_lease(OWNER, lease).unwrap();
+        }
+        assert_eq!(pool.free_frames(), FRAME_COUNT);
+        let recovered = pool.alloc_owned(OWNER).expect("lease slot recovered");
+        pool.release_lease(OWNER, recovered).unwrap();
+        assert_eq!(pool.free_frames(), FRAME_COUNT);
     }
 
     #[test]
@@ -638,6 +688,31 @@ mod tests {
         pool.release_lease(7, lease).unwrap();
         pool.reserve(lease.address, PAGE).unwrap();
         assert!(pool.is_reserved(lease.address));
+    }
+
+    #[test]
+    fn owned_table_frames_can_be_allocated_only_from_mapped_ranges() {
+        let mut bits = [0; 1];
+        let mut lease_store = FrameLeaseStore::new();
+        let banks = [(0x1000, 8 * PAGE), (0x9000, 8 * PAGE)];
+        let mut pool = FramePool::new(&mut bits, &mut lease_store, 0x1000, 16, &banks).unwrap();
+        pool.reserve(0xa000, PAGE).unwrap();
+
+        let first = pool
+            .alloc_owned_in_range(77, 0x9000, 0x11000)
+            .expect("mapped range should contain a free page");
+        let second = pool
+            .alloc_owned_in_range(77, 0x9000, 0x11000)
+            .expect("mapped range should contain another free page");
+        assert_eq!(first.address, 0x9000);
+        assert_eq!(second.address, 0xb000);
+        assert!(pool.is_managed(first.address));
+        assert!(pool.is_managed(second.address));
+        assert!(!pool.is_reserved(first.address));
+        assert!(!pool.is_reserved(second.address));
+        assert_eq!(pool.alloc_owned_in_range(77, 0x11000, 0x13000), None);
+        pool.release_lease(77, first).unwrap();
+        pool.release_lease(77, second).unwrap();
     }
 
     #[test]

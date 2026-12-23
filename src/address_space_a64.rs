@@ -3,17 +3,16 @@
 //! This backend implements the generic address-space engine against real 4-KiB
 //! AArch64 translation-table pages. The caller must hold the kernel's page-table
 //! serialization lock and the allocated RAM must remain identity mapped while
-//! edits are performed. It deliberately does not activate TTBR0: architecture
-//! activation remains a separate integration gate until process switching has
-//! been migrated from the legacy per-slot roots.
+//! edits are performed. The kernel process switch path activates these managed
+//! roots for user processes and retains static roots for kernel threads.
 use crate::address_space::{AddressSpaceError, EntryKind, PageTableBackend, Permissions};
 use crate::frame_pool::{FrameLease, FramePool};
 use crate::pt;
 
 const PAGE_BYTES: usize = 4096;
 const ENTRIES_PER_TABLE: usize = 512;
-// Bounded static registry keeps the ARMv7-A boot image within its 1-MiB linker window.
-const MAX_MANAGED_TABLES: usize = 64;
+// Bounded static registry for dynamically managed translation tables.
+const MAX_MANAGED_TABLES: usize = 512;
 
 #[derive(Clone, Copy)]
 struct TableRecord {
@@ -33,6 +32,16 @@ impl Aarch64PageTableState {
         Self {
             tables: [None; MAX_MANAGED_TABLES],
         }
+    }
+}
+
+impl Aarch64PageTableState {
+    pub const fn registry_capacity(&self) -> usize {
+        MAX_MANAGED_TABLES
+    }
+
+    pub fn live_tables(&self) -> usize {
+        self.tables.iter().filter(|record| record.is_some()).count()
     }
 }
 

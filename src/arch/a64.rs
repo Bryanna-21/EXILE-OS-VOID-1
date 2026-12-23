@@ -3,6 +3,7 @@ use crate::kernel::{Event, FaultKind};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
 use nebula_core::fdt::PsciConduit;
+use nebula_core::frame_pool::{FrameLease, FramePool};
 use nebula_core::pt::{self, Kind};
 use nebula_core::sched::MAX_THREADS;
 
@@ -62,7 +63,12 @@ pub const MAX_RAM: u64 = 2 << 30;
 pub const MMU_BLOCK_SIZE: u64 = 2 << 20;
 const PAGE: u64 = 4096;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
-const USER_IMAGE_PAGES: usize = 256;
+const USER_STACK_BASE: u64 = 0xd000_0000;
+const USER_DATA_BASE: u64 = 0xd000_1000;
+const MAX_GRANULAR_TABLES: usize = 512;
+const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 31;
+static mut GRANULAR_TABLE_LEASES: [Option<FrameLease>; MAX_GRANULAR_TABLES] =
+    [None; MAX_GRANULAR_TABLES];
 
 #[repr(C)]
 pub struct Frame {
@@ -317,8 +323,8 @@ pub fn park() -> ! {
 #[derive(Clone, Copy)]
 struct Table([u64; 512]);
 
-/// Three levels per address space. Space 0 is kernel-only; space n additionally exposes
-/// thread slot n's own stack page to EL0.
+/// Three levels per address space. Per-slot roots share kernel mappings and isolate
+/// user mappings through managed address-space roots.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Space {
@@ -334,15 +340,6 @@ static mut SPACES: [Space; MAX_THREADS] = [Space {
     l2_high: EMPTY,
     l3: EMPTY,
 }; MAX_THREADS];
-static mut USER_L3_PTRS: [*mut Table; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
-
-#[repr(C, align(4096))]
-struct UserStacks([[u8; 4096]; MAX_THREADS]);
-static mut USTACKS: UserStacks = UserStacks([[0; 4096]; MAX_THREADS]);
-
-#[repr(C, align(4096))]
-struct UserDataPages([[u8; 4096]; MAX_THREADS]);
-static mut UDATA: UserDataPages = UserDataPages([[0; 4096]; MAX_THREADS]);
 
 unsafe extern "C" {
     static __text_start: u8;
@@ -351,8 +348,6 @@ unsafe extern "C" {
     static __rodata_end: u8;
     static __user_start: u8;
     static __user_end: u8;
-    static __user_data_start: u8;
-    static __user_data_end: u8;
     static __kernel_start: u8;
     static __kernel_end: u8;
 }
@@ -369,143 +364,16 @@ pub fn image_end() -> u64 {
 pub fn user_text() -> (u64, u64) {
     (sym(&raw const __user_start), sym(&raw const __user_end))
 }
-pub fn user_stack(slot: usize) -> (u64, u64) {
-    let base = (&raw const USTACKS) as u64 + slot as u64 * PAGE;
-    (base, base + PAGE)
+/// One-page user stack in a private virtual region; the preceding page is a guard.
+pub fn user_stack(_slot: usize) -> (u64, u64) {
+    (USER_STACK_BASE, USER_STACK_BASE + PAGE)
 }
+/// One-page private user-data mapping in the managed process address space.
 pub fn user_data_window() -> (u64, u64) {
-    (
-        sym(&raw const __user_data_start),
-        sym(&raw const __user_data_end),
-    )
+    (USER_DATA_BASE, USER_DATA_BASE + PAGE)
 }
 
-/// Install a frame-backed level-3 table for one process. The caller owns the frame
-/// through a FramePool lease and must keep it until remove_user_image_table succeeds.
-pub fn install_user_image_table(slot: usize, physical_address: u64) -> Result<(), &'static str> {
-    if slot == 0
-        || slot >= MAX_THREADS
-        || !physical_address.is_multiple_of(PAGE)
-        || physical_address & !pt::ADDR_MASK != 0
-    {
-        return Err("invalid user page-table frame");
-    }
-    let index = ((USER_IMAGE_BASE - RAM_BASE) / (2 << 20)) as usize;
-    // SAFETY: caller holds the single-CPU kernel lock; the allocated frame is identity-mapped.
-    unsafe {
-        let pointers = &mut *(&raw mut USER_L3_PTRS);
-        if !pointers[slot].is_null() {
-            return Err("user page table already installed");
-        }
-        let table = physical_address as usize as *mut Table;
-        core::ptr::write_bytes(table as *mut u8, 0, PAGE as usize);
-        (*(&raw mut SPACES))[slot].l2.0[index] = pt::table_desc(physical_address);
-        pointers[slot] = table;
-        asm!(
-            "dsb ishst",
-            "tlbi vmalle1",
-            "dsb ish",
-            "isb",
-            options(nostack)
-        );
-    }
-    Ok(())
-}
-
-/// Unlink an empty frame-backed user table before the caller releases its frame lease.
-pub fn remove_user_image_table(slot: usize) -> Result<(), &'static str> {
-    if slot == 0 || slot >= MAX_THREADS {
-        return Err("invalid user address-space slot");
-    }
-    let index = ((USER_IMAGE_BASE - RAM_BASE) / (2 << 20)) as usize;
-    // SAFETY: caller serializes page-table edits and has already unmapped all leaves.
-    unsafe {
-        let pointers = &mut *(&raw mut USER_L3_PTRS);
-        let table = pointers[slot];
-        if table.is_null() {
-            return Ok(());
-        }
-        if (*table).0.iter().any(|entry| entry & pt::VALID != 0) {
-            return Err("cannot release a non-empty user page table");
-        }
-        (*(&raw mut SPACES))[slot].l2.0[index] = 0;
-        pointers[slot] = core::ptr::null_mut();
-        asm!(
-            "dsb ishst",
-            "tlbi vmalle1",
-            "dsb ish",
-            "isb",
-            options(nostack)
-        );
-    }
-    Ok(())
-}
-
-/// Map one private user-image page in the fixed 1 MiB ELF window.
-pub fn map_user_image_page(
-    slot: usize,
-    virtual_address: u64,
-    physical_address: u64,
-    kind: Kind,
-) -> Result<(), &'static str> {
-    if slot == 0
-        || slot >= MAX_THREADS
-        || virtual_address < USER_IMAGE_BASE
-        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
-        || !virtual_address.is_multiple_of(PAGE)
-        || !physical_address.is_multiple_of(PAGE)
-    {
-        return Err("invalid user ELF page mapping");
-    }
-    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
-    // SAFETY: caller serializes page-table edits; the process owns its table frame.
-    unsafe {
-        let table = (*(&raw const USER_L3_PTRS))[slot];
-        if table.is_null() {
-            return Err("user page table is not installed");
-        }
-        pt::map_page(&mut (*table).0, index, physical_address, kind)
-            .map_err(|_| "user ELF mapping rejected")?;
-        invalidate_user_page(virtual_address);
-    }
-    Ok(())
-}
-
-/// Invalidate one EL1 translation after a page-table update.
-fn invalidate_user_page(virtual_address: u64) {
-    let operand = (virtual_address >> 12) & 0x0000_ffff_ffff;
-    // SAFETY: caller serializes page-table mutation and invalidates the affected VA.
-    unsafe {
-        asm!(
-            "dsb ishst",
-            "tlbi vae1is, {va}",
-            "dsb ish",
-            "isb",
-            va = in(reg) operand,
-            options(nostack)
-        );
-    }
-}
-
-/// Walk the process-private ELF window and return the translated physical address.
-pub fn translate_user_image_address(slot: usize, virtual_address: u64) -> Option<u64> {
-    if slot == 0
-        || slot >= MAX_THREADS
-        || virtual_address < USER_IMAGE_BASE
-        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
-    {
-        return None;
-    }
-    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
-    // SAFETY: page-table reads are serialized with updates by the kernel lock.
-    let table = unsafe { (*(&raw const USER_L3_PTRS))[slot] };
-    if table.is_null() {
-        return None;
-    }
-    pt::walk_page(unsafe { &(*table).0 }, index, virtual_address & (PAGE - 1)).ok()
-}
-
-/// Validate every page and EL0 permission for a user buffer in the active process space.
+/// Validate every page and EL0 permission using the process's managed translation root.
 pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool) -> bool {
     if slot == 0 || slot >= MAX_THREADS || length == 0 {
         return false;
@@ -513,41 +381,23 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
     let Some(end) = address.checked_add(length) else {
         return false;
     };
-    let dynamic_root = crate::kernel::address_space_root(slot);
+    let Some(root) = crate::kernel::address_space_root(slot) else {
+        return false;
+    };
     let mut page = address & !(PAGE - 1);
     let last = (end - 1) & !(PAGE - 1);
     loop {
-        let descriptor = if let Some(root) = dynamic_root {
-            // Walk the active managed root, which shares only the immutable kernel
-            // upper-level mappings and owns the ELF-window leaf tables.
-            let l0 = unsafe { *((root as *const u64).add(((page >> 30) & 0x1ff) as usize)) };
-            if l0 & 0b11 != 0b11 {
-                return false;
-            }
-            let l1_table = (l0 & pt::ADDR_MASK) as *const u64;
-            let l1 = unsafe { *l1_table.add(((page >> 21) & 0x1ff) as usize) };
-            if l1 & 0b11 != 0b11 {
-                return false;
-            }
-            let l2_table = (l1 & pt::ADDR_MASK) as *const u64;
-            unsafe { *l2_table.add(((page >> 12) & 0x1ff) as usize) }
-        } else if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
-            .contains(&page)
-        {
-            let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
-            // SAFETY: the kernel serializes address-space mutation and copy validation.
-            let table = unsafe { (*(&raw const USER_L3_PTRS))[slot] };
-            if table.is_null() {
-                return false;
-            }
-            unsafe { (*table).0[index] }
-        } else if (RAM_BASE..RAM_BASE + (2 << 20)).contains(&page) {
-            let index = ((page - RAM_BASE) / PAGE) as usize;
-            // SAFETY: the kernel serializes address-space mutation and copy validation.
-            unsafe { (*(&raw const SPACES))[slot].l3.0[index] }
-        } else {
+        let l0 = unsafe { *((root as *const u64).add(((page >> 30) & 0x1ff) as usize)) };
+        if l0 & 0b11 != 0b11 {
             return false;
-        };
+        }
+        let l1_table = (l0 & pt::ADDR_MASK) as *const u64;
+        let l1 = unsafe { *l1_table.add(((page >> 21) & 0x1ff) as usize) };
+        if l1 & 0b11 != 0b11 {
+            return false;
+        }
+        let l2_table = (l1 & pt::ADDR_MASK) as *const u64;
+        let descriptor = unsafe { *l2_table.add(((page >> 12) & 0x1ff) as usize) };
         if !pt::permits(descriptor, write) {
             return false;
         }
@@ -559,113 +409,6 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
         };
         page = next;
     }
-}
-
-/// Remove one user ELF mapping before its backing frame can be reclaimed.
-pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &'static str> {
-    if slot == 0
-        || slot >= MAX_THREADS
-        || virtual_address < USER_IMAGE_BASE
-        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
-        || !virtual_address.is_multiple_of(PAGE)
-    {
-        return Err("invalid user ELF unmap");
-    }
-    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
-    // SAFETY: caller serializes page-table edits with IRQs masked.
-    unsafe {
-        let table = (*(&raw const USER_L3_PTRS))[slot];
-        if table.is_null() {
-            return Err("user page table is not installed");
-        }
-        let physical =
-            pt::unmap_page(&mut (*table).0, index).map_err(|_| "user ELF page is not mapped")?;
-        invalidate_user_page(virtual_address);
-        Ok(physical)
-    }
-}
-
-/// Change permissions without changing the physical frame.
-pub fn protect_user_image_page(
-    slot: usize,
-    virtual_address: u64,
-    kind: Kind,
-) -> Result<(), &'static str> {
-    if slot == 0
-        || slot >= MAX_THREADS
-        || virtual_address < USER_IMAGE_BASE
-        || virtual_address >= USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE
-        || !virtual_address.is_multiple_of(PAGE)
-    {
-        return Err("invalid user ELF protection update");
-    }
-    let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
-    // SAFETY: caller serializes page-table edits with IRQs masked.
-    unsafe {
-        let table = (*(&raw const USER_L3_PTRS))[slot];
-        if table.is_null() {
-            return Err("user page table is not installed");
-        }
-        pt::protect_page(&mut (*table).0, index, kind)
-            .map_err(|_| "user ELF page is not mapped")?;
-        invalidate_user_page(virtual_address);
-    }
-    Ok(())
-}
-
-/// Remove all user ELF mappings for a slot before its backing frames are reclaimed.
-pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
-    if slot == 0 || slot >= MAX_THREADS {
-        return Err("invalid user address-space slot");
-    }
-    // SAFETY: caller serializes page-table edits with IRQs masked.
-    unsafe {
-        let table = (*(&raw const USER_L3_PTRS))[slot];
-        if !table.is_null() {
-            (*table).0.fill(0);
-        }
-        asm!(
-            "dsb ishst",
-            "tlbi vmalle1",
-            "dsb ish",
-            "isb",
-            options(nostack)
-        );
-    }
-    Ok(())
-}
-
-pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
-    if slot == 0 || slot >= MAX_THREADS {
-        return Err("invalid user address-space slot");
-    }
-    let (base, end) = user_data_window();
-    if end - base != PAGE || base < RAM_BASE || base >= RAM_BASE + (2 << 20) {
-        return Err("user data window is outside the mapped page-table region");
-    }
-    let index = ((base - RAM_BASE) / PAGE) as usize;
-    // SAFETY: the caller is operating on the current process's address space with IRQs masked.
-    unsafe {
-        let backing = core::ptr::addr_of_mut!(UDATA.0[slot]) as *mut u8;
-        let spaces = &mut *(&raw mut SPACES);
-        if enabled {
-            core::ptr::write_bytes(backing, 0, PAGE as usize);
-            spaces[slot].l3.0[index] = pt::page_desc(backing as u64, Kind::UserData);
-        } else {
-            spaces[slot].l3.0[index] = 0;
-        }
-        asm!(
-            "dsb ishst",
-            "tlbi vmalle1",
-            "dsb ish",
-            "isb",
-            options(nostack)
-        );
-        if !enabled {
-            core::ptr::write_bytes(backing, 0, PAGE as usize);
-        }
-    }
-    Ok(())
 }
 
 /// Identity-map only complete usable RAM blocks. Reserved overlays and physical gaps
@@ -692,6 +435,162 @@ fn range_overlaps(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
     })
 }
 
+/// Allocate a page-table frame only from RAM already reachable through the
+/// current identity map. The first boot granule is fine-mapped; later candidates
+/// must be wholly covered by usable RAM and free of reserved overlays.
+fn allocate_granular_table(
+    pool: &mut FramePool<'_>,
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    safe_start: u64,
+) -> Option<FrameLease> {
+    let first_end = RAM_BASE.checked_add(MMU_BLOCK_SIZE)?;
+    if let Some(lease) = pool.alloc_owned_in_range(GRANULAR_TABLE_OWNER, safe_start, first_end) {
+        return Some(lease);
+    }
+    let aperture_end = RAM_BASE.checked_add(MAX_RAM)?;
+    let mut base = first_end;
+    while base < aperture_end {
+        if range_contains(banks, base, MMU_BLOCK_SIZE)
+            && !range_overlaps(reserved, base, MMU_BLOCK_SIZE)
+            && !(base < nebula_core::elf::USER_MAX
+                && nebula_core::elf::USER_MIN < base + MMU_BLOCK_SIZE)
+        {
+            if let Some(lease) =
+                pool.alloc_owned_in_range(GRANULAR_TABLE_OWNER, base, base + MMU_BLOCK_SIZE)
+            {
+                return Some(lease);
+            }
+        }
+        base = base.checked_add(MMU_BLOCK_SIZE)?;
+    }
+    None
+}
+
+/// Replace quarantined partial 2-MiB blocks with 4-KiB identity mappings.
+/// Each table is allocated from an already mapped block and its lease is retained
+/// for the lifetime of the kernel page tables.
+pub fn install_granular_ram_mappings(
+    pool: &mut FramePool<'_>,
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    safe_start: u64,
+) -> Result<(usize, usize), &'static str> {
+    let aperture_end = RAM_BASE
+        .checked_add(MAX_RAM)
+        .ok_or("RAM aperture overflow")?;
+    let mut tables = 0usize;
+    let mut pages = 0usize;
+    let mut probe_range = None;
+    let mut base = RAM_BASE
+        .checked_add(MMU_BLOCK_SIZE)
+        .ok_or("RAM block overflow")?;
+    while base < aperture_end {
+        let block_end = base
+            .checked_add(MMU_BLOCK_SIZE)
+            .ok_or("RAM block overflow")?;
+        let user_overlap =
+            base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < block_end;
+        if !user_overlap
+            && (!range_contains(banks, base, MMU_BLOCK_SIZE)
+                || range_overlaps(reserved, base, MMU_BLOCK_SIZE))
+        {
+            let mut usable_pages = 0usize;
+            for index in 0..(MMU_BLOCK_SIZE / PAGE) as usize {
+                let physical = base + index as u64 * PAGE;
+                if range_contains(banks, physical, PAGE)
+                    && !range_overlaps(reserved, physical, PAGE)
+                {
+                    usable_pages += 1;
+                }
+            }
+            if usable_pages != 0 {
+                if tables == MAX_GRANULAR_TABLES {
+                    return Err("granular RAM page-table capacity exceeded");
+                }
+                let lease = allocate_granular_table(pool, banks, reserved, safe_start)
+                    .ok_or("no mapped RAM available for granular page table")?;
+                let table = lease.address as usize as *mut u64;
+                // SAFETY: lease owns one 4-KiB frame selected from an already mapped range.
+                unsafe {
+                    core::ptr::write_bytes(table.cast::<u8>(), 0, PAGE as usize);
+                    for index in 0..(MMU_BLOCK_SIZE / PAGE) as usize {
+                        let physical = base + index as u64 * PAGE;
+                        if range_contains(banks, physical, PAGE)
+                            && !range_overlaps(reserved, physical, PAGE)
+                        {
+                            core::ptr::write_volatile(
+                                table.add(index),
+                                pt::page_desc(physical, Kind::Data),
+                            );
+                        }
+                    }
+                    let leases = &mut *(&raw mut GRANULAR_TABLE_LEASES);
+                    leases[tables] = Some(lease);
+                    let l2_index;
+                    let high;
+                    if base < RAM_BASE + (1 << 30) {
+                        l2_index = ((base - RAM_BASE) / MMU_BLOCK_SIZE) as usize;
+                        high = false;
+                    } else {
+                        l2_index = ((base - (RAM_BASE + (1 << 30))) / MMU_BLOCK_SIZE) as usize;
+                        high = true;
+                    }
+                    let spaces = &mut *(&raw mut SPACES);
+                    for space in spaces.iter_mut() {
+                        let entry = if high {
+                            &mut space.l2_high.0[l2_index]
+                        } else {
+                            &mut space.l2.0[l2_index]
+                        };
+                        if *entry != 0 {
+                            return Err("granular RAM mapping conflicts with existing block");
+                        }
+                        *entry = pt::table_desc(lease.address);
+                    }
+                }
+                tables += 1;
+                pages += usable_pages;
+                if probe_range.is_none() {
+                    probe_range = Some((base, block_end));
+                }
+            }
+        }
+        base = block_end;
+    }
+    // SAFETY: all new descriptors are published before any process can run.
+    unsafe {
+        core::arch::asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack)
+        );
+    }
+    if let Some((start, end)) = probe_range {
+        let probe = pool
+            .alloc_owned_in_range(GRANULAR_TABLE_OWNER, start, end)
+            .ok_or("granular RAM mapping probe could not allocate a page")?;
+        let pointer = probe.address as usize as *mut u8;
+        // SAFETY: the newly allocated probe page must be reachable through the
+        // granular identity map before the allocator may return it to normal use.
+        unsafe {
+            core::ptr::write_volatile(pointer, 0xa5);
+        }
+        let observed = unsafe { core::ptr::read_volatile(pointer) };
+        unsafe {
+            core::ptr::write_volatile(pointer, 0);
+        }
+        pool.release_lease(GRANULAR_TABLE_OWNER, probe)
+            .map_err(|_| "granular RAM mapping probe lease release failed")?;
+        if observed != 0xa5 {
+            return Err("granular RAM identity-map probe failed");
+        }
+    }
+    Ok((tables, pages))
+}
+
 pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, &'static str> {
     if banks.is_empty() {
         return Err("no usable RAM banks");
@@ -714,11 +613,10 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
     let (ts, te) = (sym(&raw const __text_start), sym(&raw const __text_end));
     let (rs, re) = (sym(&raw const __rodata_start), sym(&raw const __rodata_end));
     let (us, ue) = user_text();
-    let (uds, ude) = user_data_window();
     // SAFETY: single-CPU early boot, MMU off, tables not yet visible to hardware.
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
-        for (n, s) in spaces.iter_mut().enumerate() {
+        for s in spaces.iter_mut() {
             s.l1.0[0] = pt::block_desc(0, Kind::Device);
             s.l1.0[1] = pt::table_desc(s.l2.0.as_ptr() as u64);
             s.l1.0[2] = pt::table_desc(s.l2_high.0.as_ptr() as u64);
@@ -745,13 +643,9 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                     0
                 };
             }
-            let own = user_stack(n).0;
             for p in 0..512usize {
                 let pa = RAM_BASE + p as u64 * PAGE;
-                if !range_contains(banks, pa, PAGE)
-                    || range_overlaps(reserved, pa, PAGE)
-                    || (pa >= uds && pa < ude && n != 0)
-                {
+                if !range_contains(banks, pa, PAGE) || range_overlaps(reserved, pa, PAGE) {
                     s.l3.0[p] = 0;
                     continue;
                 }
@@ -761,8 +655,6 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                     Kind::Rodata
                 } else if pa >= us && pa < ue {
                     Kind::UserText
-                } else if n != 0 && pa == own {
-                    Kind::UserData
                 } else {
                     Kind::Data
                 };
@@ -809,7 +701,6 @@ pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'
         core::ptr::copy_nonoverlapping(source, root_physical as usize as *mut u64, 512);
         let user_l2_index = ((nebula_core::elf::USER_MIN >> 21) & 0x1ff) as usize;
         (*(&raw mut SPACES))[slot].l2.0[user_l2_index] = 0;
-        (*(&raw mut USER_L3_PTRS))[slot] = core::ptr::null_mut();
     }
     Ok(())
 }

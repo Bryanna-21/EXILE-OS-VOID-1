@@ -244,7 +244,7 @@ fn reclamation() {
 
 fn user_mode() {
     let kernel_addr = &raw const RO_PROBE as u64;
-    let peer = arch::user_stack(7).0;
+    let stack_guard = arch::user_stack(7).0 - PAGE;
     let fault = |k: FaultKind| FAULTED | k as u64;
     run_user(
         "user process writes via syscall and exits 42",
@@ -257,6 +257,10 @@ fn user_mode() {
         u_spawn_wait,
         0,
         EXITED,
+    );
+    check(
+        "managed user stacks share a VA but use isolated frames",
+        user_stack_isolation_tested(),
     );
     run_user(
         "user processes exchange bounded parent-child IPC messages",
@@ -283,10 +287,10 @@ fn user_mode() {
         fault(FaultKind::PermData),
     );
     run_user(
-        "user read of another stack kills the process",
+        "user read of the stack guard page kills the process",
         u_peek_peer,
-        peer,
-        fault(FaultKind::PermData),
+        stack_guard,
+        fault(FaultKind::Other),
     );
     run_user(
         "user execute from stack kills the process",

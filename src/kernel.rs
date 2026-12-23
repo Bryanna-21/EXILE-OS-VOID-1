@@ -4,7 +4,7 @@ use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::alloc::Layout;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use nebula_core::address_space::{AddressSpace, AddressSpaceError, Permissions};
+use nebula_core::address_space::{AddressSpace, AddressSpaceError, PageTableBackend, Permissions};
 #[cfg(target_arch = "arm")]
 use nebula_core::address_space_a32::{Armv7PageTableBackend, Armv7PageTableState};
 #[cfg(target_arch = "aarch64")]
@@ -30,7 +30,9 @@ use nebula_core::uaccess;
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
 const MAX_USER_IMAGE_PAGES: usize = 256;
-const MAX_USER_SEGMENTS: usize = 16;
+const MAX_USER_MAPPING_RANGE_PAGES: usize = 512;
+const USER_VA_MIN: u64 = 0x0000_1000;
+const USER_VA_MAX: u64 = 0xe000_0000;
 const EMBEDDED_INIT_ELF: &[u8] = include_bytes!(env!("NEBULA_INIT_ELF_PATH"));
 const BITMAP_WORDS: usize = (arch::MAX_RAM / PAGE / 64) as usize;
 
@@ -85,16 +87,6 @@ static mut KSTACKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
-static mut USER_ELF_FRAMES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
-    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
-static mut USER_ELF_VADDRS: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
-    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
-static mut USER_ELF_LEASES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
-    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
-static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
-static mut USER_ELF_SEGMENTS: [[(u64, u64, u32); MAX_USER_SEGMENTS]; MAX_THREADS] =
-    [[(0, 0, 0); MAX_USER_SEGMENTS]; MAX_THREADS];
-static mut USER_ELF_SEGMENT_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut PROCESS_TABLE: ProcessTable = ProcessTable::new();
 static mut HANDLE_TABLE: HandleTable = HandleTable::new();
 static mut PROCESS_ACCOUNTED_TICKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
@@ -104,6 +96,7 @@ static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
 static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
     [const { AtomicBool::new(false) }; MAX_THREADS];
+static USER_STACK_ISOLATION_TESTED: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -391,6 +384,92 @@ fn map_managed_user_page_locked(
             }
         }
     })
+}
+
+/// Create a managed process root and map its private one-page user stack.
+/// The page immediately below the stack remains an unmapped guard.
+fn initialize_user_stack_locked(slot: usize, owner: u64) -> Option<u64> {
+    let (base, top) = arch::user_stack(slot);
+    if !base.is_multiple_of(PAGE) || top.checked_sub(base) != Some(PAGE) {
+        return None;
+    }
+    create_user_address_space_locked(slot, owner).ok()?;
+    let lease = frames().alloc_owned(owner)?;
+    // SAFETY: this lease uniquely owns the stack page before it is installed.
+    unsafe { core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize) };
+    if map_managed_user_page_locked(slot, base, lease, Kind::UserData).is_err() {
+        if frames().release_lease(owner, lease).is_err() {
+            fatal("user stack frame rollback failed");
+        }
+        return None;
+    }
+    Some(top)
+}
+
+/// Confirm concurrently live user processes map the shared stack VA to distinct frames.
+fn verify_user_stack_isolation_locked(slot: usize) -> bool {
+    let stack_va = arch::user_stack(slot).0;
+    #[cfg(target_arch = "aarch64")]
+    let isolated = with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+        let backend = Aarch64PageTableBackend::new(pool, state);
+        let current = unsafe { ADDRESS_SPACES[slot] };
+        if current.is_null() {
+            return false;
+        }
+        let Ok(current_pa) = (unsafe { &*current }).translate(&backend, stack_va) else {
+            return false;
+        };
+        for other in 1..MAX_THREADS {
+            if other == slot || !unsafe { IS_USER[other] } {
+                continue;
+            }
+            let pointer = unsafe { ADDRESS_SPACES[other] };
+            if pointer.is_null() {
+                continue;
+            }
+            if let Ok(other_pa) = (unsafe { &*pointer }).translate(&backend, stack_va) {
+                if (other_pa & !(PAGE - 1)) == (current_pa & !(PAGE - 1)) {
+                    return false;
+                }
+                USER_STACK_ISOLATION_TESTED.store(true, SeqCst);
+            }
+        }
+        true
+    });
+    #[cfg(target_arch = "arm")]
+    let isolated = with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+        let backend = Armv7PageTableBackend::new(pool, state);
+        let current = unsafe { ADDRESS_SPACES[slot] };
+        if current.is_null() {
+            return false;
+        }
+        let Ok(current_pa) = (unsafe { &*current }).translate(&backend, stack_va) else {
+            return false;
+        };
+        for other in 1..MAX_THREADS {
+            if other == slot || !unsafe { IS_USER[other] } {
+                continue;
+            }
+            let pointer = unsafe { ADDRESS_SPACES[other] };
+            if pointer.is_null() {
+                continue;
+            }
+            if let Ok(other_pa) = (unsafe { &*pointer }).translate(&backend, stack_va) {
+                if (other_pa & !(PAGE - 1)) == (current_pa & !(PAGE - 1)) {
+                    return false;
+                }
+                USER_STACK_ISOLATION_TESTED.store(true, SeqCst);
+            }
+        }
+        true
+    });
+    isolated
+}
+
+pub fn user_stack_isolation_tested() -> bool {
+    USER_STACK_ISOLATION_TESTED.load(SeqCst)
 }
 
 fn unmap_managed_user_page_locked(slot: usize, virtual_address: u64) -> Result<u64, ()> {
@@ -836,41 +915,6 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                 fatal("could not reserve platform memory region");
             }
         }
-        // The architecture currently uses block mappings outside the first boot
-        // granule. A partially covered or reserved block is deliberately left unmapped;
-        // reserve its remaining RAM pages too, so the allocator can never return an
-        // identity address that has no kernel direct mapping.
-        let block = arch::MMU_BLOCK_SIZE;
-        let aperture_end = RAM_BASE
-            .checked_add(arch::MAX_RAM)
-            .unwrap_or_else(|| fatal("RAM aperture overflow"));
-        let mut block_base = RAM_BASE
-            .checked_add(block)
-            .unwrap_or_else(|| fatal("RAM block address overflow"));
-        while block_base < aperture_end {
-            let block_end = block_base
-                .checked_add(block)
-                .unwrap_or_else(|| fatal("RAM block end overflow"));
-            let covered = banks.iter().any(|&(bank_base, bank_size)| {
-                bank_base
-                    .checked_add(bank_size)
-                    .is_some_and(|bank_end| bank_base <= block_base && block_end <= bank_end)
-            });
-            let reserved_overlap = reserved.iter().any(|&(reserved_base, reserved_size)| {
-                reserved_base
-                    .checked_add(reserved_size)
-                    .is_none_or(|reserved_end| {
-                        block_base < reserved_end && reserved_base < block_end
-                    })
-            });
-            let user_window_overlap = block_base < elf::USER_MAX && elf::USER_MIN < block_end;
-            if !covered || reserved_overlap || user_window_overlap {
-                if fa.reserve(block_base, block).is_err() {
-                    fatal("could not quarantine an unmapped RAM block");
-                }
-            }
-            block_base = block_end;
-        }
         // The fixed user ELF virtual window must never be reused as identity-mapped RAM.
         if fa
             .reserve(elf::USER_MIN, elf::USER_MAX - elf::USER_MIN)
@@ -880,6 +924,16 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         }
         *(&raw mut FRAMES) = Some(fa);
     }
+    // Complete the direct map at 4-KiB granularity for partially covered banks and
+    // reserved overlays. Page-table frames come only from ranges already identity mapped.
+    let (granular_tables, granular_pages) =
+        with_frames(|pool| arch::install_granular_ram_mappings(pool, banks, reserved, base))
+            .unwrap_or_else(|error| fatal(error));
+    kprintln!(
+        "mmu: granular RAM mappings installed ({} tables, {} usable pages)",
+        granular_tables,
+        granular_pages
+    );
     // Allocate the heap arena from managed RAM instead of placing it in .bss.
     // This preserves the A32 boot-image size limit while keeping the arena identity mapped.
     const KERNEL_HEAP_FRAMES: usize = 64; // 256 KiB
@@ -904,6 +958,14 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     }
     kprintln!("kernel heap: 256 KiB initialized from managed frames (single-CPU serialized)");
     managed_page_table_backend_self_test();
+    if !managed_process_mapping_api_self_test() {
+        fatal("managed process mapping API self-test failed");
+    }
+    kprintln!("managed process mapping APIs: arbitrary map, shared lease, protect and unmap PASS");
+    if !managed_table_registry_exhaustion_self_test() {
+        fatal("managed page-table registry exhaustion self-test failed");
+    }
+    kprintln!("managed table registry: 512 entries, deterministic exhaustion and recovery PASS");
     let free = with_frames(|f| f.free_frames());
     kprintln!("frames: {} free ({} MiB)", free, (free as u64 * PAGE) >> 20);
 
@@ -1275,7 +1337,7 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             0
         };
         // SAFETY: IRQs are masked. A reused slot's old thread is Dead and no longer on its
-        // stack, and the new stack is fresh identity-mapped memory.
+        // stack, and the new kernel stack is fresh identity-mapped memory.
         unsafe {
             release_user_image_locked(id);
             let old = KSTACKS[id];
@@ -1292,21 +1354,25 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             PENDING_ADDRESS_SPACE_RELEASE[id] = false;
             IPC_QUEUES[id].clear();
             USER_DATA_MAPPED[id].store(false, SeqCst);
-            if user && arch::map_user_data(id, false).is_err() {
-                fatal("could not reset user data mapping");
-            }
             OUTCOME[id].store(0, SeqCst);
-            let len = STACK_FRAMES * PAGE as usize;
-            core::ptr::write_bytes(stack as usize as *mut u8, 0, len);
-            let fp = stack as usize + len - FRAME_BYTES;
-            let user_sp = if user {
-                let (lo, hi) = arch::user_stack(id);
-                // Never hand a new process what the previous one left behind.
-                core::ptr::write_bytes(lo as usize as *mut u8, 0, (hi - lo) as usize);
-                Some(hi)
-            } else {
-                None
-            };
+        }
+        let user_sp = if user {
+            match initialize_user_stack_locked(id, process_pid) {
+                Some(sp) if verify_user_stack_isolation_locked(id) => Some(sp),
+                _ => {
+                    rollback_spawn_locked(id, stack, process_pid, parent_pid);
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        let len = STACK_FRAMES * PAGE as usize;
+        // SAFETY: the stack run is owned by this new thread and is not yet scheduled.
+        unsafe { core::ptr::write_bytes(stack as usize as *mut u8, 0, len) };
+        let fp = stack as usize + len - FRAME_BYTES;
+        // SAFETY: fp is the architecture frame at the top of the fresh kernel stack.
+        unsafe {
             (*(fp as *mut Frame)).init(entry, arg, thread_exit as *const () as usize, user_sp);
             sched().threads[id].sp = fp;
         }
@@ -1319,37 +1385,38 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
 fn release_user_image_locked(slot: usize) {
     unsafe {
         PENDING_ADDRESS_SPACE_RELEASE[slot] = false;
+        USER_DATA_MAPPED[slot].store(false, SeqCst);
     }
     if destroy_user_address_space_locked(slot).is_err() {
         fatal("could not destroy managed user address space");
     }
-    // Clear any legacy static user-image metadata left by non-ELF user entry tests.
-    if arch::clear_user_image(slot).is_err() {
-        fatal("could not clear legacy user ELF metadata");
-    }
-    // The AddressSpace owns and has released every mapped frame lease.
-    unsafe {
-        let owner = PROCESS_IDS[slot];
-        let count = USER_ELF_PAGE_COUNT[slot];
-        for index in 0..count {
-            let lease = FrameLease {
-                token: USER_ELF_LEASES[slot][index],
-                address: USER_ELF_FRAMES[slot][index],
-            };
-            // Mapped leases were released by AddressSpace::destroy. This catches
-            // allocations recorded before a copy/map failure but never adopted.
-            if frames().validate_lease(owner, lease)
-                && frames().release_lease(owner, lease).is_err()
-            {
-                fatal("unadopted user ELF frame lease is corrupt");
-            }
-            USER_ELF_FRAMES[slot][index] = 0;
-            USER_ELF_VADDRS[slot][index] = 0;
-            USER_ELF_LEASES[slot][index] = 0;
+}
+
+/// Roll back a user slot whose managed root or stack could not be initialized.
+/// The process was never scheduled, so its address space can be destroyed immediately.
+fn rollback_spawn_locked(slot: usize, kernel_stack: u64, pid: u64, parent_pid: u64) {
+    release_user_image_locked(slot);
+    sched().threads[slot].state = ThreadState::Dead;
+    if pid != 0 {
+        if process_table()
+            .transition(pid, ProcessState::Exited(-1))
+            .is_err()
+            || process_table().reap(parent_pid, pid).is_err()
+        {
+            fatal("failed user spawn could not roll back process identity");
         }
-        USER_ELF_PAGE_COUNT[slot] = 0;
-        USER_ELF_SEGMENT_COUNT[slot] = 0;
-        USER_ELF_SEGMENTS[slot].fill((0, 0, 0));
+        handle_table().revoke_all(pid);
+    }
+    unsafe {
+        KSTACKS[slot] = 0;
+        IS_USER[slot] = false;
+        PROCESS_IDS[slot] = 0;
+        PARENT_IDS[slot] = 0;
+        PROCESS_ACCOUNTED_TICKS[slot] = 0;
+        USER_DATA_MAPPED[slot].store(false, SeqCst);
+    }
+    if frames().free_contig(kernel_stack, STACK_FRAMES).is_err() {
+        fatal("failed user spawn could not release its kernel stack");
     }
 }
 
@@ -1516,8 +1583,45 @@ pub fn run_user_copy_matrix_test() -> bool {
     })
 }
 
-/// Map an existing process-owned page into another process with a genuine second
-/// frame lease. The current ABI keeps mappings inside the fixed ELF virtual window.
+/// Validate a page-aligned address in the supported user virtual-address range.
+fn valid_user_page_address(address: u64) -> bool {
+    address.is_multiple_of(PAGE)
+        && address >= USER_VA_MIN
+        && address
+            .checked_add(PAGE)
+            .is_some_and(|end| end <= USER_VA_MAX)
+}
+
+/// Allocate and map one zeroed user page at any supported user virtual address.
+/// Ownership of the returned physical frame is transferred to the address space.
+pub fn map_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Result<u64, ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !valid_user_page_address(virtual_address)
+            || !unsafe { IS_USER[slot] }
+        {
+            return Err(());
+        }
+        let owner = unsafe { PROCESS_IDS[slot] };
+        if owner == 0 {
+            return Err(());
+        }
+        let lease = frames().alloc_owned(owner).ok_or(())?;
+        // SAFETY: this lease uniquely owns the frame before the mapping is published.
+        unsafe { core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize) };
+        if map_managed_user_page_locked(slot, virtual_address, lease, kind).is_err() {
+            if frames().release_lease(owner, lease).is_err() {
+                fatal("new user page mapping rollback failed");
+            }
+            return Err(());
+        }
+        Ok(lease.address)
+    })
+}
+
+/// Map an existing process-owned page into another process at any supported user VA.
+/// The target receives a genuine second lease; both roots may use the same VA safely.
 pub fn map_shared_user_page(
     source_slot: usize,
     source_address: u64,
@@ -1531,34 +1635,26 @@ pub fn map_shared_user_page(
             || source_slot >= MAX_THREADS
             || target_slot >= MAX_THREADS
             || source_slot == target_slot
-            || !source_address.is_multiple_of(PAGE)
-            || !target_address.is_multiple_of(PAGE)
+            || !valid_user_page_address(source_address)
+            || !valid_user_page_address(target_address)
+            || !unsafe { IS_USER[source_slot] }
+            || !unsafe { IS_USER[target_slot] }
         {
             return Err(());
         }
-        let (source_pid, target_pid, source_lease, physical) = unsafe {
-            let source_count = USER_ELF_PAGE_COUNT[source_slot];
-            let Some(index) = (0..source_count)
-                .find(|&index| USER_ELF_VADDRS[source_slot][index] == source_address)
-            else {
-                return Err(());
-            };
-            if USER_ELF_PAGE_COUNT[target_slot] >= MAX_USER_IMAGE_PAGES
-                || USER_ELF_SEGMENT_COUNT[target_slot] >= MAX_USER_SEGMENTS
-                || PROCESS_IDS[source_slot] == 0
-                || PROCESS_IDS[target_slot] == 0
-            {
+        let (source_pid, target_pid, source_lease) = unsafe {
+            let source_pointer = ADDRESS_SPACES[source_slot];
+            let target_pointer = ADDRESS_SPACES[target_slot];
+            if source_pointer.is_null() || target_pointer.is_null() {
                 return Err(());
             }
-            (
-                PROCESS_IDS[source_slot],
-                PROCESS_IDS[target_slot],
-                FrameLease {
-                    token: USER_ELF_LEASES[source_slot][index],
-                    address: USER_ELF_FRAMES[source_slot][index],
-                },
-                USER_ELF_FRAMES[source_slot][index],
-            )
+            let source_lease = (&*source_pointer).mapping_lease(source_address).ok_or(())?;
+            let source_pid = PROCESS_IDS[source_slot];
+            let target_pid = PROCESS_IDS[target_slot];
+            if source_pid == 0 || target_pid == 0 {
+                return Err(());
+            }
+            (source_pid, target_pid, source_lease)
         };
         let shared = frames()
             .clone_lease(source_pid, target_pid, source_lease)
@@ -1569,77 +1665,431 @@ pub fn map_shared_user_page(
             }
             return Err(());
         }
-        unsafe {
-            let count = USER_ELF_PAGE_COUNT[target_slot];
-            USER_ELF_FRAMES[target_slot][count] = physical;
-            USER_ELF_VADDRS[target_slot][count] = target_address;
-            USER_ELF_LEASES[target_slot][count] = shared.token;
-            USER_ELF_PAGE_COUNT[target_slot] = count + 1;
-            let segment = USER_ELF_SEGMENT_COUNT[target_slot];
-            let flags = if kind == Kind::UserData { 2 } else { 4 };
-            USER_ELF_SEGMENTS[target_slot][segment] =
-                (target_address, target_address + PAGE, flags);
-            USER_ELF_SEGMENT_COUNT[target_slot] = segment + 1;
-        }
         Ok(())
     })
 }
 
-/// Unmap one process page and release exactly its recorded ownership lease.
+/// Unmap any managed user page and release its owner-bound frame lease.
 pub fn unmap_user_page(slot: usize, virtual_address: u64) -> Result<(), ()> {
     locked(|| {
-        if slot == 0 || slot >= MAX_THREADS || !virtual_address.is_multiple_of(PAGE) {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_address(virtual_address)
+        {
             return Err(());
         }
-        let index = unsafe {
-            (0..USER_ELF_PAGE_COUNT[slot])
-                .find(|&index| USER_ELF_VADDRS[slot][index] == virtual_address)
-                .ok_or(())?
-        };
-        let physical = unmap_managed_user_page_locked(slot, virtual_address)?;
-        let expected = unsafe { USER_ELF_FRAMES[slot][index] };
-        if physical != expected {
-            fatal("unmapped page does not match its ownership lease");
+        unmap_managed_user_page_locked(slot, virtual_address).map(|_| ())
+    })
+}
+
+/// Change permissions on any managed user page without changing its backing lease.
+pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_address(virtual_address)
+        {
+            return Err(());
         }
-        unsafe {
-            let count = USER_ELF_PAGE_COUNT[slot];
-            for current in index..count - 1 {
-                USER_ELF_FRAMES[slot][current] = USER_ELF_FRAMES[slot][current + 1];
-                USER_ELF_VADDRS[slot][current] = USER_ELF_VADDRS[slot][current + 1];
-                USER_ELF_LEASES[slot][current] = USER_ELF_LEASES[slot][current + 1];
+        protect_managed_user_page_locked(slot, virtual_address, kind)
+    })
+}
+
+fn valid_user_page_range(start: u64, page_count: usize) -> bool {
+    if page_count == 0 || page_count > MAX_USER_MAPPING_RANGE_PAGES {
+        return false;
+    }
+    let Some(length) = (page_count as u64).checked_mul(PAGE) else {
+        return false;
+    };
+    valid_user_page_address(start)
+        && start
+            .checked_add(length)
+            .is_some_and(|end| end <= USER_VA_MAX)
+}
+
+/// Atomically map a contiguous user virtual range backed by independently leased pages.
+pub fn map_user_range(
+    slot: usize,
+    virtual_start: u64,
+    page_count: usize,
+    kind: Kind,
+) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_range(virtual_start, page_count)
+        {
+            return Err(());
+        }
+        let mut mapped = 0usize;
+        while mapped < page_count {
+            let address = virtual_start + mapped as u64 * PAGE;
+            if map_user_page(slot, address, kind).is_err() {
+                for rollback in (0..mapped).rev() {
+                    let rollback_address = virtual_start + rollback as u64 * PAGE;
+                    if unmap_user_page(slot, rollback_address).is_err() {
+                        fatal("user range mapping rollback failed");
+                    }
+                }
+                return Err(());
             }
-            USER_ELF_FRAMES[slot][count - 1] = 0;
-            USER_ELF_VADDRS[slot][count - 1] = 0;
-            USER_ELF_LEASES[slot][count - 1] = 0;
-            USER_ELF_PAGE_COUNT[slot] = count - 1;
+            mapped += 1;
         }
         Ok(())
     })
 }
 
-/// Update one mapped page's user permissions without changing its backing lease.
-pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Result<(), ()> {
+/// Share a contiguous source range at a target range, rolling back all target pages on failure.
+pub fn map_shared_user_range(
+    source_slot: usize,
+    source_start: u64,
+    target_slot: usize,
+    target_start: u64,
+    page_count: usize,
+    kind: Kind,
+) -> Result<(), ()> {
     locked(|| {
-        if slot == 0 || slot >= MAX_THREADS {
+        if source_slot == 0
+            || target_slot == 0
+            || source_slot >= MAX_THREADS
+            || target_slot >= MAX_THREADS
+            || source_slot == target_slot
+            || !unsafe { IS_USER[source_slot] }
+            || !unsafe { IS_USER[target_slot] }
+            || !valid_user_page_range(source_start, page_count)
+            || !valid_user_page_range(target_start, page_count)
+        {
             return Err(());
         }
-        let tracked = unsafe {
-            (0..USER_ELF_PAGE_COUNT[slot])
-                .any(|index| USER_ELF_VADDRS[slot][index] == virtual_address)
-        };
-        if !tracked {
-            return Err(());
-        }
-        protect_managed_user_page_locked(slot, virtual_address, kind)?;
-        unsafe {
-            for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
-                let (start, end, _) = USER_ELF_SEGMENTS[slot][index];
-                if start <= virtual_address && virtual_address < end {
-                    USER_ELF_SEGMENTS[slot][index].2 = if kind == Kind::UserData { 2 } else { 4 };
+        let mut mapped = 0usize;
+        while mapped < page_count {
+            let source_address = source_start + mapped as u64 * PAGE;
+            let target_address = target_start + mapped as u64 * PAGE;
+            if map_shared_user_page(
+                source_slot,
+                source_address,
+                target_slot,
+                target_address,
+                kind,
+            )
+            .is_err()
+            {
+                for rollback in (0..mapped).rev() {
+                    let rollback_address = target_start + rollback as u64 * PAGE;
+                    if unmap_user_page(target_slot, rollback_address).is_err() {
+                        fatal("shared user range rollback failed");
+                    }
                 }
+                return Err(());
             }
+            mapped += 1;
         }
         Ok(())
+    })
+}
+
+/// Unmap a complete user range after verifying every page is present.
+pub fn unmap_user_range(slot: usize, virtual_start: u64, page_count: usize) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_range(virtual_start, page_count)
+        {
+            return Err(());
+        }
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
+            return Err(());
+        }
+        for index in 0..page_count {
+            if unsafe { &*pointer }
+                .mapping_lease(virtual_start + index as u64 * PAGE)
+                .is_none()
+            {
+                return Err(());
+            }
+        }
+        for index in (0..page_count).rev() {
+            unmap_user_page(slot, virtual_start + index as u64 * PAGE)?;
+        }
+        Ok(())
+    })
+}
+
+/// Change permissions across a complete mapped user range.
+pub fn protect_user_range(
+    slot: usize,
+    virtual_start: u64,
+    page_count: usize,
+    kind: Kind,
+) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_range(virtual_start, page_count)
+        {
+            return Err(());
+        }
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
+            return Err(());
+        }
+        for index in 0..page_count {
+            if unsafe { &*pointer }
+                .mapping_lease(virtual_start + index as u64 * PAGE)
+                .is_none()
+            {
+                return Err(());
+            }
+        }
+        for index in 0..page_count {
+            protect_user_page(slot, virtual_start + index as u64 * PAGE, kind)?;
+        }
+        Ok(())
+    })
+}
+
+/// Exercise the public process mapping APIs outside the fixed ELF window.
+/// Two roots map the same virtual address to one shared frame with independent leases.
+pub fn managed_process_mapping_api_self_test() -> bool {
+    locked(|| {
+        const SOURCE_SLOT: usize = 1;
+        const TARGET_SLOT: usize = 2;
+        const SOURCE_OWNER: u64 = u64::MAX - 41;
+        const TARGET_OWNER: u64 = u64::MAX - 42;
+        const TEST_VA: u64 = 0xd100_0000;
+        if !unsafe { ADDRESS_SPACES[SOURCE_SLOT].is_null() }
+            || !unsafe { ADDRESS_SPACES[TARGET_SLOT].is_null() }
+        {
+            return false;
+        }
+        let before = frames().free_frames();
+        unsafe {
+            IS_USER[SOURCE_SLOT] = true;
+            IS_USER[TARGET_SLOT] = true;
+            PROCESS_IDS[SOURCE_SLOT] = SOURCE_OWNER;
+            PROCESS_IDS[TARGET_SLOT] = TARGET_OWNER;
+        }
+        let mut source_created = false;
+        let mut target_created = false;
+        let result = (|| {
+            create_user_address_space_locked(SOURCE_SLOT, SOURCE_OWNER)?;
+            source_created = true;
+            create_user_address_space_locked(TARGET_SLOT, TARGET_OWNER)?;
+            target_created = true;
+
+            let physical = map_user_page(SOURCE_SLOT, TEST_VA, Kind::UserData)?;
+            let source_lease = unsafe { &*ADDRESS_SPACES[SOURCE_SLOT] }
+                .mapping_lease(TEST_VA)
+                .ok_or(())?;
+            if source_lease.address != physical {
+                return Err(());
+            }
+            map_shared_user_page(SOURCE_SLOT, TEST_VA, TARGET_SLOT, TEST_VA, Kind::UserData)?;
+            protect_user_page(TARGET_SLOT, TEST_VA, Kind::UserRodata)?;
+            let target_lease = unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                .mapping_lease(TEST_VA)
+                .ok_or(())?;
+            if target_lease.address != physical {
+                return Err(());
+            }
+
+            const RANGE_VA: u64 = TEST_VA + PAGE;
+            const ROLLBACK_VA: u64 = RANGE_VA + 2 * PAGE;
+            map_user_page(SOURCE_SLOT, ROLLBACK_VA + PAGE, Kind::UserData)?;
+            if map_user_range(SOURCE_SLOT, ROLLBACK_VA, 2, Kind::UserData).is_ok() {
+                return Err(());
+            }
+            if unsafe { &*ADDRESS_SPACES[SOURCE_SLOT] }
+                .mapping_lease(ROLLBACK_VA)
+                .is_some()
+                || unsafe { &*ADDRESS_SPACES[SOURCE_SLOT] }
+                    .mapping_lease(ROLLBACK_VA + PAGE)
+                    .is_none()
+            {
+                return Err(());
+            }
+            unmap_user_page(SOURCE_SLOT, ROLLBACK_VA + PAGE)?;
+
+            map_user_range(SOURCE_SLOT, RANGE_VA, 2, Kind::UserData)?;
+            const SHARED_ROLLBACK_VA: u64 = ROLLBACK_VA + 2 * PAGE;
+            map_user_page(TARGET_SLOT, SHARED_ROLLBACK_VA + PAGE, Kind::UserData)?;
+            if map_shared_user_range(
+                SOURCE_SLOT,
+                RANGE_VA,
+                TARGET_SLOT,
+                SHARED_ROLLBACK_VA,
+                2,
+                Kind::UserData,
+            )
+            .is_ok()
+            {
+                return Err(());
+            }
+            if unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                .mapping_lease(SHARED_ROLLBACK_VA)
+                .is_some()
+                || unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                    .mapping_lease(SHARED_ROLLBACK_VA + PAGE)
+                    .is_none()
+            {
+                return Err(());
+            }
+            unmap_user_page(TARGET_SLOT, SHARED_ROLLBACK_VA + PAGE)?;
+
+            map_shared_user_range(
+                SOURCE_SLOT,
+                RANGE_VA,
+                TARGET_SLOT,
+                RANGE_VA,
+                2,
+                Kind::UserData,
+            )?;
+            protect_user_range(TARGET_SLOT, RANGE_VA, 2, Kind::UserRodata)?;
+            for index in 0..2 {
+                let address = RANGE_VA + index * PAGE;
+                let source = unsafe { &*ADDRESS_SPACES[SOURCE_SLOT] }
+                    .mapping_lease(address)
+                    .ok_or(())?;
+                let target = unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                    .mapping_lease(address)
+                    .ok_or(())?;
+                if source.address != target.address {
+                    return Err(());
+                }
+            }
+            unmap_user_range(SOURCE_SLOT, RANGE_VA, 2)?;
+            for index in 0..2 {
+                let address = RANGE_VA + index * PAGE;
+                if unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                    .mapping_lease(address)
+                    .is_none()
+                {
+                    return Err(());
+                }
+            }
+            unmap_user_range(TARGET_SLOT, RANGE_VA, 2)?;
+            for index in 0..2 {
+                let address = RANGE_VA + index * PAGE;
+                if unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                    .mapping_lease(address)
+                    .is_some()
+                {
+                    return Err(());
+                }
+            }
+
+            unmap_user_page(SOURCE_SLOT, TEST_VA)?;
+            let surviving_lease = unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                .mapping_lease(TEST_VA)
+                .ok_or(())?;
+            if surviving_lease.address != physical {
+                return Err(());
+            }
+            unmap_user_page(TARGET_SLOT, TEST_VA)?;
+            if unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                .mapping_lease(TEST_VA)
+                .is_some()
+            {
+                return Err(());
+            }
+            Ok(())
+        })();
+        if target_created && destroy_user_address_space_locked(TARGET_SLOT).is_err() {
+            fatal("target mapping API self-test teardown failed");
+        }
+        if source_created && destroy_user_address_space_locked(SOURCE_SLOT).is_err() {
+            fatal("source mapping API self-test teardown failed");
+        }
+        unsafe {
+            IS_USER[SOURCE_SLOT] = false;
+            IS_USER[TARGET_SLOT] = false;
+            PROCESS_IDS[SOURCE_SLOT] = 0;
+            PROCESS_IDS[TARGET_SLOT] = 0;
+        }
+        result.is_ok() && frames().free_frames() == before
+    })
+}
+
+/// Fill each architecture's managed-table registry, verify deterministic exhaustion,
+/// then release every table and prove the frame pool is fully recovered.
+pub fn managed_table_registry_exhaustion_self_test() -> bool {
+    with_frames(|pool| {
+        const OWNER: u64 = u64::MAX - 43;
+        const MAX_REGISTRY_TEST: usize = 512;
+        let before = pool.free_frames();
+        #[cfg(target_arch = "aarch64")]
+        {
+            let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+            let capacity = state.registry_capacity();
+            if state.live_tables() != 0 || capacity > MAX_REGISTRY_TEST {
+                return false;
+            }
+            let mut addresses = [0u64; MAX_REGISTRY_TEST];
+            let mut backend = Aarch64PageTableBackend::new(pool, state);
+            let mut allocated = 0usize;
+            while allocated < capacity {
+                let Some(address) = backend.allocate_table(OWNER, 1) else {
+                    break;
+                };
+                addresses[allocated] = address;
+                allocated += 1;
+            }
+            let overflow = if allocated == capacity {
+                backend.allocate_table(OWNER, 1)
+            } else {
+                None
+            };
+            let exhausted = overflow.is_none() && allocated == capacity;
+            let mut released = true;
+            if let Some(address) = overflow {
+                released &= backend.release_table(OWNER, 1, address).is_ok();
+            }
+            for index in (0..allocated).rev() {
+                released &= backend.release_table(OWNER, 1, addresses[index]).is_ok();
+            }
+            drop(backend);
+            released && exhausted && state.live_tables() == 0 && pool.free_frames() == before
+        }
+        #[cfg(target_arch = "arm")]
+        {
+            let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+            let capacity = state.registry_capacity();
+            if state.live_tables() != 0 || capacity > MAX_REGISTRY_TEST {
+                return false;
+            }
+            let mut addresses = [0u64; MAX_REGISTRY_TEST];
+            let mut backend = Armv7PageTableBackend::new(pool, state);
+            let mut allocated = 0usize;
+            while allocated < capacity {
+                let Some(address) = backend.allocate_table(OWNER, 1) else {
+                    break;
+                };
+                addresses[allocated] = address;
+                allocated += 1;
+            }
+            let overflow = if allocated == capacity {
+                backend.allocate_table(OWNER, 1)
+            } else {
+                None
+            };
+            let exhausted = overflow.is_none() && allocated == capacity;
+            let mut released = true;
+            if let Some(address) = overflow {
+                released &= backend.release_table(OWNER, 1, address).is_ok();
+            }
+            for index in (0..allocated).rev() {
+                released &= backend.release_table(OWNER, 1, addresses[index]).is_ok();
+            }
+            drop(backend);
+            released && exhausted && state.live_tables() == 0 && pool.free_frames() == before
+        }
     })
 }
 
@@ -1647,25 +2097,12 @@ pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Resul
 fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(), ()> {
     locked(|| {
         let result = (|| {
-            // SAFETY: all process image ownership is serialized by the kernel lock.
-            unsafe {
-                if USER_ELF_PAGE_COUNT[slot] != 0 {
-                    return Err(());
-                }
-            }
             let owner = unsafe { PROCESS_IDS[slot] };
-            create_user_address_space_locked(slot, owner)?;
+            if unsafe { ADDRESS_SPACES[slot].is_null() } {
+                create_user_address_space_locked(slot, owner)?;
+            }
+            let mut image_pages = 0usize;
             for segment in plan.iter() {
-                // SAFETY: the validated plan is copied into this process's private metadata.
-                unsafe {
-                    let count = USER_ELF_SEGMENT_COUNT[slot];
-                    if count >= MAX_USER_SEGMENTS {
-                        return Err(());
-                    }
-                    USER_ELF_SEGMENTS[slot][count] =
-                        (segment.memory.start, segment.memory.end, segment.flags);
-                    USER_ELF_SEGMENT_COUNT[slot] = count + 1;
-                }
                 let page_start = segment.memory.start & !(PAGE - 1);
                 let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
                 let file_virtual_end = segment
@@ -1682,27 +2119,12 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                 };
                 let mut virtual_page = page_start;
                 while virtual_page < page_end {
-                    // SAFETY: all page allocations and ownership updates are serialized.
-                    let owner = unsafe { PROCESS_IDS[slot] };
-                    let lease = frames().alloc_owned(owner).ok_or(())?;
-                    let frame = lease.address;
-                    // SAFETY: the allocation lease is uniquely recorded for this process.
-                    unsafe {
-                        let count = USER_ELF_PAGE_COUNT[slot];
-                        if count >= MAX_USER_IMAGE_PAGES {
-                            let _ = frames().release_lease(owner, lease);
-                            return Err(());
-                        }
-                        USER_ELF_FRAMES[slot][count] = frame;
-                        USER_ELF_VADDRS[slot][count] = virtual_page;
-                        USER_ELF_LEASES[slot][count] = lease.token;
-                        USER_ELF_PAGE_COUNT[slot] = count + 1;
+                    if image_pages >= MAX_USER_IMAGE_PAGES {
+                        return Err(());
                     }
-                    // SAFETY: the allocator returned a unique identity-mapped physical page.
-                    unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
                     let copy_start = virtual_page.max(segment.memory.start);
                     let copy_end = (virtual_page + PAGE).min(file_virtual_end);
-                    if copy_start < copy_end {
+                    let source = if copy_start < copy_end {
                         let source_start = segment
                             .file
                             .start
@@ -1710,11 +2132,21 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             .ok_or(())?;
                         let source_end =
                             source_start.checked_add(copy_end - copy_start).ok_or(())?;
-                        let src = bytes
-                            .get(source_start as usize..source_end as usize)
-                            .ok_or(())?;
-                        let destination_offset = (copy_start - virtual_page) as usize;
-                        // SAFETY: the destination is within the freshly allocated page.
+                        Some((
+                            bytes
+                                .get(source_start as usize..source_end as usize)
+                                .ok_or(())?,
+                            (copy_start - virtual_page) as usize,
+                        ))
+                    } else {
+                        None
+                    };
+                    let lease = frames().alloc_owned(owner).ok_or(())?;
+                    let frame = lease.address;
+                    // SAFETY: the allocator returned a unique identity-mapped page.
+                    unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
+                    if let Some((src, destination_offset)) = source {
+                        // SAFETY: destination is within the freshly allocated frame.
                         unsafe {
                             core::ptr::copy_nonoverlapping(
                                 src.as_ptr(),
@@ -1723,14 +2155,20 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             );
                         }
                     }
-                    map_managed_user_page_locked(slot, virtual_page, lease, kind)?;
+                    if map_managed_user_page_locked(slot, virtual_page, lease, kind).is_err() {
+                        if frames().release_lease(owner, lease).is_err() {
+                            fatal("ELF page mapping rollback failed");
+                        }
+                        return Err(());
+                    }
+                    image_pages += 1;
                     virtual_page += PAGE;
                 }
             }
             Ok(())
         })();
         if result.is_err() {
-            locked(|| release_user_image_locked(slot));
+            release_user_image_locked(slot);
         }
         result
     })
@@ -1834,7 +2272,14 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             PROCESS_ACCOUNTED_TICKS[slot] = ran;
             ran.saturating_sub(previous)
         };
-        let pages = unsafe { USER_ELF_PAGE_COUNT[slot].min(u16::MAX as usize) as u16 };
+        let pages = unsafe {
+            let pointer = ADDRESS_SPACES[slot];
+            if pointer.is_null() {
+                0
+            } else {
+                (*pointer).mapping_count().min(u16::MAX as usize) as u16
+            }
+        };
         let handles = handle_table().count_owner(pid).min(u16::MAX as usize) as u16;
         if process_table().account(pid, pages, handles, delta).is_err() {
             fatal("process resource accounting failed");
@@ -1898,9 +2343,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                     );
                     fr.describe();
                 }
-                if USER_DATA_MAPPED[id].swap(false, SeqCst) {
-                    let _ = arch::map_user_data(id, false);
-                }
+                USER_DATA_MAPPED[id].store(false, SeqCst);
                 locked(|| defer_release_user_image_locked(id));
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
                 sched().exit_current_zombie();
@@ -2024,41 +2467,12 @@ fn receive_message(slot: usize) -> Option<nebula_core::ipc::Message> {
     locked(|| unsafe { IPC_QUEUES[slot].dequeue() })
 }
 
-fn readable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 3] {
-    let mut ranges = [(0, 0); MAX_USER_SEGMENTS + 3];
-    ranges[0] = arch::user_text();
-    ranges[1] = arch::user_stack(slot);
-    if USER_DATA_MAPPED[slot].load(SeqCst) {
-        ranges[2] = arch::user_data_window();
-    }
-    // SAFETY: segment ranges are immutable while the process is running on this CPU.
-    unsafe {
-        for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
-            let (start, end, _) = USER_ELF_SEGMENTS[slot][index];
-            ranges[index + 3] = (start, end);
-        }
-    }
-    ranges
+fn readable_user_ranges(_slot: usize) -> [(u64, u64); 1] {
+    [(USER_VA_MIN, USER_VA_MAX)]
 }
 
-fn writable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 2] {
-    let mut ranges = [(0, 0); MAX_USER_SEGMENTS + 2];
-    ranges[0] = arch::user_stack(slot);
-    if USER_DATA_MAPPED[slot].load(SeqCst) {
-        ranges[1] = arch::user_data_window();
-    }
-    // SAFETY: segment ranges are immutable while the process is running on this CPU.
-    unsafe {
-        let mut output = 2;
-        for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
-            let (start, end, flags) = USER_ELF_SEGMENTS[slot][index];
-            if flags & 2 != 0 {
-                ranges[output] = (start, end);
-                output += 1;
-            }
-        }
-    }
-    ranges
+fn writable_user_ranges(_slot: usize) -> [(u64, u64); 1] {
+    [(USER_VA_MIN, USER_VA_MAX)]
 }
 
 fn user_buffer_valid(
@@ -2174,7 +2588,9 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let mapped = locked(|| {
-            if USER_DATA_MAPPED[slot].load(SeqCst) || arch::map_user_data(slot, true).is_err() {
+            if USER_DATA_MAPPED[slot].load(SeqCst)
+                || map_user_page(slot, arch::user_data_window().0, Kind::UserData).is_err()
+            {
                 return false;
             }
             USER_DATA_MAPPED[slot].store(true, SeqCst);
@@ -2194,7 +2610,9 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let unmapped = locked(|| {
-            if !USER_DATA_MAPPED[slot].load(SeqCst) || arch::map_user_data(slot, false).is_err() {
+            if !USER_DATA_MAPPED[slot].load(SeqCst)
+                || unmap_user_page(slot, arch::user_data_window().0).is_err()
+            {
                 return false;
             }
             USER_DATA_MAPPED[slot].store(false, SeqCst);
@@ -2344,9 +2762,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         SYS_EXIT => {
             if from_user {
-                if USER_DATA_MAPPED[s.current].swap(false, SeqCst) {
-                    let _ = arch::map_user_data(s.current, false);
-                }
+                USER_DATA_MAPPED[s.current].store(false, SeqCst);
                 locked(|| defer_release_user_image_locked(s.current));
                 let process_id = unsafe { PROCESS_IDS[s.current] };
                 kprintln!(
