@@ -19,7 +19,7 @@ pub enum PoolError {
     WrongOwner,
 }
 
-pub const MAX_FRAME_LEASES: usize = 2048;
+pub const MAX_FRAME_LEASES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameLease {
