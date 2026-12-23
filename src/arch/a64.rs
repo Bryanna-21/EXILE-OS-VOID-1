@@ -743,6 +743,7 @@ pub fn install_granular_ram_mappings(
         .ok_or("RAM aperture overflow")?;
     let mut tables = 0usize;
     let mut pages = 0usize;
+    let mut probe_range = None;
     let mut base = RAM_BASE
         .checked_add(MMU_BLOCK_SIZE)
         .ok_or("RAM block overflow")?;
@@ -812,6 +813,9 @@ pub fn install_granular_ram_mappings(
                 }
                 tables += 1;
                 pages += usable_pages;
+                if probe_range.is_none() {
+                    probe_range = Some((base, block_end));
+                }
             }
         }
         base = block_end;
@@ -825,6 +829,26 @@ pub fn install_granular_ram_mappings(
             "isb",
             options(nostack)
         );
+    }
+    if let Some((start, end)) = probe_range {
+        let probe = pool
+            .alloc_owned_in_range(GRANULAR_TABLE_OWNER, start, end)
+            .ok_or("granular RAM mapping probe could not allocate a page")?;
+        let pointer = probe.address as usize as *mut u8;
+        // SAFETY: the newly allocated probe page must be reachable through the
+        // granular identity map before the allocator may return it to normal use.
+        unsafe {
+            core::ptr::write_volatile(pointer, 0xa5);
+        }
+        let observed = unsafe { core::ptr::read_volatile(pointer) };
+        unsafe {
+            core::ptr::write_volatile(pointer, 0);
+        }
+        pool.release_lease(GRANULAR_TABLE_OWNER, probe)
+            .map_err(|_| "granular RAM mapping probe lease release failed")?;
+        if observed != 0xa5 {
+            return Err("granular RAM identity-map probe failed");
+        }
     }
     Ok((tables, pages))
 }
