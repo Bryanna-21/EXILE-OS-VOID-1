@@ -2221,19 +2221,31 @@ fn failed_user_elf_spawn_rollback_self_test() -> bool {
         return false;
     };
 
+    const ROLLBACK_CYCLES: usize = 8;
     let image = build_two_page_failure_elf();
-    let outcome = spawn_user_elf_detailed(&image, 7);
-    let mapped_pages = match outcome {
-        Err(mapped_pages) => mapped_pages,
-        Ok(_) => usize::MAX,
-    };
-    let late_failure = mapped_pages == 1;
-    if let Ok(slot) = outcome {
-        locked(|| {
-            let (stack, pid, parent) =
-                unsafe { (KSTACKS[slot], PROCESS_IDS[slot], PARENT_IDS[slot]) };
-            rollback_spawn_locked(slot, stack, pid, parent);
-        });
+    let mut late_failure = true;
+    let mut completed_cycles = 0usize;
+    for _ in 0..ROLLBACK_CYCLES {
+        let outcome = spawn_user_elf_detailed(&image, 7);
+        let mapped_pages = match outcome {
+            Err(mapped_pages) => mapped_pages,
+            Ok(_) => usize::MAX,
+        };
+        if let Ok(slot) = outcome {
+            locked(|| {
+                let (stack, pid, parent) =
+                    unsafe { (KSTACKS[slot], PROCESS_IDS[slot], PARENT_IDS[slot]) };
+                rollback_spawn_locked(slot, stack, pid, parent);
+            });
+        }
+        if mapped_pages != 1
+            || with_frames(|pool| pool.free_frames()) != KEEP_FREE
+            || process_table().active() != baseline_active
+        {
+            late_failure = false;
+            break;
+        }
+        completed_cycles += 1;
     }
 
     let slot_clean = (1..MAX_THREADS).all(|slot| unsafe {
@@ -2254,8 +2266,9 @@ fn failed_user_elf_spawn_rollback_self_test() -> bool {
         released && pool.free_frames() == before
     });
     kprintln!(
-        "ELF rollback probe: mapped={} late={} slot={} budget={} identity={} all_frames={}",
-        mapped_pages,
+        "ELF rollback probe: cycles={}/{} late={} slot={} budget={} identity={} all_frames={}",
+        completed_cycles,
+        ROLLBACK_CYCLES,
         late_failure,
         slot_clean,
         budget_recovered,
