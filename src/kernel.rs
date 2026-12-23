@@ -309,14 +309,8 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         let destination = unsafe {
             &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
         };
-        AddressSpace::create_in_place(
-            destination,
-            &mut backend,
-            owner,
-            &[20, 12],
-            &[4096, 256],
-        )
-        .map_err(|_| ())?;
+        AddressSpace::create_in_place(destination, &mut backend, owner, &[20, 12], &[4096, 256])
+            .map_err(|_| ())?;
         let space = unsafe { &mut *pointer };
         if arch::seed_user_address_space(slot, space.root_physical()).is_err() {
             space.destroy(&mut backend).map_err(|_| ())?;
