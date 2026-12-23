@@ -121,9 +121,11 @@ impl PageTableBackend for Armv7PageTableBackend<'_, '_, '_> {
         let record = self.state.tables[slot].ok_or(AddressSpaceError::Backend)?;
         let count = Self::entries(level).ok_or(AddressSpaceError::InvalidGeometry)?;
         // SAFETY: the table record proves this is a live table owned by this backend.
-        let entries = unsafe { core::slice::from_raw_parts(Self::table_ptr(physical), count) };
-        if entries.iter().any(|entry| *entry != 0) {
-            return Err(AddressSpaceError::Backend);
+        if level != 0 {
+            let entries = unsafe { core::slice::from_raw_parts(Self::table_ptr(physical), count) };
+            if entries.iter().any(|entry| *entry != 0) {
+                return Err(AddressSpaceError::Backend);
+            }
         }
         self.frames
             .release_run_owned(owner, record.run)
