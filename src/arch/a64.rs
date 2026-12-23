@@ -816,7 +816,8 @@ pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'
 
 /// Diagnostic translation through the established kernel identity map for a slot.
 pub fn debug_page_mapping(slot: usize, virtual_address: u64) -> Option<u64> {
-    if slot >= MAX_THREADS || virtual_address < RAM_BASE || virtual_address >= RAM_BASE + (2 << 20) {
+    if slot >= MAX_THREADS || virtual_address < RAM_BASE || virtual_address >= RAM_BASE + (2 << 20)
+    {
         return None;
     }
     let page_index = ((virtual_address - RAM_BASE) / PAGE) as usize;
