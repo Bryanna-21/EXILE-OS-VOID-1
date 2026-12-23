@@ -957,6 +957,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     }
     kprintln!("kernel heap: 256 KiB initialized from managed frames (single-CPU serialized)");
     managed_page_table_backend_self_test();
+    if !managed_process_mapping_api_self_test() {
+        fatal("managed process mapping API self-test failed");
+    }
+    kprintln!("managed process mapping APIs: arbitrary map, shared lease, protect and unmap PASS");
     let free = with_frames(|f| f.free_frames());
     kprintln!("frames: {} free ({} MiB)", free, (free as u64 * PAGE) >> 20);
 
@@ -1693,6 +1697,89 @@ pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Resul
             return Err(());
         }
         protect_managed_user_page_locked(slot, virtual_address, kind)
+    })
+}
+
+/// Exercise the public process mapping APIs outside the fixed ELF window.
+/// Two roots map the same virtual address to one shared frame with independent leases.
+pub fn managed_process_mapping_api_self_test() -> bool {
+    locked(|| {
+        const SOURCE_SLOT: usize = 1;
+        const TARGET_SLOT: usize = 2;
+        const SOURCE_OWNER: u64 = u64::MAX - 41;
+        const TARGET_OWNER: u64 = u64::MAX - 42;
+        const TEST_VA: u64 = 0xd100_0000;
+        if !unsafe { ADDRESS_SPACES[SOURCE_SLOT].is_null() }
+            || !unsafe { ADDRESS_SPACES[TARGET_SLOT].is_null() }
+        {
+            return false;
+        }
+        let before = frames().free_frames();
+        unsafe {
+            IS_USER[SOURCE_SLOT] = true;
+            IS_USER[TARGET_SLOT] = true;
+            PROCESS_IDS[SOURCE_SLOT] = SOURCE_OWNER;
+            PROCESS_IDS[TARGET_SLOT] = TARGET_OWNER;
+        }
+        let mut source_created = false;
+        let mut target_created = false;
+        let result = (|| {
+            create_user_address_space_locked(SOURCE_SLOT, SOURCE_OWNER)?;
+            source_created = true;
+            create_user_address_space_locked(TARGET_SLOT, TARGET_OWNER)?;
+            target_created = true;
+
+            let physical = map_user_page(SOURCE_SLOT, TEST_VA, Kind::UserData)?;
+            let source_lease = unsafe { &*ADDRESS_SPACES[SOURCE_SLOT] }
+                .mapping_lease(TEST_VA)
+                .ok_or(())?;
+            if source_lease.address != physical {
+                return Err(());
+            }
+            map_shared_user_page(
+                SOURCE_SLOT,
+                TEST_VA,
+                TARGET_SLOT,
+                TEST_VA,
+                Kind::UserData,
+            )?;
+            protect_user_page(TARGET_SLOT, TEST_VA, Kind::UserRodata)?;
+            let target_lease = unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                .mapping_lease(TEST_VA)
+                .ok_or(())?;
+            if target_lease.address != physical {
+                return Err(());
+            }
+
+            unmap_user_page(SOURCE_SLOT, TEST_VA)?;
+            let surviving_lease = unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                .mapping_lease(TEST_VA)
+                .ok_or(())?;
+            if surviving_lease.address != physical {
+                return Err(());
+            }
+            unmap_user_page(TARGET_SLOT, TEST_VA)?;
+            if unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                .mapping_lease(TEST_VA)
+                .is_some()
+            {
+                return Err(());
+            }
+            Ok(())
+        })();
+        if target_created && destroy_user_address_space_locked(TARGET_SLOT).is_err() {
+            fatal("target mapping API self-test teardown failed");
+        }
+        if source_created && destroy_user_address_space_locked(SOURCE_SLOT).is_err() {
+            fatal("source mapping API self-test teardown failed");
+        }
+        unsafe {
+            IS_USER[SOURCE_SLOT] = false;
+            IS_USER[TARGET_SLOT] = false;
+            PROCESS_IDS[SOURCE_SLOT] = 0;
+            PROCESS_IDS[TARGET_SLOT] = 0;
+        }
+        result.is_ok() && frames().free_frames() == before
     })
 }
 
