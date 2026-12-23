@@ -135,31 +135,12 @@ impl AddressSpace {
         shifts: &[u8],
         entries: &[usize],
     ) -> Result<(), AddressSpaceError> {
-        Self::create_in_place_with_hook(storage, backend, id, shifts, entries, |_| {})
-    }
-
-    /// Initialize in caller storage and invoke a small observer immediately after
-    /// the root table is allocated, before address-space metadata is written.
-    pub fn create_in_place_with_hook<B, F>(
-        storage: &mut MaybeUninit<Self>,
-        backend: &mut B,
-        id: u64,
-        shifts: &[u8],
-        entries: &[usize],
-        after_root_allocation: F,
-    ) -> Result<(), AddressSpaceError>
-    where
-        B: PageTableBackend,
-        F: FnOnce(u64),
-    {
         if id == 0
             || shifts.is_empty()
             || shifts.len() > MAX_PAGE_TABLE_LEVELS
             || shifts.len() != entries.len()
             || shifts[shifts.len() - 1] != 12
-            || entries
-                .iter()
-                .any(|&count| count == 0 || !count.is_power_of_two())
+            || entries.iter().any(|&count| count == 0 || !count.is_power_of_two())
         {
             return Err(AddressSpaceError::InvalidGeometry);
         }
@@ -176,11 +157,7 @@ impl AddressSpace {
         if address_bits >= 64 {
             return Err(AddressSpaceError::InvalidGeometry);
         }
-        let root = backend
-            .allocate_table(id, 0)
-            .ok_or(AddressSpaceError::TableExhausted)?;
-        after_root_allocation(root);
-
+        let root = backend.allocate_table(id, 0).ok_or(AddressSpaceError::TableExhausted)?;
         let destination = storage.as_mut_ptr();
         // SAFETY: storage is exclusively borrowed MaybeUninit<Self>; every field is
         // initialized below before the caller may assume the value is initialized.
@@ -191,8 +168,7 @@ impl AddressSpace {
             core::ptr::addr_of_mut!((*destination).entries).write(saved_entries);
             core::ptr::addr_of_mut!((*destination).levels).write(shifts.len());
             core::ptr::addr_of_mut!((*destination).address_bits).write(address_bits);
-            let mappings =
-                core::ptr::addr_of_mut!((*destination).mappings).cast::<Option<Mapping>>();
+            let mappings = core::ptr::addr_of_mut!((*destination).mappings).cast::<Option<Mapping>>();
             for index in 0..MAX_ADDRESS_SPACE_MAPPINGS {
                 mappings.add(index).write(None);
             }
