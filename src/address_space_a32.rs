@@ -87,7 +87,7 @@ impl<'pool, 'memory, 'state> Armv7PageTableBackend<'pool, 'memory, 'state> {
 
 impl PageTableBackend for Armv7PageTableBackend<'_, '_, '_> {
     fn allocate_table(&mut self, owner: u64, level: usize) -> Option<u64> {
-        let slot = self.tables.iter().position(Option::is_none)?;
+        let slot = self.state.tables.iter().position(Option::is_none)?;
         let (count, alignment_pages) = match level {
             0 => (4, 4), // 16-KiB TTBR root, aligned to 16 KiB.
             1 => (1, 1),
@@ -101,7 +101,7 @@ impl PageTableBackend for Armv7PageTableBackend<'_, '_, '_> {
         let bytes = count * PAGE_BYTES;
         // SAFETY: the run is exclusive, aligned, and held by the recorded leases.
         unsafe { core::ptr::write_bytes(Self::table_ptr(run.base) as *mut u8, 0, bytes) };
-        self.tables[slot] = Some(TableRecord { owner, level, run });
+        self.state.tables[slot] = Some(TableRecord { owner, level, run });
         Some(run.base)
     }
 
@@ -114,7 +114,7 @@ impl PageTableBackend for Armv7PageTableBackend<'_, '_, '_> {
         let slot = self
             .record_slot(owner, level, physical)
             .ok_or(AddressSpaceError::Ownership)?;
-        let record = self.tables[slot].ok_or(AddressSpaceError::Backend)?;
+        let record = self.state.tables[slot].ok_or(AddressSpaceError::Backend)?;
         let count = Self::entries(level).ok_or(AddressSpaceError::InvalidGeometry)?;
         // SAFETY: the table record proves this is a live table owned by this backend.
         let entries = unsafe { core::slice::from_raw_parts(Self::table_ptr(physical), count) };
@@ -124,7 +124,7 @@ impl PageTableBackend for Armv7PageTableBackend<'_, '_, '_> {
         self.frames
             .release_run_owned(owner, record.run)
             .map_err(|_| AddressSpaceError::InvalidLease)?;
-        self.tables[slot] = None;
+        self.state.tables[slot] = None;
         Ok(())
     }
 
