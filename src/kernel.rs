@@ -1277,7 +1277,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
             Ok(())
         })();
         if result.is_err() {
-            release_user_image_locked(slot);
+            locked(|| release_user_image_locked(slot));
         }
         result
     })
