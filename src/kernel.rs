@@ -923,12 +923,17 @@ fn managed_page_table_backend_self_test() {
     let layout = Layout::new::<AddressSpace>();
     let allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }
         .unwrap_or_else(|| fatal("managed page-table self-test metadata allocation failed"));
+    let shared_allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }
+        .unwrap_or_else(|| fatal("shared address-space self-test metadata allocation failed"));
     let pointer = allocation.as_ptr().cast::<AddressSpace>();
+    let shared_pointer = shared_allocation.as_ptr().cast::<AddressSpace>();
     let mut initialized = false;
+    let mut shared_initialized = false;
     let result = with_frames(|pool| -> Result<(), AddressSpaceError> {
-        const OWNER: u64 = u64::MAX - 17;
+        const SOURCE_OWNER: u64 = u64::MAX - 17;
+        const TARGET_OWNER: u64 = u64::MAX - 18;
         let lease = pool
-            .alloc_owned(OWNER)
+            .alloc_owned(SOURCE_OWNER)
             .ok_or(AddressSpaceError::TableExhausted)?;
         let permissions = Permissions {
             user: true,
@@ -938,117 +943,230 @@ fn managed_page_table_backend_self_test() {
         };
         #[cfg(target_arch = "aarch64")]
         {
-            // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
-            let create_result = {
+            let create_source = {
                 let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
                 let mut backend = Aarch64PageTableBackend::new(pool, state);
-                // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
                 let destination =
                     unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
                 AddressSpace::create_in_place(
                     destination,
                     &mut backend,
-                    OWNER,
+                    SOURCE_OWNER,
                     &[30, 21, 12],
                     &[512, 512, 512],
                 )
             };
-            if let Err(error) = create_result {
-                pool.release_lease(OWNER, lease)
+            if let Err(error) = create_source {
+                pool.release_lease(SOURCE_OWNER, lease)
                     .map_err(|_| AddressSpaceError::Backend)?;
                 return Err(error);
             }
             initialized = true;
-            let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
-            let mut backend = Aarch64PageTableBackend::new(pool, state);
-            let space = unsafe { &mut *pointer };
-            let operations = (|| {
-                space.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
-                if space.translate(&backend, 0x4000_1abc)? != lease.address + 0xabc {
-                    return Err(AddressSpaceError::InvalidDescriptor);
-                }
-                space.protect_page(
+            let create_target = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                let destination = unsafe {
+                    &mut *shared_pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
+                };
+                AddressSpace::create_in_place(
+                    destination,
                     &mut backend,
-                    0x4000_1000,
-                    Permissions {
-                        writable: false,
-                        ..permissions
-                    },
-                )?;
-                space.unmap_page(&mut backend, 0x4000_1000)?;
-                Ok(())
-            })();
-            let teardown = space.destroy(&mut backend);
+                    TARGET_OWNER,
+                    &[30, 21, 12],
+                    &[512, 512, 512],
+                )
+            };
+            if let Err(error) = create_target {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                unsafe { &mut *pointer }.destroy(&mut backend)?;
+                initialized = false;
+                return Err(error);
+            }
+            shared_initialized = true;
+            let operations = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                let source = unsafe { &mut *pointer };
+                let target = unsafe { &mut *shared_pointer };
+                (|| {
+                    source.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
+                    if source.translate(&backend, 0x4000_1abc)? != lease.address + 0xabc {
+                        return Err(AddressSpaceError::InvalidDescriptor);
+                    }
+                    target.map_shared_page(
+                        &mut backend,
+                        SOURCE_OWNER,
+                        lease,
+                        0x5000_1000,
+                        permissions,
+                    )?;
+                    if target.translate(&backend, 0x5000_1abc)? != lease.address + 0xabc {
+                        return Err(AddressSpaceError::InvalidDescriptor);
+                    }
+                    target.protect_page(
+                        &mut backend,
+                        0x5000_1000,
+                        Permissions { writable: false, ..permissions },
+                    )?;
+                    source.protect_page(
+                        &mut backend,
+                        0x4000_1000,
+                        Permissions { writable: false, ..permissions },
+                    )?;
+                    Ok(())
+                })()
+            };
+            let source_teardown = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                unsafe { &mut *pointer }.destroy(&mut backend)
+            };
+            let shared_survives_source = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let backend = Aarch64PageTableBackend::new(pool, state);
+                unsafe { &*shared_pointer }.translate(&backend, 0x5000_1abc)
+                    == Ok(lease.address + 0xabc)
+            };
+            let frames_while_shared = pool.free_frames();
+            let target_teardown = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                unsafe { &mut *shared_pointer }.destroy(&mut backend)
+            };
             operations?;
-            teardown?;
+            source_teardown?;
+            if !shared_survives_source || frames_while_shared >= before {
+                return Err(AddressSpaceError::InvalidLease);
+            }
+            target_teardown?;
         }
         #[cfg(target_arch = "arm")]
         {
-            // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
-            let create_result = {
+            let create_source = {
                 let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
                 let mut backend = Armv7PageTableBackend::new(pool, state);
-                // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
                 let destination =
                     unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
                 AddressSpace::create_in_place(
                     destination,
                     &mut backend,
-                    OWNER,
+                    SOURCE_OWNER,
                     &[20, 12],
                     &[4096, 256],
                 )
             };
-            if let Err(error) = create_result {
-                pool.release_lease(OWNER, lease)
+            if let Err(error) = create_source {
+                pool.release_lease(SOURCE_OWNER, lease)
                     .map_err(|_| AddressSpaceError::Backend)?;
                 return Err(error);
             }
             initialized = true;
-            let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
-            let mut backend = Armv7PageTableBackend::new(pool, state);
-            let space = unsafe { &mut *pointer };
-            let operations = (|| {
-                space.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
-                if space.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
-                    return Err(AddressSpaceError::InvalidDescriptor);
-                }
-                space.protect_page(
+            let create_target = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                let destination = unsafe {
+                    &mut *shared_pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
+                };
+                AddressSpace::create_in_place(
+                    destination,
                     &mut backend,
-                    0x6000_1000,
-                    Permissions {
-                        writable: false,
-                        ..permissions
-                    },
-                )?;
-                space.unmap_page(&mut backend, 0x6000_1000)?;
-                Ok(())
-            })();
-            let teardown = space.destroy(&mut backend);
+                    TARGET_OWNER,
+                    &[20, 12],
+                    &[4096, 256],
+                )
+            };
+            if let Err(error) = create_target {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                unsafe { &mut *pointer }.destroy(&mut backend)?;
+                initialized = false;
+                return Err(error);
+            }
+            shared_initialized = true;
+            let operations = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                let source = unsafe { &mut *pointer };
+                let target = unsafe { &mut *shared_pointer };
+                (|| {
+                    source.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
+                    if source.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
+                        return Err(AddressSpaceError::InvalidDescriptor);
+                    }
+                    target.map_shared_page(
+                        &mut backend,
+                        SOURCE_OWNER,
+                        lease,
+                        0x7000_1000,
+                        permissions,
+                    )?;
+                    if target.translate(&backend, 0x7000_1abc)? != lease.address + 0xabc {
+                        return Err(AddressSpaceError::InvalidDescriptor);
+                    }
+                    target.protect_page(
+                        &mut backend,
+                        0x7000_1000,
+                        Permissions { writable: false, ..permissions },
+                    )?;
+                    source.protect_page(
+                        &mut backend,
+                        0x6000_1000,
+                        Permissions { writable: false, ..permissions },
+                    )?;
+                    Ok(())
+                })()
+            };
+            let source_teardown = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                unsafe { &mut *pointer }.destroy(&mut backend)
+            };
+            let shared_survives_source = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let backend = Armv7PageTableBackend::new(pool, state);
+                unsafe { &*shared_pointer }.translate(&backend, 0x7000_1abc)
+                    == Ok(lease.address + 0xabc)
+            };
+            let frames_while_shared = pool.free_frames();
+            let target_teardown = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                unsafe { &mut *shared_pointer }.destroy(&mut backend)
+            };
             operations?;
-            teardown?;
+            source_teardown?;
+            if !shared_survives_source || frames_while_shared >= before {
+                return Err(AddressSpaceError::InvalidLease);
+            }
+            target_teardown?;
         }
         Ok(())
     });
     if initialized {
-        // SAFETY: create_in_place initialized the object; destroy completed before this point
-        // on success, and AddressSpace has no Drop implementation.
+        // SAFETY: create_in_place initialized the object; destroy completed on success.
         unsafe { core::ptr::drop_in_place(pointer) };
     }
-    // SAFETY: pointer is the matching heap allocation and is no longer in use.
+    if shared_initialized {
+        // SAFETY: create_in_place initialized the shared object; destroy completed on success.
+        unsafe { core::ptr::drop_in_place(shared_pointer) };
+    }
     unsafe {
         (&mut *(&raw mut KERNEL_HEAP))
             .deallocate(allocation, layout)
             .unwrap_or_else(|_| fatal("managed page-table self-test metadata deallocation failed"));
+        (&mut *(&raw mut KERNEL_HEAP))
+            .deallocate(shared_allocation, layout)
+            .unwrap_or_else(|_| fatal("shared address-space self-test metadata deallocation failed"));
     }
     if result.is_err() {
-        fatal("managed page-table backend self-test failed");
+        fatal("managed page-table backend or shared-lease self-test failed");
     }
     let after = with_frames(|pool| pool.free_frames());
     if before != after {
         fatal("managed page-table backend leaked frames during teardown");
     }
-    kprintln!("managed page tables: allocation, walk, protect, unmap and reclamation PASS");
+    kprintln!("managed page tables: mapping, sharing, protection, unmap and reclamation PASS");
 }
 
 // ---- threads and processes ----------------------------------------------------------
