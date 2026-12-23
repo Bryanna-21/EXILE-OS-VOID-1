@@ -1520,17 +1520,31 @@ fn log_user_frame_stage(slot: usize, stage: &str) {
         unsafe { (*(frame_pointer as *const Frame)).program_counter() }
     };
     let current_slot = sched().current;
+    let active_space = unsafe { ACTIVE_SPACE };
     let current_stack = unsafe { KSTACKS[current_slot] as usize };
     let current_sp = current_stack_pointer();
+    let root = address_space_root(slot).unwrap_or(0);
+    #[cfg(target_arch = "aarch64")]
+    let (frame_pa, root_pa) = (
+        arch::debug_page_mapping(active_space, frame_pointer as u64).unwrap_or(0),
+        arch::debug_page_mapping(active_space, root).unwrap_or(0),
+    );
+    #[cfg(target_arch = "arm")]
+    let (frame_pa, root_pa) = (0u64, 0u64);
     kprintln!(
-        "ELF stage: slot={} stage={} pc={:#x} current_slot={} sp={:#x} stack={:#x}..{:#x}",
+        "ELF stage: slot={} stage={} pc={:#x} current_slot={} active_space={} sp={:#x} stack={:#x}..{:#x} frame={:#x}->{:#x} root={:#x}->{:#x}",
         slot,
         stage,
         pc,
         current_slot,
+        active_space,
         current_sp,
         current_stack,
         current_stack + STACK_FRAMES * PAGE as usize,
+        frame_pointer,
+        frame_pa,
+        root,
+        root_pa,
     );
 }
 
