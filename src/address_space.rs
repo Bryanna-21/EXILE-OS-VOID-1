@@ -102,6 +102,7 @@ pub struct AddressSpace {
     shifts: [u8; MAX_PAGE_TABLE_LEVELS],
     entries: [usize; MAX_PAGE_TABLE_LEVELS],
     levels: usize,
+    address_bits: u8,
     mappings: [Option<Mapping>; MAX_ADDRESS_SPACE_MAPPINGS],
     mapping_count: usize,
     live: bool,
@@ -134,6 +135,10 @@ impl AddressSpace {
         let mut saved_entries = [0; MAX_PAGE_TABLE_LEVELS];
         saved_shifts[..shifts.len()].copy_from_slice(shifts);
         saved_entries[..entries.len()].copy_from_slice(entries);
+        let address_bits = shifts[0] + entries[0].trailing_zeros() as u8;
+        if address_bits >= 64 {
+            return Err(AddressSpaceError::InvalidGeometry);
+        }
         let root = backend
             .allocate_table(id, 0)
             .ok_or(AddressSpaceError::TableExhausted)?;
@@ -143,6 +148,7 @@ impl AddressSpace {
             shifts: saved_shifts,
             entries: saved_entries,
             levels: shifts.len(),
+            address_bits,
             mappings: [None; MAX_ADDRESS_SPACE_MAPPINGS],
             mapping_count: 0,
             live: true,
@@ -197,6 +203,9 @@ impl AddressSpace {
     ) -> Result<(), AddressSpaceError> {
         if !self.live {
             return Err(AddressSpaceError::Backend);
+        }
+        if virtual_address >> self.address_bits != 0 {
+            return Err(AddressSpaceError::AddressOutOfRange);
         }
         if !virtual_address.is_multiple_of(4096) || !lease.address.is_multiple_of(4096) {
             return Err(AddressSpaceError::Unaligned);
@@ -283,6 +292,46 @@ impl AddressSpace {
 
     /// Share a frame by cloning a genuine source-owner lease before mapping it.
     /// The cloned lease is released automatically if any part of mapping fails.
+    /// Atomically map a contiguous virtual range. Leases for pages installed before
+    /// a failure are released during rollback; leases after the failing page remain
+    /// with the caller. The supplied slice must contain exactly one lease per page.
+    pub fn map_range<B: PageTableBackend>(
+        &mut self,
+        backend: &mut B,
+        virtual_start: u64,
+        length: u64,
+        leases: &[FrameLease],
+        permissions: Permissions,
+    ) -> Result<(), AddressSpaceError> {
+        if length == 0
+            || !virtual_start.is_multiple_of(4096)
+            || !length.is_multiple_of(4096)
+            || virtual_start.checked_add(length).is_none()
+            || length / 4096 != leases.len() as u64
+        {
+            return Err(AddressSpaceError::InvalidRange);
+        }
+        let pages = leases.len();
+        for index in 0..pages {
+            let offset = (index as u64)
+                .checked_mul(4096)
+                .ok_or(AddressSpaceError::InvalidRange)?;
+            let address = virtual_start
+                .checked_add(offset)
+                .ok_or(AddressSpaceError::InvalidRange)?;
+            if let Err(error) = self.map_page(backend, address, leases[index], permissions) {
+                for rollback in (0..index).rev() {
+                    let rollback_address = virtual_start + rollback as u64 * 4096;
+                    if self.unmap_page(backend, rollback_address).is_err() {
+                        return Err(AddressSpaceError::Backend);
+                    }
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub fn map_shared_page<B: PageTableBackend>(
         &mut self,
         backend: &mut B,
@@ -385,7 +434,12 @@ impl AddressSpace {
         }
         backend.write_entry(tables[leaf_level], leaf_level, indexes[leaf_level], 0);
         backend.invalidate(virtual_address);
-        backend.release_lease(self.id, mapping.lease)?;
+        if let Err(error) = backend.release_lease(self.id, mapping.lease) {
+            // Restore the still-owned mapping if lease release did not succeed.
+            backend.write_entry(tables[leaf_level], leaf_level, indexes[leaf_level], leaf);
+            backend.invalidate(virtual_address);
+            return Err(error);
+        }
         self.mappings[slot] = None;
         self.mapping_count -= 1;
 
