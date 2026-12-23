@@ -1898,6 +1898,50 @@ pub fn managed_process_mapping_api_self_test() -> bool {
                 return Err(());
             }
 
+            const RANGE_VA: u64 = TEST_VA + PAGE;
+            map_user_range(SOURCE_SLOT, RANGE_VA, 2, Kind::UserData)?;
+            map_shared_user_range(
+                SOURCE_SLOT,
+                RANGE_VA,
+                TARGET_SLOT,
+                RANGE_VA,
+                2,
+                Kind::UserData,
+            )?;
+            protect_user_range(TARGET_SLOT, RANGE_VA, 2, Kind::UserRodata)?;
+            for index in 0..2 {
+                let address = RANGE_VA + index * PAGE;
+                let source = unsafe { &*ADDRESS_SPACES[SOURCE_SLOT] }
+                    .mapping_lease(address)
+                    .ok_or(())?;
+                let target = unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                    .mapping_lease(address)
+                    .ok_or(())?;
+                if source.address != target.address {
+                    return Err(());
+                }
+            }
+            unmap_user_range(SOURCE_SLOT, RANGE_VA, 2)?;
+            for index in 0..2 {
+                let address = RANGE_VA + index * PAGE;
+                if unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                    .mapping_lease(address)
+                    .is_none()
+                {
+                    return Err(());
+                }
+            }
+            unmap_user_range(TARGET_SLOT, RANGE_VA, 2)?;
+            for index in 0..2 {
+                let address = RANGE_VA + index * PAGE;
+                if unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                    .mapping_lease(address)
+                    .is_some()
+                {
+                    return Err(());
+                }
+            }
+
             unmap_user_page(SOURCE_SLOT, TEST_VA)?;
             let surviving_lease = unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
                 .mapping_lease(TEST_VA)
