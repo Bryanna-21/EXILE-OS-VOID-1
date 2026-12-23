@@ -1428,14 +1428,14 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                     // SAFETY: all page allocations and ownership updates are serialized.
                     let owner = unsafe { PROCESS_IDS[slot] };
                     let lease = frames().alloc_owned(owner).ok_or(())?;
-            kprintln!(
-                "ELF page: slot={} va={:#x} pa={:#x} kind={:?} stack={:#x}",
-                slot,
-                virtual_page,
-                lease.address,
-                kind,
-                unsafe { KSTACKS[slot] },
-            );
+                    kprintln!(
+                        "ELF page: slot={} va={:#x} pa={:#x} kind={:?} stack={:#x}",
+                        slot,
+                        virtual_page,
+                        lease.address,
+                        kind,
+                        unsafe { KSTACKS[slot] },
+                    );
                     let frame = lease.address;
                     // SAFETY: the allocation lease is uniquely recorded for this process.
                     unsafe {
