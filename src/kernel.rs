@@ -1563,7 +1563,12 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
     {
         let resume_sp = s.threads[s.current].sp;
         // SAFETY: the selected thread owns this saved trap frame until it resumes.
-        let resume_pc = unsafe { (*(resume_sp as *const Frame)).program_counter() };
+        let resume_pc = if resume_sp == 0 {
+            0
+        } else {
+            // SAFETY: the selected thread owns this saved trap frame until it resumes.
+            unsafe { (*(resume_sp as *const Frame)).program_counter() }
+        };
         kprintln!(
             "resume managed: slot={} root={:#x} frame={:#x} pc={:#x}",
             s.current,
