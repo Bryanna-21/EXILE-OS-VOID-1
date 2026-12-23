@@ -486,6 +486,11 @@ impl<'a> FramePool<'a> {
         Ok(())
     }
 
+    /// Copy the active physical lease addresses belonging to one process owner.
+    pub fn owner_lease_addresses(&self, owner: u64, output: &mut [u64]) -> usize {
+        self.lease_store.owner_addresses(owner, output)
+    }
+
     pub fn free_frames(&self) -> usize {
         self.allocator.free_frames()
     }
