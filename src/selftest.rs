@@ -117,6 +117,10 @@ fn user_copy_fault_containment() {
         "faulted user-copy destination remains unchanged",
         byte == [0x5a],
     );
+    check(
+        "managed user-copy cross-page and first/middle/final fault matrix",
+        crate::kernel::run_user_copy_matrix_test(),
+    );
 }
 
 fn memory_protection() {
