@@ -1131,19 +1131,10 @@ pub fn unmap_user_page(slot: usize, virtual_address: u64) -> Result<(), ()> {
                 .find(|&index| USER_ELF_VADDRS[slot][index] == virtual_address)
                 .ok_or(())?
         };
-        let physical = arch::unmap_user_image_page(slot, virtual_address).map_err(|_| ())?;
-        let owner = unsafe { PROCESS_IDS[slot] };
-        let lease = unsafe {
-            FrameLease {
-                token: USER_ELF_LEASES[slot][index],
-                address: USER_ELF_FRAMES[slot][index],
-            }
-        };
-        if physical != lease.address {
+        let physical = unmap_managed_user_page_locked(slot, virtual_address)?;
+        let expected = unsafe { USER_ELF_FRAMES[slot][index] };
+        if physical != expected {
             fatal("unmapped page does not match its ownership lease");
-        }
-        if frames().release_lease(owner, lease).is_err() {
-            fatal("unmapped user page lease ownership is corrupt");
         }
         unsafe {
             let count = USER_ELF_PAGE_COUNT[slot];
@@ -1174,7 +1165,7 @@ pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Resul
         if !tracked {
             return Err(());
         }
-        arch::protect_user_image_page(slot, virtual_address, kind).map_err(|_| ())?;
+        protect_managed_user_page_locked(slot, virtual_address, kind)?;
         unsafe {
             for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
                 let (start, end, _) = USER_ELF_SEGMENTS[slot][index];
