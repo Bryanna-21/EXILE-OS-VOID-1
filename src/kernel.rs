@@ -4,7 +4,7 @@ use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::alloc::Layout;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use nebula_core::address_space::{AddressSpace, AddressSpaceError, Permissions};
+use nebula_core::address_space::{AddressSpace, AddressSpaceError, PageTableBackend, Permissions};
 #[cfg(target_arch = "arm")]
 use nebula_core::address_space_a32::{Armv7PageTableBackend, Armv7PageTableState};
 #[cfg(target_arch = "aarch64")]
@@ -962,6 +962,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         fatal("managed process mapping API self-test failed");
     }
     kprintln!("managed process mapping APIs: arbitrary map, shared lease, protect and unmap PASS");
+    if !managed_table_registry_exhaustion_self_test() {
+        fatal("managed page-table registry exhaustion self-test failed");
+    }
+    kprintln!("managed table registry: 512 entries, deterministic exhaustion and recovery PASS");
     let free = with_frames(|f| f.free_frames());
     kprintln!("frames: {} free ({} MiB)", free, (free as u64 * PAGE) >> 20);
 
@@ -1969,6 +1973,92 @@ pub fn managed_process_mapping_api_self_test() -> bool {
             PROCESS_IDS[TARGET_SLOT] = 0;
         }
         result.is_ok() && frames().free_frames() == before
+    })
+}
+
+/// Fill each architecture's managed-table registry, verify deterministic exhaustion,
+/// then release every table and prove the frame pool is fully recovered.
+pub fn managed_table_registry_exhaustion_self_test() -> bool {
+    with_frames(|pool| {
+        const OWNER: u64 = u64::MAX - 43;
+        const MAX_REGISTRY_TEST: usize = 512;
+        let before = pool.free_frames();
+        #[cfg(target_arch = "aarch64")]
+        {
+            let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+            let capacity = state.registry_capacity();
+            if state.live_tables() != 0 || capacity > MAX_REGISTRY_TEST {
+                return false;
+            }
+            let mut addresses = [0u64; MAX_REGISTRY_TEST];
+            let mut backend = Aarch64PageTableBackend::new(pool, state);
+            let mut allocated = 0usize;
+            while allocated < capacity {
+                let Some(address) = backend.allocate_table(OWNER, 1) else {
+                    break;
+                };
+                addresses[allocated] = address;
+                allocated += 1;
+            }
+            let overflow = if allocated == capacity {
+                backend.allocate_table(OWNER, 1)
+            } else {
+                None
+            };
+            let exhausted = overflow.is_none() && allocated == capacity;
+            let mut released = true;
+            if let Some(address) = overflow {
+                released &= backend.release_table(OWNER, 1, address).is_ok();
+            }
+            for index in (0..allocated).rev() {
+                released &= backend
+                    .release_table(OWNER, 1, addresses[index])
+                    .is_ok();
+            }
+            drop(backend);
+            released
+                && exhausted
+                && state.live_tables() == 0
+                && pool.free_frames() == before
+        }
+        #[cfg(target_arch = "arm")]
+        {
+            let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+            let capacity = state.registry_capacity();
+            if state.live_tables() != 0 || capacity > MAX_REGISTRY_TEST {
+                return false;
+            }
+            let mut addresses = [0u64; MAX_REGISTRY_TEST];
+            let mut backend = Armv7PageTableBackend::new(pool, state);
+            let mut allocated = 0usize;
+            while allocated < capacity {
+                let Some(address) = backend.allocate_table(OWNER, 1) else {
+                    break;
+                };
+                addresses[allocated] = address;
+                allocated += 1;
+            }
+            let overflow = if allocated == capacity {
+                backend.allocate_table(OWNER, 1)
+            } else {
+                None
+            };
+            let exhausted = overflow.is_none() && allocated == capacity;
+            let mut released = true;
+            if let Some(address) = overflow {
+                released &= backend.release_table(OWNER, 1, address).is_ok();
+            }
+            for index in (0..allocated).rev() {
+                released &= backend
+                    .release_table(OWNER, 1, addresses[index])
+                    .is_ok();
+            }
+            drop(backend);
+            released
+                && exhausted
+                && state.live_tables() == 0
+                && pool.free_frames() == before
+        }
     })
 }
 
