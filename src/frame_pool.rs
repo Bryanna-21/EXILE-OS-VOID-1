@@ -62,6 +62,19 @@ impl FrameLeaseStore {
             active: 0,
         }
     }
+
+    /// Copy active physical lease addresses for one owner into caller storage.
+    /// Returns the number copied; excess leases are omitted when the output is short.
+    pub fn owner_addresses(&self, owner: u64, output: &mut [u64]) -> usize {
+        let mut count = 0;
+        for entry in self.entries.iter().flatten() {
+            if entry.owner == owner && count < output.len() {
+                output[count] = entry.address;
+                count += 1;
+            }
+        }
+        count
+    }
 }
 
 impl Default for FrameLeaseStore {
