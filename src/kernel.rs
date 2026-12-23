@@ -847,10 +847,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     }
     // Complete the direct map at 4-KiB granularity for partially covered banks and
     // reserved overlays. Page-table frames come only from ranges already identity mapped.
-    let (granular_tables, granular_pages) = with_frames(|pool| {
-        arch::install_granular_ram_mappings(pool, banks, reserved, base)
-    })
-    .unwrap_or_else(|error| fatal(error));
+    let (granular_tables, granular_pages) =
+        with_frames(|pool| arch::install_granular_ram_mappings(pool, banks, reserved, base))
+            .unwrap_or_else(|error| fatal(error));
     kprintln!(
         "mmu: granular RAM mappings installed ({} tables, {} usable pages)",
         granular_tables,
