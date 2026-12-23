@@ -271,6 +271,13 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
     // would violate the ARMv7-A first-megabyte image constraint.
     let allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }.ok_or(())?;
     let pointer = allocation.as_ptr().cast::<AddressSpace>();
+    kprintln!(
+        "AddressSpace metadata: slot={} ptr={:#x} size={} stack={:#x}",
+        slot,
+        pointer as usize,
+        layout.size(),
+        unsafe { KSTACKS[slot] },
+    );
     #[cfg(target_arch = "aarch64")]
     let created = with_frames(|pool| -> Result<AddressSpace, ()> {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
