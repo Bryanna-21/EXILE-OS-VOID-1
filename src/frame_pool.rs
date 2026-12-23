@@ -487,6 +487,24 @@ impl<'a> FramePool<'a> {
     /// Release only frames that belong to a usable bank and were not reserved by boot.
     pub fn free_contig(&mut self, addr: u64, count: usize) -> Result<(), PoolError> {
         let (start, end) = self.indices(addr, count)?;
+        let span = (count as u64)
+            .checked_mul(PAGE)
+            .ok_or(PoolError::Frame(FrameError::OutOfRange))?;
+        let range_end = addr
+            .checked_add(span)
+            .ok_or(PoolError::Frame(FrameError::OutOfRange))?;
+        // Check the bounded lease registry once for the whole range, rather than
+        // rescanning all lease slots for every page in a large contiguous release.
+        if self.lease_store.active != 0
+            && self
+                .lease_store
+                .entries
+                .iter()
+                .flatten()
+                .any(|entry| entry.address >= addr && entry.address < range_end)
+        {
+            return Err(PoolError::Owned);
+        }
         for index in start..end {
             let address = self.base + index as u64 * PAGE;
             if !self.is_managed_page(address) {
@@ -494,16 +512,6 @@ impl<'a> FramePool<'a> {
             }
             if self.is_reserved_page(address) {
                 return Err(PoolError::Reserved);
-            }
-            if self.lease_store.active != 0
-                && self
-                    .lease_store
-                    .entries
-                    .iter()
-                    .flatten()
-                    .any(|entry| entry.address == address)
-            {
-                return Err(PoolError::Owned);
             }
         }
         self.allocator.free_contig(addr, count)?;
