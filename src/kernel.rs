@@ -1497,9 +1497,10 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
         // SAFETY: the scheduler slot retains ownership of this stack until reap.
         let initial_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
         kprintln!(
-            "ELF spawn: slot={} entry={:#x} initial_pc={:#x}",
+            "ELF spawn: slot={} entry={:#x} frame={:#x} initial_pc={:#x}",
             slot,
             plan.entry,
+            frame_pointer,
             initial_pc,
         );
         if load_user_elf_pages(slot, bytes, &plan).is_err() {
@@ -1556,6 +1557,20 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             (*(sp as *mut Frame)).set_ret(elapsed);
             SLEEP_REPORT_PENDING[resumed] = false;
         }
+    }
+    if IS_USER[s.current]
+        && let Some(root) = address_space_root(s.current)
+    {
+        let resume_sp = s.threads[s.current].sp;
+        // SAFETY: the selected thread owns this saved trap frame until it resumes.
+        let resume_pc = unsafe { (*(resume_sp as *const Frame)).program_counter() };
+        kprintln!(
+            "resume managed: slot={} root={:#x} frame={:#x} pc={:#x}",
+            s.current,
+            root,
+            resume_sp,
+            resume_pc,
+        );
     }
     // Synchronize the kernel-owned process registry with the scheduler's live states.
     // This is deliberately metadata synchronization: scheduler slots still own execution.
