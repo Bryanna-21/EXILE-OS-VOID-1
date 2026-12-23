@@ -1727,23 +1727,29 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                     if image_pages >= MAX_USER_IMAGE_PAGES {
                         return Err(());
                     }
-                    let lease = frames().alloc_owned(owner).ok_or(())?;
-                    let frame = lease.address;
-                    // SAFETY: the allocator returned a unique identity-mapped page.
-                    unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
                     let copy_start = virtual_page.max(segment.memory.start);
                     let copy_end = (virtual_page + PAGE).min(file_virtual_end);
-                    if copy_start < copy_end {
+                    let source = if copy_start < copy_end {
                         let source_start = segment
                             .file
                             .start
                             .checked_add(copy_start - segment.memory.start)
                             .ok_or(())?;
                         let source_end = source_start.checked_add(copy_end - copy_start).ok_or(())?;
-                        let src = bytes
-                            .get(source_start as usize..source_end as usize)
-                            .ok_or(())?;
-                        let destination_offset = (copy_start - virtual_page) as usize;
+                        Some((
+                            bytes
+                                .get(source_start as usize..source_end as usize)
+                                .ok_or(())?,
+                            (copy_start - virtual_page) as usize,
+                        ))
+                    } else {
+                        None
+                    };
+                    let lease = frames().alloc_owned(owner).ok_or(())?;
+                    let frame = lease.address;
+                    // SAFETY: the allocator returned a unique identity-mapped page.
+                    unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
+                    if let Some((src, destination_offset)) = source {
                         // SAFETY: destination is within the freshly allocated frame.
                         unsafe {
                             core::ptr::copy_nonoverlapping(
@@ -1870,7 +1876,14 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             PROCESS_ACCOUNTED_TICKS[slot] = ran;
             ran.saturating_sub(previous)
         };
-        let pages = unsafe { USER_ELF_PAGE_COUNT[slot].min(u16::MAX as usize) as u16 };
+        let pages = unsafe {
+            let pointer = ADDRESS_SPACES[slot];
+            if pointer.is_null() {
+                0
+            } else {
+                (*pointer).mapping_count().min(u16::MAX as usize) as u16
+            }
+        };
         let handles = handle_table().count_owner(pid).min(u16::MAX as usize) as u16;
         if process_table().account(pid, pages, handles, delta).is_err() {
             fatal("process resource accounting failed");
