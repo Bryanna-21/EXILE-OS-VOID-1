@@ -224,6 +224,31 @@ mod tests {
     }
 
     #[test]
+    fn repeated_child_lifecycle_recycles_generation_tagged_slots() {
+        let mut table = ProcessTable::new();
+        let parent = table.reserve(0, 0).unwrap();
+        table.transition(parent, ProcessState::Runnable).unwrap();
+        table.transition(parent, ProcessState::Running).unwrap();
+
+        let mut previous_pid = 0;
+        for cycle in 0..1024usize {
+            let child = table.reserve(parent, (cycle % 7 + 1) as u16).unwrap();
+            assert_ne!(child, previous_pid);
+            table.transition(child, ProcessState::Runnable).unwrap();
+            table.transition(child, ProcessState::Running).unwrap();
+            let exit_code = cycle as i32;
+            table
+                .transition(child, ProcessState::Exited(exit_code))
+                .unwrap();
+            assert_eq!(table.wait_child(parent, child), Ok(Some(exit_code)));
+            assert_eq!(table.reap(parent, child), Ok(exit_code));
+            assert_eq!(table.get(child), Err(ProcessError::StalePid));
+            assert_eq!(table.active(), 1);
+            previous_pid = child;
+        }
+    }
+
+    #[test]
     fn rejects_foreign_parent_and_invalid_state_edges() {
         let mut table = ProcessTable::new();
         let parent = table.reserve(0, 1).unwrap();
