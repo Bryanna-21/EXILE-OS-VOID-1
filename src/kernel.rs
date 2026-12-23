@@ -1022,7 +1022,10 @@ fn managed_page_table_backend_self_test() {
                     source.protect_page(
                         &mut backend,
                         0x4000_1000,
-                        Permissions { writable: false, ..permissions },
+                        Permissions {
+                            writable: false,
+                            ..permissions
+                        },
                     )?;
                     Ok(())
                 })()
@@ -1075,9 +1078,8 @@ fn managed_page_table_backend_self_test() {
             let create_target = {
                 let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
                 let mut backend = Armv7PageTableBackend::new(pool, state);
-                let destination = unsafe {
-                    &mut *shared_pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
-                };
+                let destination =
+                    unsafe { &mut *shared_pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
                 AddressSpace::create_in_place(
                     destination,
                     &mut backend,
@@ -1125,12 +1127,18 @@ fn managed_page_table_backend_self_test() {
                     target.protect_page(
                         &mut backend,
                         0x7000_1000,
-                        Permissions { writable: false, ..permissions },
+                        Permissions {
+                            writable: false,
+                            ..permissions
+                        },
                     )?;
                     source.protect_page(
                         &mut backend,
                         0x6000_1000,
-                        Permissions { writable: false, ..permissions },
+                        Permissions {
+                            writable: false,
+                            ..permissions
+                        },
                     )?;
                     Ok(())
                 })()
