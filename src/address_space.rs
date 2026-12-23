@@ -135,23 +135,6 @@ impl AddressSpace {
         shifts: &[u8],
         entries: &[usize],
     ) -> Result<(), AddressSpaceError> {
-        Self::create_in_place_with_hook(storage, backend, id, shifts, entries, |_| {})
-    }
-
-    /// Initialize in caller storage and invoke a small observer immediately after
-    /// the root table is allocated, before address-space metadata is written.
-    pub fn create_in_place_with_hook<B, F>(
-        storage: &mut MaybeUninit<Self>,
-        backend: &mut B,
-        id: u64,
-        shifts: &[u8],
-        entries: &[usize],
-        after_root_allocation: F,
-    ) -> Result<(), AddressSpaceError>
-    where
-        B: PageTableBackend,
-        F: FnOnce(u64),
-    {
         if id == 0
             || shifts.is_empty()
             || shifts.len() > MAX_PAGE_TABLE_LEVELS
@@ -179,8 +162,6 @@ impl AddressSpace {
         let root = backend
             .allocate_table(id, 0)
             .ok_or(AddressSpaceError::TableExhausted)?;
-        after_root_allocation(root);
-
         let destination = storage.as_mut_ptr();
         // SAFETY: storage is exclusively borrowed MaybeUninit<Self>; every field is
         // initialized below before the caller may assume the value is initialized.

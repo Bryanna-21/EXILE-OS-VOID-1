@@ -271,20 +271,6 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
     // would violate the ARMv7-A first-megabyte image constraint.
     let allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }.ok_or(())?;
     let pointer = allocation.as_ptr().cast::<AddressSpace>();
-    kprintln!(
-        "AddressSpace metadata: slot={} ptr={:#x} size={} stack={:#x}",
-        slot,
-        pointer as usize,
-        layout.size(),
-        unsafe { KSTACKS[slot] },
-    );
-    #[cfg(target_arch = "aarch64")]
-    kprintln!(
-        "AddressSpace metadata mapping: va={:#x} pa={:#x}",
-        pointer as usize,
-        arch::debug_page_mapping(unsafe { ACTIVE_SPACE }, pointer as usize as u64).unwrap_or(0),
-    );
-    log_user_frame_stage(slot, "after-metadata-allocation");
     #[cfg(target_arch = "aarch64")]
     let created = with_frames(|pool| -> Result<(), ()> {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
@@ -292,25 +278,19 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         // SAFETY: allocation has the exact size/alignment of AddressSpace and is
         // exclusively owned until it is published in ADDRESS_SPACES.
         let destination = unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
-        AddressSpace::create_in_place_with_hook(
+        AddressSpace::create_in_place(
             destination,
             &mut backend,
             owner,
             &[30, 21, 12],
             &[512, 512, 512],
-            |root| {
-                kprintln!("ELF root allocation: slot={} pa={:#x}", slot, root);
-                log_user_frame_stage(slot, "after-root-allocation");
-            },
         )
         .map_err(|_| ())?;
-        log_user_frame_stage(slot, "after-create-in-place");
         let space = unsafe { &mut *pointer };
         if arch::seed_user_address_space(slot, space.root_physical()).is_err() {
             space.destroy(&mut backend).map_err(|_| ())?;
             return Err(());
         }
-        log_user_frame_stage(slot, "after-seed-root");
         Ok(())
     });
     #[cfg(target_arch = "arm")]
@@ -374,9 +354,19 @@ fn map_managed_user_page_locked(
         if pointer.is_null() {
             return Err(());
         }
-        unsafe { &mut *pointer }
-            .map_page(&mut backend, virtual_address, lease, permissions)
-            .map_err(|_| ())
+        match unsafe { &mut *pointer }.map_page(&mut backend, virtual_address, lease, permissions) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                kprintln!(
+                    "managed user map failed: arch=aarch64 slot={} va={:#x} pa={:#x} error={:?}",
+                    slot,
+                    virtual_address,
+                    lease.address,
+                    error,
+                );
+                Err(())
+            }
+        }
     });
     #[cfg(target_arch = "arm")]
     with_frames(|pool| {
@@ -387,9 +377,19 @@ fn map_managed_user_page_locked(
         if pointer.is_null() {
             return Err(());
         }
-        unsafe { &mut *pointer }
-            .map_page(&mut backend, virtual_address, lease, permissions)
-            .map_err(|_| ())
+        match unsafe { &mut *pointer }.map_page(&mut backend, virtual_address, lease, permissions) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                kprintln!(
+                    "managed user map failed: arch=armv7 slot={} va={:#x} pa={:#x} error={:?}",
+                    slot,
+                    virtual_address,
+                    lease.address,
+                    error,
+                );
+                Err(())
+            }
+        }
     })
 }
 
@@ -892,22 +892,6 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         heap_backing,
         heap_backing + KERNEL_HEAP_FRAMES * PAGE as usize,
     );
-    kprintln!(
-        "kernel statics: lease_store={:#x}..{:#x} bitmap={:#x}..{:#x} kstacks={:#x}..{:#x}",
-        &raw const FRAME_LEASE_STORE as usize,
-        &raw const FRAME_LEASE_STORE as usize + core::mem::size_of::<FrameLeaseStore>(),
-        &raw const BITMAP as usize,
-        &raw const BITMAP as usize + core::mem::size_of::<[u64; BITMAP_WORDS]>(),
-        &raw const KSTACKS as usize,
-        &raw const KSTACKS as usize + core::mem::size_of::<[u64; MAX_THREADS]>(),
-    );
-    #[cfg(target_arch = "aarch64")]
-    kprintln!(
-        "AArch64 table state: {:#x}..{:#x}",
-        &raw const AARCH64_PAGE_TABLE_STATE as usize,
-        &raw const AARCH64_PAGE_TABLE_STATE as usize
-            + core::mem::size_of::<Aarch64PageTableState>(),
-    );
     // SAFETY: the frame pool owns these 16 contiguous frames; the identity map covers RAM.
     unsafe {
         let heap = &mut *(&raw mut KERNEL_HEAP);
@@ -967,12 +951,17 @@ fn managed_page_table_backend_self_test() {
     let layout = Layout::new::<AddressSpace>();
     let allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }
         .unwrap_or_else(|| fatal("managed page-table self-test metadata allocation failed"));
+    let shared_allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }
+        .unwrap_or_else(|| fatal("shared address-space self-test metadata allocation failed"));
     let pointer = allocation.as_ptr().cast::<AddressSpace>();
+    let shared_pointer = shared_allocation.as_ptr().cast::<AddressSpace>();
     let mut initialized = false;
+    let mut shared_initialized = false;
     let result = with_frames(|pool| -> Result<(), AddressSpaceError> {
-        const OWNER: u64 = u64::MAX - 17;
+        const SOURCE_OWNER: u64 = u64::MAX - 17;
+        const TARGET_OWNER: u64 = u64::MAX - 18;
         let lease = pool
-            .alloc_owned(OWNER)
+            .alloc_owned(SOURCE_OWNER)
             .ok_or(AddressSpaceError::TableExhausted)?;
         let permissions = Permissions {
             user: true,
@@ -982,117 +971,258 @@ fn managed_page_table_backend_self_test() {
         };
         #[cfg(target_arch = "aarch64")]
         {
-            // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
-            let create_result = {
+            let create_source = {
                 let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
                 let mut backend = Aarch64PageTableBackend::new(pool, state);
-                // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
                 let destination =
                     unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
                 AddressSpace::create_in_place(
                     destination,
                     &mut backend,
-                    OWNER,
+                    SOURCE_OWNER,
                     &[30, 21, 12],
                     &[512, 512, 512],
                 )
             };
-            if let Err(error) = create_result {
-                pool.release_lease(OWNER, lease)
+            if let Err(error) = create_source {
+                pool.release_lease(SOURCE_OWNER, lease)
                     .map_err(|_| AddressSpaceError::Backend)?;
                 return Err(error);
             }
             initialized = true;
-            let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
-            let mut backend = Aarch64PageTableBackend::new(pool, state);
-            let space = unsafe { &mut *pointer };
-            let operations = (|| {
-                space.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
-                if space.translate(&backend, 0x4000_1abc)? != lease.address + 0xabc {
-                    return Err(AddressSpaceError::InvalidDescriptor);
-                }
-                space.protect_page(
+            let create_target = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                let destination =
+                    unsafe { &mut *shared_pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
+                AddressSpace::create_in_place(
+                    destination,
                     &mut backend,
-                    0x4000_1000,
-                    Permissions {
-                        writable: false,
-                        ..permissions
-                    },
-                )?;
-                space.unmap_page(&mut backend, 0x4000_1000)?;
-                Ok(())
-            })();
-            let teardown = space.destroy(&mut backend);
+                    TARGET_OWNER,
+                    &[30, 21, 12],
+                    &[512, 512, 512],
+                )
+            };
+            if let Err(error) = create_target {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                unsafe { &mut *pointer }.destroy(&mut backend)?;
+                initialized = false;
+                return Err(error);
+            }
+            shared_initialized = true;
+            let operations = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                let source = unsafe { &mut *pointer };
+                let target = unsafe { &mut *shared_pointer };
+                (|| {
+                    source.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
+                    if source.translate(&backend, 0x4000_1abc)? != lease.address + 0xabc {
+                        return Err(AddressSpaceError::InvalidDescriptor);
+                    }
+                    target.map_shared_page(
+                        &mut backend,
+                        SOURCE_OWNER,
+                        lease,
+                        0x5000_1000,
+                        permissions,
+                    )?;
+                    if target.translate(&backend, 0x5000_1abc)? != lease.address + 0xabc {
+                        return Err(AddressSpaceError::InvalidDescriptor);
+                    }
+                    target.unmap_page(&mut backend, 0x5000_1000)?;
+                    target.map_shared_page(
+                        &mut backend,
+                        SOURCE_OWNER,
+                        lease,
+                        0x5000_1000,
+                        permissions,
+                    )?;
+                    target.protect_page(
+                        &mut backend,
+                        0x5000_1000,
+                        Permissions {
+                            writable: false,
+                            ..permissions
+                        },
+                    )?;
+                    source.protect_page(
+                        &mut backend,
+                        0x4000_1000,
+                        Permissions {
+                            writable: false,
+                            ..permissions
+                        },
+                    )?;
+                    Ok(())
+                })()
+            };
+            let source_teardown = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                unsafe { &mut *pointer }.destroy(&mut backend)
+            };
+            let shared_survives_source = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let backend = Aarch64PageTableBackend::new(pool, state);
+                unsafe { &*shared_pointer }.translate(&backend, 0x5000_1abc)
+                    == Ok(lease.address + 0xabc)
+            };
+            let frames_while_shared = pool.free_frames();
+            let target_teardown = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                unsafe { &mut *shared_pointer }.destroy(&mut backend)
+            };
             operations?;
-            teardown?;
+            source_teardown?;
+            if !shared_survives_source || frames_while_shared >= before {
+                return Err(AddressSpaceError::InvalidLease);
+            }
+            target_teardown?;
         }
         #[cfg(target_arch = "arm")]
         {
-            // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
-            let create_result = {
+            let create_source = {
                 let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
                 let mut backend = Armv7PageTableBackend::new(pool, state);
-                // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
                 let destination =
                     unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
                 AddressSpace::create_in_place(
                     destination,
                     &mut backend,
-                    OWNER,
+                    SOURCE_OWNER,
                     &[20, 12],
                     &[4096, 256],
                 )
             };
-            if let Err(error) = create_result {
-                pool.release_lease(OWNER, lease)
+            if let Err(error) = create_source {
+                pool.release_lease(SOURCE_OWNER, lease)
                     .map_err(|_| AddressSpaceError::Backend)?;
                 return Err(error);
             }
             initialized = true;
-            let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
-            let mut backend = Armv7PageTableBackend::new(pool, state);
-            let space = unsafe { &mut *pointer };
-            let operations = (|| {
-                space.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
-                if space.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
-                    return Err(AddressSpaceError::InvalidDescriptor);
-                }
-                space.protect_page(
+            let create_target = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                let destination =
+                    unsafe { &mut *shared_pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
+                AddressSpace::create_in_place(
+                    destination,
                     &mut backend,
-                    0x6000_1000,
-                    Permissions {
-                        writable: false,
-                        ..permissions
-                    },
-                )?;
-                space.unmap_page(&mut backend, 0x6000_1000)?;
-                Ok(())
-            })();
-            let teardown = space.destroy(&mut backend);
+                    TARGET_OWNER,
+                    &[20, 12],
+                    &[4096, 256],
+                )
+            };
+            if let Err(error) = create_target {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                unsafe { &mut *pointer }.destroy(&mut backend)?;
+                initialized = false;
+                return Err(error);
+            }
+            shared_initialized = true;
+            let operations = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                let source = unsafe { &mut *pointer };
+                let target = unsafe { &mut *shared_pointer };
+                (|| {
+                    source.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
+                    if source.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
+                        return Err(AddressSpaceError::InvalidDescriptor);
+                    }
+                    target.map_shared_page(
+                        &mut backend,
+                        SOURCE_OWNER,
+                        lease,
+                        0x7000_1000,
+                        permissions,
+                    )?;
+                    if target.translate(&backend, 0x7000_1abc)? != lease.address + 0xabc {
+                        return Err(AddressSpaceError::InvalidDescriptor);
+                    }
+                    target.unmap_page(&mut backend, 0x7000_1000)?;
+                    target.map_shared_page(
+                        &mut backend,
+                        SOURCE_OWNER,
+                        lease,
+                        0x7000_1000,
+                        permissions,
+                    )?;
+                    target.protect_page(
+                        &mut backend,
+                        0x7000_1000,
+                        Permissions {
+                            writable: false,
+                            ..permissions
+                        },
+                    )?;
+                    source.protect_page(
+                        &mut backend,
+                        0x6000_1000,
+                        Permissions {
+                            writable: false,
+                            ..permissions
+                        },
+                    )?;
+                    Ok(())
+                })()
+            };
+            let source_teardown = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                unsafe { &mut *pointer }.destroy(&mut backend)
+            };
+            let shared_survives_source = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let backend = Armv7PageTableBackend::new(pool, state);
+                unsafe { &*shared_pointer }.translate(&backend, 0x7000_1abc)
+                    == Ok(lease.address + 0xabc)
+            };
+            let frames_while_shared = pool.free_frames();
+            let target_teardown = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                unsafe { &mut *shared_pointer }.destroy(&mut backend)
+            };
             operations?;
-            teardown?;
+            source_teardown?;
+            if !shared_survives_source || frames_while_shared >= before {
+                return Err(AddressSpaceError::InvalidLease);
+            }
+            target_teardown?;
         }
         Ok(())
     });
     if initialized {
-        // SAFETY: create_in_place initialized the object; destroy completed before this point
-        // on success, and AddressSpace has no Drop implementation.
+        // SAFETY: create_in_place initialized the object; destroy completed on success.
         unsafe { core::ptr::drop_in_place(pointer) };
     }
-    // SAFETY: pointer is the matching heap allocation and is no longer in use.
+    if shared_initialized {
+        // SAFETY: create_in_place initialized the shared object; destroy completed on success.
+        unsafe { core::ptr::drop_in_place(shared_pointer) };
+    }
     unsafe {
         (&mut *(&raw mut KERNEL_HEAP))
             .deallocate(allocation, layout)
             .unwrap_or_else(|_| fatal("managed page-table self-test metadata deallocation failed"));
+        (&mut *(&raw mut KERNEL_HEAP))
+            .deallocate(shared_allocation, layout)
+            .unwrap_or_else(|_| {
+                fatal("shared address-space self-test metadata deallocation failed")
+            });
     }
     if result.is_err() {
-        fatal("managed page-table backend self-test failed");
+        fatal("managed page-table backend or shared-lease self-test failed");
     }
     let after = with_frames(|pool| pool.free_frames());
     if before != after {
         fatal("managed page-table backend leaked frames during teardown");
     }
-    kprintln!("managed page tables: allocation, walk, protect, unmap and reclamation PASS");
+    kprintln!("managed page tables: mapping, sharing, protection, unmap and reclamation PASS");
 }
 
 // ---- threads and processes ----------------------------------------------------------
@@ -1247,11 +1377,15 @@ pub fn run_user_copy_matrix_test() -> bool {
             return false;
         }
         if create_user_address_space_locked(SLOT, OWNER).is_err() {
+            kprintln!("user-copy matrix: address-space creation failed");
             return false;
         }
 
         let map_test_page = |virtual_address: u64, prefix: &[u8]| -> Option<u64> {
-            let lease = frames().alloc_owned(OWNER)?;
+            let Some(lease) = frames().alloc_owned(OWNER) else {
+                kprintln!("user-copy matrix: test-frame allocation failed");
+                return None;
+            };
             // SAFETY: this lease uniquely owns a managed, identity-mapped physical page.
             unsafe {
                 core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize);
@@ -1276,6 +1410,7 @@ pub fn run_user_copy_matrix_test() -> bool {
             Some(frame) => frame,
             None => {
                 if destroy_user_address_space_locked(SLOT).is_err() {
+                    kprintln!("user-copy matrix: address-space rollback failed after map setup");
                     fatal("user-copy matrix address-space rollback failed");
                 }
                 return false;
@@ -1509,73 +1644,6 @@ pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Resul
 }
 
 /// Map and populate validated PT_LOAD segments in a process-private 1 MiB window.
-#[cfg(target_arch = "aarch64")]
-fn current_stack_pointer() -> usize {
-    let stack_pointer: usize;
-    // SAFETY: reading SP does not access memory or change processor state.
-    unsafe {
-        core::arch::asm!(
-            "mov {0}, sp",
-            out(reg) stack_pointer,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    stack_pointer
-}
-
-#[cfg(target_arch = "arm")]
-fn current_stack_pointer() -> usize {
-    let stack_pointer: usize;
-    // SAFETY: reading SP does not access memory or change processor state.
-    unsafe {
-        core::arch::asm!(
-            "mov {0}, sp",
-            out(reg) stack_pointer,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    stack_pointer
-}
-
-fn log_user_frame_stage(slot: usize, stage: &str) {
-    let frame_pointer = sched().threads[slot].sp;
-    let pc = if frame_pointer == 0 {
-        0
-    } else {
-        // SAFETY: the scheduler slot retains ownership of this stack until reap.
-        unsafe { (*(frame_pointer as *const Frame)).program_counter() }
-    };
-    let current_slot = sched().current;
-    let active_space = unsafe { ACTIVE_SPACE };
-    let current_stack = unsafe { KSTACKS[current_slot] as usize };
-    let current_sp = current_stack_pointer();
-    let root = address_space_root(slot).unwrap_or(0);
-    #[cfg(target_arch = "aarch64")]
-    let (frame_pa, root_pa, ttbr0) = (
-        arch::debug_page_mapping(active_space, frame_pointer as u64).unwrap_or(0),
-        arch::debug_page_mapping(active_space, root).unwrap_or(0),
-        arch::current_ttbr0(),
-    );
-    #[cfg(target_arch = "arm")]
-    let (frame_pa, root_pa, ttbr0) = (0u64, 0u64, 0u64);
-    kprintln!(
-        "ELF stage: slot={} stage={} pc={:#x} current_slot={} active_space={} ttbr0={:#x} sp={:#x} stack={:#x}..{:#x} frame={:#x}->{:#x} root={:#x}->{:#x}",
-        slot,
-        stage,
-        pc,
-        current_slot,
-        active_space,
-        ttbr0,
-        current_sp,
-        current_stack,
-        current_stack + STACK_FRAMES * PAGE as usize,
-        frame_pointer,
-        frame_pa,
-        root,
-        root_pa,
-    );
-}
-
 fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(), ()> {
     locked(|| {
         let result = (|| {
@@ -1587,7 +1655,6 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
             }
             let owner = unsafe { PROCESS_IDS[slot] };
             create_user_address_space_locked(slot, owner)?;
-            log_user_frame_stage(slot, "after-create");
             for segment in plan.iter() {
                 // SAFETY: the validated plan is copied into this process's private metadata.
                 unsafe {
@@ -1618,14 +1685,6 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                     // SAFETY: all page allocations and ownership updates are serialized.
                     let owner = unsafe { PROCESS_IDS[slot] };
                     let lease = frames().alloc_owned(owner).ok_or(())?;
-                    kprintln!(
-                        "ELF page: slot={} va={:#x} pa={:#x} kind={:?} stack={:#x}",
-                        slot,
-                        virtual_page,
-                        lease.address,
-                        kind,
-                        unsafe { KSTACKS[slot] },
-                    );
                     let frame = lease.address;
                     // SAFETY: the allocation lease is uniquely recorded for this process.
                     unsafe {
@@ -1641,7 +1700,6 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                     }
                     // SAFETY: the allocator returned a unique identity-mapped physical page.
                     unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
-                    log_user_frame_stage(slot, "after-page-zero");
                     let copy_start = virtual_page.max(segment.memory.start);
                     let copy_end = (virtual_page + PAGE).min(file_virtual_end);
                     if copy_start < copy_end {
@@ -1665,9 +1723,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             );
                         }
                     }
-                    log_user_frame_stage(slot, "after-page-copy");
                     map_managed_user_page_locked(slot, virtual_page, lease, kind)?;
-                    log_user_frame_stage(slot, "after-page-map");
                     virtual_page += PAGE;
                 }
             }
@@ -1690,22 +1746,10 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
     let plan = elf::validate(bytes, machine).ok()?;
 
     // Keep the new thread unrunnable until its managed root and every ELF page
-    // are installed. spawn() and load_user_elf_pages() take nested locks; the
-    // outer lock keeps IRQ-driven scheduling from observing a half-built process.
+    // are installed. The outer lock prevents IRQ-driven scheduling from observing
+    // a partially initialized process.
     locked(|| {
         let slot = spawn(plan.entry as usize, 0, prio, true)?;
-        let frame_pointer = sched().threads[slot].sp;
-        let stack_base = unsafe { KSTACKS[slot] };
-        // SAFETY: the scheduler slot retains ownership of this stack until reap.
-        let initial_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
-        kprintln!(
-            "ELF spawn: slot={} entry={:#x} stack={:#x} frame={:#x} initial_pc={:#x}",
-            slot,
-            plan.entry,
-            stack_base,
-            frame_pointer,
-            initial_pc,
-        );
         if load_user_elf_pages(slot, bytes, &plan).is_err() {
             release_user_image_locked(slot);
             sched().threads[slot].state = ThreadState::Dead;
@@ -1728,29 +1772,6 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
                 PROCESS_ACCOUNTED_TICKS[slot] = 0;
             }
             return None;
-        }
-        let ready_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
-        kprintln!(
-            "ELF ready: slot={} root={:#x} frame={:#x} pc={:#x}",
-            slot,
-            address_space_root(slot).unwrap_or(0),
-            frame_pointer,
-            ready_pc,
-        );
-        let owner = unsafe { PROCESS_IDS[slot] };
-        let (lease_count, lease_addresses) = with_frames(|pool| {
-            let mut addresses = [0u64; 64];
-            let count = pool.owner_lease_addresses(owner, &mut addresses);
-            (count, addresses)
-        });
-        let stack_end = stack_base + (STACK_FRAMES as u64) * PAGE;
-        for address in &lease_addresses[..lease_count] {
-            kprintln!(
-                "ELF lease: slot={} pa={:#x} overlaps_stack={}",
-                slot,
-                address,
-                *address >= stack_base && *address < stack_end,
-            );
         }
         Some(slot)
     })
@@ -1778,25 +1799,6 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             (*(sp as *mut Frame)).set_ret(elapsed);
             SLEEP_REPORT_PENDING[resumed] = false;
         }
-    }
-    if unsafe { IS_USER[s.current] }
-        && let Some(root) = address_space_root(s.current)
-    {
-        let resume_sp = s.threads[s.current].sp;
-        // SAFETY: the selected thread owns this saved trap frame until it resumes.
-        let resume_pc = if resume_sp == 0 {
-            0
-        } else {
-            // SAFETY: the selected thread owns this saved trap frame until it resumes.
-            unsafe { (*(resume_sp as *const Frame)).program_counter() }
-        };
-        kprintln!(
-            "resume managed: slot={} root={:#x} frame={:#x} pc={:#x}",
-            s.current,
-            root,
-            resume_sp,
-            resume_pc,
-        );
     }
     // Synchronize the kernel-owned process registry with the scheduler's live states.
     // This is deliberately metadata synchronization: scheduler slots still own execution.
