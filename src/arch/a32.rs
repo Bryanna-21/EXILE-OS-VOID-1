@@ -75,6 +75,7 @@ const PAGE: u64 = 4096;
 const MIB: u64 = 1 << 20;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
 const USER_STACK_BASE: u64 = 0xd000_0000;
+const USER_DATA_BASE: u64 = 0xd000_1000;
 const USER_IMAGE_PAGES: usize = 256;
 const MAX_GRANULAR_TABLES: usize = 512;
 const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 32;
@@ -381,10 +382,6 @@ static mut L1S: [L1; MAX_THREADS] = [L1([0; 4096]); MAX_THREADS];
 static mut L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
 static mut USER_L2_PTRS: [*mut L2; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
 
-#[repr(C, align(4096))]
-struct UserDataPages([[u8; 4096]; MAX_THREADS]);
-static mut UDATA: UserDataPages = UserDataPages([[0; 4096]; MAX_THREADS]);
-
 unsafe extern "C" {
     static __text_start: u8;
     static __text_end: u8;
@@ -392,8 +389,6 @@ unsafe extern "C" {
     static __rodata_end: u8;
     static __user_start: u8;
     static __user_end: u8;
-    static __user_data_start: u8;
-    static __user_data_end: u8;
     static __kernel_start: u8;
     static __kernel_end: u8;
 }
@@ -414,11 +409,9 @@ pub fn user_text() -> (u64, u64) {
 pub fn user_stack(_slot: usize) -> (u64, u64) {
     (USER_STACK_BASE, USER_STACK_BASE + PAGE)
 }
+/// One-page private user-data mapping in the managed process address space.
 pub fn user_data_window() -> (u64, u64) {
-    (
-        sym(&raw const __user_data_start),
-        sym(&raw const __user_data_end),
-    )
+    (USER_DATA_BASE, USER_DATA_BASE + PAGE)
 }
 
 /// Install a frame-backed ARMv7 second-level table for one process.
@@ -655,33 +648,6 @@ pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
-    if slot == 0 || slot >= MAX_THREADS {
-        return Err("invalid user address-space slot");
-    }
-    let (base, end) = user_data_window();
-    if end - base != PAGE || base < RAM_BASE || base >= RAM_BASE + MIB {
-        return Err("user data window is outside the mapped page-table region");
-    }
-    let index = ((base - RAM_BASE) / PAGE) as usize;
-    // SAFETY: the caller is operating on the current process's address space with IRQs masked.
-    unsafe {
-        let backing = core::ptr::addr_of_mut!(UDATA.0[slot]) as *mut u8;
-        let l2s = &mut *(&raw mut L2S);
-        if enabled {
-            core::ptr::write_bytes(backing, 0, PAGE as usize);
-            l2s[slot].0[index] = pt32::small_page(backing as usize as u32, Kind::UserData);
-        } else {
-            l2s[slot].0[index] = 0;
-        }
-        asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
-             zero = in(reg) 0u32, options(nostack));
-        if !enabled {
-            core::ptr::write_bytes(backing, 0, PAGE as usize);
-        }
-    }
-    Ok(())
-}
 
 /// Seed a managed 16-KiB root with the established kernel section mappings.
 /// The user ELF section is cleared so the managed engine can allocate its coarse table.
@@ -897,7 +863,6 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
     let (ts, te) = (sym(&raw const __text_start), sym(&raw const __text_end));
     let (rs, re) = (sym(&raw const __rodata_start), sym(&raw const __rodata_end));
     let (us, ue) = user_text();
-    let (uds, ude) = user_data_window();
     // SAFETY: single-CPU early boot, MMU off, tables not yet visible to hardware.
     unsafe {
         let l1s = &mut *(&raw mut L1S);
@@ -925,7 +890,6 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                 let pa = RAM_BASE + p as u64 * PAGE;
                 if !range_contains32(banks, pa, PAGE)
                     || range_overlaps32(reserved, pa, PAGE)
-                    || (pa >= uds && pa < ude && n != 0)
                 {
                     *entry = 0;
                     continue;
