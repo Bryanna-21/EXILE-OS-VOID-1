@@ -804,7 +804,7 @@ pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'
     unsafe {
         let source = (*(&raw const SPACES))[slot].l1.0.as_ptr();
         core::ptr::copy_nonoverlapping(source, root_physical as usize as *mut u64, 512);
-        let user_l2_index = ((crate::elf::USER_IMAGE_BASE >> 21) & 0x1ff) as usize;
+        let user_l2_index = ((nebula_core::elf::USER_IMAGE_BASE >> 21) & 0x1ff) as usize;
         (*(&raw mut SPACES))[slot].l2.0[user_l2_index] = 0;
         (*(&raw mut USER_L3_PTRS))[slot] = core::ptr::null_mut();
     }
