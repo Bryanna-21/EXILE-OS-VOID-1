@@ -1,5 +1,5 @@
 //! AArch64 layer: trap frame, MMU with one address space per thread slot, timer, PSCI.
-use crate::frame_pool::{FrameLease, FramePool};
+use nebula_core::frame_pool::{FrameLease, FramePool};
 use crate::kernel::{Event, FaultKind};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
@@ -68,7 +68,6 @@ const MAX_GRANULAR_TABLES: usize = 512;
 const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 31;
 static mut GRANULAR_TABLE_LEASES: [Option<FrameLease>; MAX_GRANULAR_TABLES] =
     [None; MAX_GRANULAR_TABLES];
-static mut GRANULAR_TABLE_COUNT: usize = 0;
 
 #[repr(C)]
 pub struct Frame {
@@ -826,7 +825,6 @@ pub fn install_granular_ram_mappings(
             "isb",
             options(nostack)
         );
-        GRANULAR_TABLE_COUNT = tables;
     }
     Ok((tables, pages))
 }
