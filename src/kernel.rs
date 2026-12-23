@@ -1491,7 +1491,7 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
     let frame_pointer = sched().threads[slot].sp;
     // SAFETY: the scheduler slot retains ownership of this stack until the
     // process is reaped; the frame pointer was installed by spawn().
-    let initial_pc = unsafe { (*(frame_pointer as *const Frame)).elr };
+    let initial_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
     kprintln!(
         "ELF spawn: slot={} entry={:#x} initial_pc={:#x}",
         slot,
