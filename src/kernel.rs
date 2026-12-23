@@ -1517,7 +1517,7 @@ fn log_user_frame_stage(slot: usize, stage: &str) {
         unsafe { (*(frame_pointer as *const Frame)).program_counter() }
     };
     let current_slot = sched().current;
-    let current_stack = unsafe { KSTACKS[current_slot] };
+    let current_stack = unsafe { KSTACKS[current_slot] as usize };
     let current_sp = current_stack_pointer();
     kprintln!(
         "ELF stage: slot={} stage={} pc={:#x} current_slot={} sp={:#x} stack={:#x}..{:#x}",
@@ -1527,7 +1527,7 @@ fn log_user_frame_stage(slot: usize, stage: &str) {
         current_slot,
         current_sp,
         current_stack,
-        current_stack + (STACK_FRAMES as u64 * PAGE) as usize,
+        current_stack + STACK_FRAMES * PAGE as usize,
     );
 }
 
