@@ -1,6 +1,6 @@
 //! AArch64 layer: trap frame, MMU with one address space per thread slot, timer, PSCI.
-use crate::kernel::{Event, FaultKind};
 use crate::frame_pool::{FrameLease, FramePool};
+use crate::kernel::{Event, FaultKind};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
 use nebula_core::fdt::PsciConduit;
@@ -716,13 +716,12 @@ fn allocate_granular_table(
     while base < aperture_end {
         if range_contains(banks, base, MMU_BLOCK_SIZE)
             && !range_overlaps(reserved, base, MMU_BLOCK_SIZE)
-            && !(base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < base + MMU_BLOCK_SIZE)
+            && !(base < nebula_core::elf::USER_MAX
+                && nebula_core::elf::USER_MIN < base + MMU_BLOCK_SIZE)
         {
-            if let Some(lease) = pool.alloc_owned_in_range(
-                GRANULAR_TABLE_OWNER,
-                base,
-                base + MMU_BLOCK_SIZE,
-            ) {
+            if let Some(lease) =
+                pool.alloc_owned_in_range(GRANULAR_TABLE_OWNER, base, base + MMU_BLOCK_SIZE)
+            {
                 return Some(lease);
             }
         }
@@ -740,13 +739,20 @@ pub fn install_granular_ram_mappings(
     reserved: &[(u64, u64)],
     safe_start: u64,
 ) -> Result<(usize, usize), &'static str> {
-    let aperture_end = RAM_BASE.checked_add(MAX_RAM).ok_or("RAM aperture overflow")?;
+    let aperture_end = RAM_BASE
+        .checked_add(MAX_RAM)
+        .ok_or("RAM aperture overflow")?;
     let mut tables = 0usize;
     let mut pages = 0usize;
-    let mut base = RAM_BASE.checked_add(MMU_BLOCK_SIZE).ok_or("RAM block overflow")?;
+    let mut base = RAM_BASE
+        .checked_add(MMU_BLOCK_SIZE)
+        .ok_or("RAM block overflow")?;
     while base < aperture_end {
-        let block_end = base.checked_add(MMU_BLOCK_SIZE).ok_or("RAM block overflow")?;
-        let user_overlap = base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < block_end;
+        let block_end = base
+            .checked_add(MMU_BLOCK_SIZE)
+            .ok_or("RAM block overflow")?;
+        let user_overlap =
+            base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < block_end;
         if !user_overlap
             && (!range_contains(banks, base, MMU_BLOCK_SIZE)
                 || range_overlaps(reserved, base, MMU_BLOCK_SIZE))
@@ -754,7 +760,9 @@ pub fn install_granular_ram_mappings(
             let mut usable_pages = 0usize;
             for index in 0..(MMU_BLOCK_SIZE / PAGE) as usize {
                 let physical = base + index as u64 * PAGE;
-                if range_contains(banks, physical, PAGE) && !range_overlaps(reserved, physical, PAGE) {
+                if range_contains(banks, physical, PAGE)
+                    && !range_overlaps(reserved, physical, PAGE)
+                {
                     usable_pages += 1;
                 }
             }
@@ -773,7 +781,10 @@ pub fn install_granular_ram_mappings(
                         if range_contains(banks, physical, PAGE)
                             && !range_overlaps(reserved, physical, PAGE)
                         {
-                            core::ptr::write_volatile(table.add(index), pt::page_desc(physical, Kind::Data));
+                            core::ptr::write_volatile(
+                                table.add(index),
+                                pt::page_desc(physical, Kind::Data),
+                            );
                         }
                     }
                     let leases = &mut *(&raw mut GRANULAR_TABLE_LEASES);
@@ -789,7 +800,11 @@ pub fn install_granular_ram_mappings(
                     }
                     let spaces = &mut *(&raw mut SPACES);
                     for space in spaces.iter_mut() {
-                        let entry = if high { &mut space.l2_high.0[l2_index] } else { &mut space.l2.0[l2_index] };
+                        let entry = if high {
+                            &mut space.l2_high.0[l2_index]
+                        } else {
+                            &mut space.l2.0[l2_index]
+                        };
                         if *entry != 0 {
                             return Err("granular RAM mapping conflicts with existing block");
                         }
@@ -804,7 +819,13 @@ pub fn install_granular_ram_mappings(
     }
     // SAFETY: all new descriptors are published before any process can run.
     unsafe {
-        core::arch::asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+        core::arch::asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack)
+        );
         GRANULAR_TABLE_COUNT = tables;
     }
     Ok((tables, pages))
