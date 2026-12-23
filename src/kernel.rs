@@ -88,8 +88,6 @@ static mut USER_ELF_VADDRS: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
     [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
 static mut USER_ELF_LEASES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
     [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
-static mut USER_PT_FRAMES: [u64; MAX_THREADS] = [0; MAX_THREADS];
-static mut USER_PT_LEASES: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut USER_ELF_SEGMENTS: [[(u64, u64, u32); MAX_USER_SEGMENTS]; MAX_THREADS] =
     [[(0, 0, 0); MAX_USER_SEGMENTS]; MAX_THREADS];
@@ -1017,65 +1015,23 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
     })
 }
 
-/// Allocate and install the process-private ELF page-table frame.
-fn ensure_user_image_table_locked(slot: usize, owner: u64) -> Result<(), ()> {
-    // SAFETY: all address-space metadata is protected by the kernel lock.
-    unsafe {
-        if USER_PT_FRAMES[slot] != 0 {
-            return Ok(());
-        }
-    }
-    let lease = frames().alloc_owned(owner).ok_or(())?;
-    if arch::install_user_image_table(slot, lease.address).is_err() {
-        if frames().release_lease(owner, lease).is_err() {
-            fatal("failed to roll back user page-table frame allocation");
-        }
-        return Err(());
-    }
-    // SAFETY: the lease now owns the installed hardware page-table frame.
-    unsafe {
-        USER_PT_FRAMES[slot] = lease.address;
-        USER_PT_LEASES[slot] = lease.token;
-    }
-    Ok(())
-}
-
-/// Reclaim process mappings and their frame-backed page-table resource.
+/// Reclaim process mappings and their managed address-space tree.
 /// Caller holds the kernel lock and has stopped the process from running.
 fn release_user_image_locked(slot: usize) {
-    // SAFETY: page-table and frame ownership arrays are protected by IRQ masking.
+    if destroy_user_address_space_locked(slot).is_err() {
+        fatal("could not destroy managed user address space");
+    }
+    // Clear any legacy static user-image metadata left by non-ELF user entry tests.
+    if arch::clear_user_image(slot).is_err() {
+        fatal("could not clear legacy user ELF metadata");
+    }
+    // The AddressSpace owns and has released every mapped frame lease.
     unsafe {
-        if arch::clear_user_image(slot).is_err() {
-            fatal("could not clear user ELF mappings");
-        }
-        let owner = PROCESS_IDS[slot];
         let count = USER_ELF_PAGE_COUNT[slot];
         for index in 0..count {
-            let frame = USER_ELF_FRAMES[slot][index];
-            let lease = FrameLease {
-                token: USER_ELF_LEASES[slot][index],
-                address: frame,
-            };
-            if frames().release_lease(owner, lease).is_err() {
-                fatal("user ELF frame lease ownership is corrupt");
-            }
             USER_ELF_FRAMES[slot][index] = 0;
             USER_ELF_VADDRS[slot][index] = 0;
             USER_ELF_LEASES[slot][index] = 0;
-        }
-        if USER_PT_FRAMES[slot] != 0 {
-            if arch::remove_user_image_table(slot).is_err() {
-                fatal("could not unlink user page-table frame");
-            }
-            let lease = FrameLease {
-                token: USER_PT_LEASES[slot],
-                address: USER_PT_FRAMES[slot],
-            };
-            if frames().release_lease(owner, lease).is_err() {
-                fatal("user page-table frame lease ownership is corrupt");
-            }
-            USER_PT_FRAMES[slot] = 0;
-            USER_PT_LEASES[slot] = 0;
         }
         USER_ELF_PAGE_COUNT[slot] = 0;
         USER_ELF_SEGMENT_COUNT[slot] = 0;
