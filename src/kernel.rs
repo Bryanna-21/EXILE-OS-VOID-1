@@ -30,7 +30,6 @@ use nebula_core::uaccess;
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
 const MAX_USER_IMAGE_PAGES: usize = 256;
-const MAX_USER_SEGMENTS: usize = 16;
 const USER_VA_MIN: u64 = 0x0000_1000;
 const USER_VA_MAX: u64 = 0xe000_0000;
 const EMBEDDED_INIT_ELF: &[u8] = include_bytes!(env!("NEBULA_INIT_ELF_PATH"));
@@ -87,16 +86,6 @@ static mut KSTACKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut IS_USER: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
-static mut USER_ELF_FRAMES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
-    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
-static mut USER_ELF_VADDRS: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
-    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
-static mut USER_ELF_LEASES: [[u64; MAX_USER_IMAGE_PAGES]; MAX_THREADS] =
-    [[0; MAX_USER_IMAGE_PAGES]; MAX_THREADS];
-static mut USER_ELF_PAGE_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
-static mut USER_ELF_SEGMENTS: [[(u64, u64, u32); MAX_USER_SEGMENTS]; MAX_THREADS] =
-    [[(0, 0, 0); MAX_USER_SEGMENTS]; MAX_THREADS];
-static mut USER_ELF_SEGMENT_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut PROCESS_TABLE: ProcessTable = ProcessTable::new();
 static mut HANDLE_TABLE: HandleTable = HandleTable::new();
 static mut PROCESS_ACCOUNTED_TICKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
@@ -1396,33 +1385,9 @@ fn release_user_image_locked(slot: usize) {
     if destroy_user_address_space_locked(slot).is_err() {
         fatal("could not destroy managed user address space");
     }
-    // Clear any legacy static user-image metadata left by non-ELF user entry tests.
+    // Clear the legacy static image table for compatibility with non-managed test paths.
     if arch::clear_user_image(slot).is_err() {
         fatal("could not clear legacy user ELF metadata");
-    }
-    // The AddressSpace owns and has released every mapped frame lease.
-    unsafe {
-        let owner = PROCESS_IDS[slot];
-        let count = USER_ELF_PAGE_COUNT[slot];
-        for index in 0..count {
-            let lease = FrameLease {
-                token: USER_ELF_LEASES[slot][index],
-                address: USER_ELF_FRAMES[slot][index],
-            };
-            // Mapped leases were released by AddressSpace::destroy. This catches
-            // allocations recorded before a copy/map failure but never adopted.
-            if frames().validate_lease(owner, lease)
-                && frames().release_lease(owner, lease).is_err()
-            {
-                fatal("unadopted user ELF frame lease is corrupt");
-            }
-            USER_ELF_FRAMES[slot][index] = 0;
-            USER_ELF_VADDRS[slot][index] = 0;
-            USER_ELF_LEASES[slot][index] = 0;
-        }
-        USER_ELF_PAGE_COUNT[slot] = 0;
-        USER_ELF_SEGMENT_COUNT[slot] = 0;
-        USER_ELF_SEGMENTS[slot].fill((0, 0, 0));
     }
 }
 
@@ -1617,8 +1582,45 @@ pub fn run_user_copy_matrix_test() -> bool {
     })
 }
 
-/// Map an existing process-owned page into another process with a genuine second
-/// frame lease. The current ABI keeps mappings inside the fixed ELF virtual window.
+/// Validate a page-aligned address in the supported user virtual-address range.
+fn valid_user_page_address(address: u64) -> bool {
+    address.is_multiple_of(PAGE)
+        && address >= USER_VA_MIN
+        && address
+            .checked_add(PAGE)
+            .is_some_and(|end| end <= USER_VA_MAX)
+}
+
+/// Allocate and map one zeroed user page at any supported user virtual address.
+/// Ownership of the returned physical frame is transferred to the address space.
+pub fn map_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Result<u64, ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !valid_user_page_address(virtual_address)
+            || !unsafe { IS_USER[slot] }
+        {
+            return Err(());
+        }
+        let owner = unsafe { PROCESS_IDS[slot] };
+        if owner == 0 {
+            return Err(());
+        }
+        let lease = frames().alloc_owned(owner).ok_or(())?;
+        // SAFETY: this lease uniquely owns the frame before the mapping is published.
+        unsafe { core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize) };
+        if map_managed_user_page_locked(slot, virtual_address, lease, kind).is_err() {
+            if frames().release_lease(owner, lease).is_err() {
+                fatal("new user page mapping rollback failed");
+            }
+            return Err(());
+        }
+        Ok(lease.address)
+    })
+}
+
+/// Map an existing process-owned page into another process at any supported user VA.
+/// The target receives a genuine second lease; both roots may use the same VA safely.
 pub fn map_shared_user_page(
     source_slot: usize,
     source_address: u64,
@@ -1632,34 +1634,28 @@ pub fn map_shared_user_page(
             || source_slot >= MAX_THREADS
             || target_slot >= MAX_THREADS
             || source_slot == target_slot
-            || !source_address.is_multiple_of(PAGE)
-            || !target_address.is_multiple_of(PAGE)
+            || !valid_user_page_address(source_address)
+            || !valid_user_page_address(target_address)
+            || !unsafe { IS_USER[source_slot] }
+            || !unsafe { IS_USER[target_slot] }
         {
             return Err(());
         }
-        let (source_pid, target_pid, source_lease, physical) = unsafe {
-            let source_count = USER_ELF_PAGE_COUNT[source_slot];
-            let Some(index) = (0..source_count)
-                .find(|&index| USER_ELF_VADDRS[source_slot][index] == source_address)
-            else {
-                return Err(());
-            };
-            if USER_ELF_PAGE_COUNT[target_slot] >= MAX_USER_IMAGE_PAGES
-                || USER_ELF_SEGMENT_COUNT[target_slot] >= MAX_USER_SEGMENTS
-                || PROCESS_IDS[source_slot] == 0
-                || PROCESS_IDS[target_slot] == 0
-            {
+        let (source_pid, target_pid, source_lease) = unsafe {
+            let source_pointer = ADDRESS_SPACES[source_slot];
+            let target_pointer = ADDRESS_SPACES[target_slot];
+            if source_pointer.is_null() || target_pointer.is_null() {
                 return Err(());
             }
-            (
-                PROCESS_IDS[source_slot],
-                PROCESS_IDS[target_slot],
-                FrameLease {
-                    token: USER_ELF_LEASES[source_slot][index],
-                    address: USER_ELF_FRAMES[source_slot][index],
-                },
-                USER_ELF_FRAMES[source_slot][index],
-            )
+            let source_lease = (&*source_pointer)
+                .mapping_lease(source_address)
+                .ok_or(())?;
+            let source_pid = PROCESS_IDS[source_slot];
+            let target_pid = PROCESS_IDS[target_slot];
+            if source_pid == 0 || target_pid == 0 {
+                return Err(());
+            }
+            (source_pid, target_pid, source_lease)
         };
         let shared = frames()
             .clone_lease(source_pid, target_pid, source_lease)
@@ -1670,77 +1666,35 @@ pub fn map_shared_user_page(
             }
             return Err(());
         }
-        unsafe {
-            let count = USER_ELF_PAGE_COUNT[target_slot];
-            USER_ELF_FRAMES[target_slot][count] = physical;
-            USER_ELF_VADDRS[target_slot][count] = target_address;
-            USER_ELF_LEASES[target_slot][count] = shared.token;
-            USER_ELF_PAGE_COUNT[target_slot] = count + 1;
-            let segment = USER_ELF_SEGMENT_COUNT[target_slot];
-            let flags = if kind == Kind::UserData { 2 } else { 4 };
-            USER_ELF_SEGMENTS[target_slot][segment] =
-                (target_address, target_address + PAGE, flags);
-            USER_ELF_SEGMENT_COUNT[target_slot] = segment + 1;
-        }
         Ok(())
     })
 }
 
-/// Unmap one process page and release exactly its recorded ownership lease.
+/// Unmap any managed user page and release its owner-bound frame lease.
 pub fn unmap_user_page(slot: usize, virtual_address: u64) -> Result<(), ()> {
     locked(|| {
-        if slot == 0 || slot >= MAX_THREADS || !virtual_address.is_multiple_of(PAGE) {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_address(virtual_address)
+        {
             return Err(());
         }
-        let index = unsafe {
-            (0..USER_ELF_PAGE_COUNT[slot])
-                .find(|&index| USER_ELF_VADDRS[slot][index] == virtual_address)
-                .ok_or(())?
-        };
-        let physical = unmap_managed_user_page_locked(slot, virtual_address)?;
-        let expected = unsafe { USER_ELF_FRAMES[slot][index] };
-        if physical != expected {
-            fatal("unmapped page does not match its ownership lease");
-        }
-        unsafe {
-            let count = USER_ELF_PAGE_COUNT[slot];
-            for current in index..count - 1 {
-                USER_ELF_FRAMES[slot][current] = USER_ELF_FRAMES[slot][current + 1];
-                USER_ELF_VADDRS[slot][current] = USER_ELF_VADDRS[slot][current + 1];
-                USER_ELF_LEASES[slot][current] = USER_ELF_LEASES[slot][current + 1];
-            }
-            USER_ELF_FRAMES[slot][count - 1] = 0;
-            USER_ELF_VADDRS[slot][count - 1] = 0;
-            USER_ELF_LEASES[slot][count - 1] = 0;
-            USER_ELF_PAGE_COUNT[slot] = count - 1;
-        }
-        Ok(())
+        unmap_managed_user_page_locked(slot, virtual_address).map(|_| ())
     })
 }
 
-/// Update one mapped page's user permissions without changing its backing lease.
+/// Change permissions on any managed user page without changing its backing lease.
 pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Result<(), ()> {
     locked(|| {
-        if slot == 0 || slot >= MAX_THREADS {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_address(virtual_address)
+        {
             return Err(());
         }
-        let tracked = unsafe {
-            (0..USER_ELF_PAGE_COUNT[slot])
-                .any(|index| USER_ELF_VADDRS[slot][index] == virtual_address)
-        };
-        if !tracked {
-            return Err(());
-        }
-        protect_managed_user_page_locked(slot, virtual_address, kind)?;
-        unsafe {
-            for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
-                let (start, end, _) = USER_ELF_SEGMENTS[slot][index];
-                if start <= virtual_address && virtual_address < end {
-                    USER_ELF_SEGMENTS[slot][index].2 = if kind == Kind::UserData { 2 } else { 4 };
-                }
-            }
-        }
-        Ok(())
+        protect_managed_user_page_locked(slot, virtual_address, kind)
     })
 }
 
@@ -1748,27 +1702,12 @@ pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Resul
 fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(), ()> {
     locked(|| {
         let result = (|| {
-            // SAFETY: all process image ownership is serialized by the kernel lock.
-            unsafe {
-                if USER_ELF_PAGE_COUNT[slot] != 0 {
-                    return Err(());
-                }
-            }
             let owner = unsafe { PROCESS_IDS[slot] };
             if unsafe { ADDRESS_SPACES[slot].is_null() } {
                 create_user_address_space_locked(slot, owner)?;
             }
+            let mut image_pages = 0usize;
             for segment in plan.iter() {
-                // SAFETY: the validated plan is copied into this process's private metadata.
-                unsafe {
-                    let count = USER_ELF_SEGMENT_COUNT[slot];
-                    if count >= MAX_USER_SEGMENTS {
-                        return Err(());
-                    }
-                    USER_ELF_SEGMENTS[slot][count] =
-                        (segment.memory.start, segment.memory.end, segment.flags);
-                    USER_ELF_SEGMENT_COUNT[slot] = count + 1;
-                }
                 let page_start = segment.memory.start & !(PAGE - 1);
                 let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
                 let file_virtual_end = segment
@@ -1785,23 +1724,12 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                 };
                 let mut virtual_page = page_start;
                 while virtual_page < page_end {
-                    // SAFETY: all page allocations and ownership updates are serialized.
-                    let owner = unsafe { PROCESS_IDS[slot] };
+                    if image_pages >= MAX_USER_IMAGE_PAGES {
+                        return Err(());
+                    }
                     let lease = frames().alloc_owned(owner).ok_or(())?;
                     let frame = lease.address;
-                    // SAFETY: the allocation lease is uniquely recorded for this process.
-                    unsafe {
-                        let count = USER_ELF_PAGE_COUNT[slot];
-                        if count >= MAX_USER_IMAGE_PAGES {
-                            let _ = frames().release_lease(owner, lease);
-                            return Err(());
-                        }
-                        USER_ELF_FRAMES[slot][count] = frame;
-                        USER_ELF_VADDRS[slot][count] = virtual_page;
-                        USER_ELF_LEASES[slot][count] = lease.token;
-                        USER_ELF_PAGE_COUNT[slot] = count + 1;
-                    }
-                    // SAFETY: the allocator returned a unique identity-mapped physical page.
+                    // SAFETY: the allocator returned a unique identity-mapped page.
                     unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
                     let copy_start = virtual_page.max(segment.memory.start);
                     let copy_end = (virtual_page + PAGE).min(file_virtual_end);
@@ -1811,13 +1739,12 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             .start
                             .checked_add(copy_start - segment.memory.start)
                             .ok_or(())?;
-                        let source_end =
-                            source_start.checked_add(copy_end - copy_start).ok_or(())?;
+                        let source_end = source_start.checked_add(copy_end - copy_start).ok_or(())?;
                         let src = bytes
                             .get(source_start as usize..source_end as usize)
                             .ok_or(())?;
                         let destination_offset = (copy_start - virtual_page) as usize;
-                        // SAFETY: the destination is within the freshly allocated page.
+                        // SAFETY: destination is within the freshly allocated frame.
                         unsafe {
                             core::ptr::copy_nonoverlapping(
                                 src.as_ptr(),
@@ -1826,14 +1753,20 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             );
                         }
                     }
-                    map_managed_user_page_locked(slot, virtual_page, lease, kind)?;
+                    if map_managed_user_page_locked(slot, virtual_page, lease, kind).is_err() {
+                        if frames().release_lease(owner, lease).is_err() {
+                            fatal("ELF page mapping rollback failed");
+                        }
+                        return Err(());
+                    }
+                    image_pages += 1;
                     virtual_page += PAGE;
                 }
             }
             Ok(())
         })();
         if result.is_err() {
-            locked(|| release_user_image_locked(slot));
+            release_user_image_locked(slot);
         }
         result
     })
