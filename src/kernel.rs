@@ -2011,15 +2011,10 @@ pub fn managed_table_registry_exhaustion_self_test() -> bool {
                 released &= backend.release_table(OWNER, 1, address).is_ok();
             }
             for index in (0..allocated).rev() {
-                released &= backend
-                    .release_table(OWNER, 1, addresses[index])
-                    .is_ok();
+                released &= backend.release_table(OWNER, 1, addresses[index]).is_ok();
             }
             drop(backend);
-            released
-                && exhausted
-                && state.live_tables() == 0
-                && pool.free_frames() == before
+            released && exhausted && state.live_tables() == 0 && pool.free_frames() == before
         }
         #[cfg(target_arch = "arm")]
         {
@@ -2049,15 +2044,10 @@ pub fn managed_table_registry_exhaustion_self_test() -> bool {
                 released &= backend.release_table(OWNER, 1, address).is_ok();
             }
             for index in (0..allocated).rev() {
-                released &= backend
-                    .release_table(OWNER, 1, addresses[index])
-                    .is_ok();
+                released &= backend.release_table(OWNER, 1, addresses[index]).is_ok();
             }
             drop(backend);
-            released
-                && exhausted
-                && state.live_tables() == 0
-                && pool.free_frames() == before
+            released && exhausted && state.live_tables() == 0 && pool.free_frames() == before
         }
     })
 }
