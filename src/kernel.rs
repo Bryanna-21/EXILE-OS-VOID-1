@@ -1811,7 +1811,10 @@ pub fn unmap_user_range(slot: usize, virtual_start: u64, page_count: usize) -> R
             return Err(());
         }
         for index in 0..page_count {
-            if unsafe { &*pointer }.mapping_lease(virtual_start + index as u64 * PAGE).is_none() {
+            if unsafe { &*pointer }
+                .mapping_lease(virtual_start + index as u64 * PAGE)
+                .is_none()
+            {
                 return Err(());
             }
         }
@@ -1842,7 +1845,10 @@ pub fn protect_user_range(
             return Err(());
         }
         for index in 0..page_count {
-            if unsafe { &*pointer }.mapping_lease(virtual_start + index as u64 * PAGE).is_none() {
+            if unsafe { &*pointer }
+                .mapping_lease(virtual_start + index as u64 * PAGE)
+                .is_none()
+            {
                 return Err(());
             }
         }
