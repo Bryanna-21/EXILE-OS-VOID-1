@@ -1536,10 +1536,13 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
             }
             return None;
         }
+        let ready_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
         kprintln!(
-            "ELF ready: slot={} root={:#x}",
+            "ELF ready: slot={} root={:#x} frame={:#x} pc={:#x}",
             slot,
             address_space_root(slot).unwrap_or(0),
+            frame_pointer,
+            ready_pc,
         );
         Some(slot)
     })
