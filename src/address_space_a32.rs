@@ -3,8 +3,8 @@
 //! The first-level translation table occupies four contiguous 4-KiB frames aligned
 //! to 16 KiB. Coarse second-level tables occupy one managed 4-KiB frame (the
 //! architecture consumes its first 1 KiB). The caller must serialize edits and
-//! keep managed RAM identity mapped. TTBR activation remains a separate integration
-//! gate until the process switch path migrates from the legacy static roots.
+//! keep managed RAM identity mapped. The kernel process switch path activates these
+//! managed roots for user processes and retains static roots for kernel threads.
 use crate::address_space::{AddressSpaceError, EntryKind, PageTableBackend, Permissions};
 use crate::frame_pool::{FrameLease, FramePool, FrameRunLease};
 use crate::pt;
@@ -13,8 +13,8 @@ use crate::pt32;
 const PAGE_BYTES: usize = 4096;
 const L1_ENTRIES: usize = 4096;
 const L2_ENTRIES: usize = 256;
-// Bounded static registry keeps the ARMv7-A boot image within its 1-MiB linker window.
-const MAX_MANAGED_TABLES: usize = 64;
+// Bounded static registry for dynamically managed translation tables.
+const MAX_MANAGED_TABLES: usize = 512;
 
 #[derive(Clone, Copy)]
 struct TableRecord {
@@ -32,6 +32,16 @@ impl Armv7PageTableState {
         Self {
             tables: [None; MAX_MANAGED_TABLES],
         }
+    }
+}
+
+impl Armv7PageTableState {
+    pub const fn registry_capacity(&self) -> usize {
+        MAX_MANAGED_TABLES
+    }
+
+    pub fn live_tables(&self) -> usize {
+        self.tables.iter().filter(|record| record.is_some()).count()
     }
 }
 
