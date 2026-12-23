@@ -23,11 +23,13 @@ for r in $(seq "$REPEAT"); do
   echo "== round $r"
   for cpu in cortex-a53 cortex-a57 cortex-a72; do one aarch64 $cpu 256M 1 ""; done
   one aarch64 cortex-a53 64M 1 ""
+  one aarch64 cortex-a53 65M 1 "" # partial 2-MiB block
   one aarch64 cortex-a53 1G 4 ""
   one aarch64 cortex-a53 2G 8 ""
   one aarch64 cortex-a53 256M 4 ",virtualization=on"
   for cpu in cortex-a7 cortex-a15; do one armv7 $cpu 256M 1 ""; done
   one armv7 cortex-a7 64M 1 ""
+  one armv7 cortex-a7 65540K 1 "" # partial 1-MiB section
   one armv7 cortex-a7 1G 4 ""
   one armv7 cortex-a7 2G 4 ""
   one armv7 cortex-a15 256M 4 ",virtualization=on"
