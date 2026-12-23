@@ -1525,19 +1525,21 @@ fn log_user_frame_stage(slot: usize, stage: &str) {
     let current_sp = current_stack_pointer();
     let root = address_space_root(slot).unwrap_or(0);
     #[cfg(target_arch = "aarch64")]
-    let (frame_pa, root_pa) = (
+    let (frame_pa, root_pa, ttbr0) = (
         arch::debug_page_mapping(active_space, frame_pointer as u64).unwrap_or(0),
         arch::debug_page_mapping(active_space, root).unwrap_or(0),
+        arch::current_ttbr0(),
     );
     #[cfg(target_arch = "arm")]
-    let (frame_pa, root_pa) = (0u64, 0u64);
+    let (frame_pa, root_pa, ttbr0) = (0u64, 0u64, 0u64);
     kprintln!(
-        "ELF stage: slot={} stage={} pc={:#x} current_slot={} active_space={} sp={:#x} stack={:#x}..{:#x} frame={:#x}->{:#x} root={:#x}->{:#x}",
+        "ELF stage: slot={} stage={} pc={:#x} current_slot={} active_space={} ttbr0={:#x} sp={:#x} stack={:#x}..{:#x} frame={:#x}->{:#x} root={:#x}->{:#x}",
         slot,
         stage,
         pc,
         current_slot,
         active_space,
+        ttbr0,
         current_sp,
         current_stack,
         current_stack + STACK_FRAMES * PAGE as usize,
