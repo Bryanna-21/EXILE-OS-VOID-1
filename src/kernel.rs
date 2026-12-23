@@ -965,9 +965,8 @@ fn managed_page_table_backend_self_test() {
             let create_target = {
                 let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
                 let mut backend = Aarch64PageTableBackend::new(pool, state);
-                let destination = unsafe {
-                    &mut *shared_pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
-                };
+                let destination =
+                    unsafe { &mut *shared_pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
                 AddressSpace::create_in_place(
                     destination,
                     &mut backend,
@@ -1015,7 +1014,10 @@ fn managed_page_table_backend_self_test() {
                     target.protect_page(
                         &mut backend,
                         0x5000_1000,
-                        Permissions { writable: false, ..permissions },
+                        Permissions {
+                            writable: false,
+                            ..permissions
+                        },
                     )?;
                     source.protect_page(
                         &mut backend,
@@ -1173,7 +1175,9 @@ fn managed_page_table_backend_self_test() {
             .unwrap_or_else(|_| fatal("managed page-table self-test metadata deallocation failed"));
         (&mut *(&raw mut KERNEL_HEAP))
             .deallocate(shared_allocation, layout)
-            .unwrap_or_else(|_| fatal("shared address-space self-test metadata deallocation failed"));
+            .unwrap_or_else(|_| {
+                fatal("shared address-space self-test metadata deallocation failed")
+            });
     }
     if result.is_err() {
         fatal("managed page-table backend or shared-lease self-test failed");
