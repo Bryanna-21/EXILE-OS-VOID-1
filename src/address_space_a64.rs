@@ -23,17 +23,26 @@ struct TableRecord {
 
 /// AArch64 backend using FramePool ownership leases for every translation table
 /// and every mapped leaf. No heap allocation is required.
-pub struct Aarch64PageTableBackend<'pool, 'memory> {
-    frames: &'pool mut FramePool<'memory>,
+pub struct Aarch64PageTableState {
     tables: [Option<TableRecord>; MAX_MANAGED_TABLES],
 }
 
-impl<'pool, 'memory> Aarch64PageTableBackend<'pool, 'memory> {
-    pub fn new(frames: &'pool mut FramePool<'memory>) -> Self {
+impl Aarch64PageTableState {
+    pub const fn new() -> Self {
         Self {
-            frames,
             tables: [None; MAX_MANAGED_TABLES],
         }
+    }
+}
+
+pub struct Aarch64PageTableBackend<'pool, 'memory, 'state> {
+    frames: &'pool mut FramePool<'memory>,
+    state: &'state mut Aarch64PageTableState,
+}
+
+impl<'pool, 'memory, 'state> Aarch64PageTableBackend<'pool, 'memory, 'state> {
+    pub fn new(frames: &'pool mut FramePool<'memory>, state: &'state mut Aarch64PageTableState) -> Self {
+        Self { frames, state }
     }
 
     fn table_ptr(physical: u64) -> *mut u64 {
@@ -41,7 +50,7 @@ impl<'pool, 'memory> Aarch64PageTableBackend<'pool, 'memory> {
     }
 
     fn record_slot(&self, owner: u64, level: usize, physical: u64) -> Option<usize> {
-        self.tables.iter().position(|record| {
+        self.state.tables.iter().position(|record| {
             record.is_some_and(|known| {
                 known.owner == owner && known.level == level && known.lease.address == physical
             })
@@ -69,7 +78,7 @@ impl<'pool, 'memory> Aarch64PageTableBackend<'pool, 'memory> {
     }
 }
 
-impl PageTableBackend for Aarch64PageTableBackend<'_, '_> {
+impl PageTableBackend for Aarch64PageTableBackend<'_, '_, '_> {
     fn allocate_table(&mut self, owner: u64, level: usize) -> Option<u64> {
         if level >= 3 {
             return None;
