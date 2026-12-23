@@ -13,7 +13,7 @@ use crate::pt32;
 const PAGE_BYTES: usize = 4096;
 const L1_ENTRIES: usize = 4096;
 const L2_ENTRIES: usize = 256;
-const MAX_MANAGED_TABLES: usize = 128;
+const MAX_MANAGED_TABLES: usize = 520;
 
 #[derive(Clone, Copy)]
 struct TableRecord {
