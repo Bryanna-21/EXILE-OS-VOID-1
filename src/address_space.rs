@@ -723,4 +723,45 @@ mod tests {
         space.destroy(&mut backend).unwrap();
         assert!(backend.validate_lease(8, duplicate));
     }
+
+    #[test]
+    fn maps_ranges_and_rolls_back_partial_collisions() {
+        let mut backend = FakeBackend::new(TABLES);
+        let mut space =
+            AddressSpace::create(&mut backend, 31, &[30, 21, 12], &[512, 512, 512]).unwrap();
+        let first = backend.add_lease(31, 0x10000, 31);
+        let second = backend.add_lease(31, 0x11000, 32);
+        space
+            .map_range(&mut backend, 0x4000_1000, 8192, &[first, second], USER_RW)
+            .unwrap();
+        assert_eq!(space.mapping_count(), 2);
+        assert_eq!(space.translate(&backend, 0x4000_1fff), Ok(0x10fff));
+        assert_eq!(space.translate(&backend, 0x4000_2000), Ok(0x11000));
+        space.destroy(&mut backend).unwrap();
+
+        let mut backend = FakeBackend::new(TABLES);
+        let mut space =
+            AddressSpace::create(&mut backend, 32, &[30, 21, 12], &[512, 512, 512]).unwrap();
+        let existing = backend.add_lease(32, 0x12000, 33);
+        space.map_page(&mut backend, 0x4000_2000, existing, USER_RW).unwrap();
+        let first = backend.add_lease(32, 0x13000, 34);
+        let colliding = backend.add_lease(32, 0x14000, 35);
+        assert_eq!(
+            space.map_range(
+                &mut backend,
+                0x4000_1000,
+                8192,
+                &[first, colliding],
+                USER_RW
+            ),
+            Err(AddressSpaceError::AlreadyMapped)
+        );
+        assert_eq!(space.mapping_count(), 1);
+        assert_eq!(space.translate(&backend, 0x4000_1000), Err(AddressSpaceError::NotMapped));
+        assert_eq!(space.translate(&backend, 0x4000_2000), Ok(0x12000));
+        assert!(!backend.validate_lease(32, first));
+        assert!(backend.validate_lease(32, colliding));
+        space.destroy(&mut backend).unwrap();
+    }
+
 }
