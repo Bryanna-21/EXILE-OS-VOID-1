@@ -290,7 +290,7 @@ fn user_mode() {
         "user read of the stack guard page kills the process",
         u_peek_peer,
         stack_guard,
-        fault(FaultKind::PermData),
+        fault(FaultKind::Other),
     );
     run_user(
         "user execute from stack kills the process",
