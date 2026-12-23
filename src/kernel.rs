@@ -1736,13 +1736,7 @@ pub fn managed_process_mapping_api_self_test() -> bool {
             if source_lease.address != physical {
                 return Err(());
             }
-            map_shared_user_page(
-                SOURCE_SLOT,
-                TEST_VA,
-                TARGET_SLOT,
-                TEST_VA,
-                Kind::UserData,
-            )?;
+            map_shared_user_page(SOURCE_SLOT, TEST_VA, TARGET_SLOT, TEST_VA, Kind::UserData)?;
             protect_user_page(TARGET_SLOT, TEST_VA, Kind::UserRodata)?;
             let target_lease = unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
                 .mapping_lease(TEST_VA)
