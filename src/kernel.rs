@@ -1567,22 +1567,10 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
     let plan = elf::validate(bytes, machine).ok()?;
 
     // Keep the new thread unrunnable until its managed root and every ELF page
-    // are installed. spawn() and load_user_elf_pages() take nested locks; the
-    // outer lock keeps IRQ-driven scheduling from observing a half-built process.
+    // are installed. The outer lock prevents IRQ-driven scheduling from observing
+    // a partially initialized process.
     locked(|| {
         let slot = spawn(plan.entry as usize, 0, prio, true)?;
-        let frame_pointer = sched().threads[slot].sp;
-        let stack_base = unsafe { KSTACKS[slot] };
-        // SAFETY: the scheduler slot retains ownership of this stack until reap.
-        let initial_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
-        kprintln!(
-            "ELF spawn: slot={} entry={:#x} stack={:#x} frame={:#x} initial_pc={:#x}",
-            slot,
-            plan.entry,
-            stack_base,
-            frame_pointer,
-            initial_pc,
-        );
         if load_user_elf_pages(slot, bytes, &plan).is_err() {
             release_user_image_locked(slot);
             sched().threads[slot].state = ThreadState::Dead;
@@ -1605,29 +1593,6 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
                 PROCESS_ACCOUNTED_TICKS[slot] = 0;
             }
             return None;
-        }
-        let ready_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
-        kprintln!(
-            "ELF ready: slot={} root={:#x} frame={:#x} pc={:#x}",
-            slot,
-            address_space_root(slot).unwrap_or(0),
-            frame_pointer,
-            ready_pc,
-        );
-        let owner = unsafe { PROCESS_IDS[slot] };
-        let (lease_count, lease_addresses) = with_frames(|pool| {
-            let mut addresses = [0u64; 64];
-            let count = pool.owner_lease_addresses(owner, &mut addresses);
-            (count, addresses)
-        });
-        let stack_end = stack_base + (STACK_FRAMES as u64) * PAGE;
-        for address in &lease_addresses[..lease_count] {
-            kprintln!(
-                "ELF lease: slot={} pa={:#x} overlaps_stack={}",
-                slot,
-                address,
-                *address >= stack_base && *address < stack_end,
-            );
         }
         Some(slot)
     })
