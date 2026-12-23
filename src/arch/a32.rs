@@ -648,7 +648,6 @@ pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-
 /// Seed a managed 16-KiB root with the established kernel section mappings.
 /// The user ELF section is cleared so the managed engine can allocate its coarse table.
 pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'static str> {
@@ -888,9 +887,7 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
             }
             for (p, entry) in l2.iter_mut().enumerate() {
                 let pa = RAM_BASE + p as u64 * PAGE;
-                if !range_contains32(banks, pa, PAGE)
-                    || range_overlaps32(reserved, pa, PAGE)
-                {
+                if !range_contains32(banks, pa, PAGE) || range_overlaps32(reserved, pa, PAGE) {
                     *entry = 0;
                     continue;
                 }
