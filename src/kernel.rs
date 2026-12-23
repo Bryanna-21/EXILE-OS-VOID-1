@@ -1558,7 +1558,7 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             SLEEP_REPORT_PENDING[resumed] = false;
         }
     }
-    if IS_USER[s.current]
+    if unsafe { IS_USER[s.current] }
         && let Some(root) = address_space_root(s.current)
     {
         let resume_sp = s.threads[s.current].sp;
