@@ -29,7 +29,7 @@ pub struct Aarch64PageTableBackend<'pool, 'memory> {
 }
 
 impl<'pool, 'memory> Aarch64PageTableBackend<'pool, 'memory> {
-    pub fn new(frames: &'a mut FramePool<'a>) -> Self {
+    pub fn new(frames: &'pool mut FramePool<'memory>) -> Self {
         Self {
             frames,
             tables: [None; MAX_MANAGED_TABLES],
