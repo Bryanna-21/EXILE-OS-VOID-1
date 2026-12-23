@@ -962,6 +962,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         fatal("managed process mapping API self-test failed");
     }
     kprintln!("managed process mapping APIs: arbitrary map, shared lease, protect and unmap PASS");
+    if !failed_user_elf_spawn_rollback_self_test() {
+        fatal("failed ELF process creation rollback self-test failed");
+    }
+    kprintln!("failed ELF process creation: partial image, address-space, PID and kernel-stack rollback PASS");
     if !managed_table_registry_exhaustion_self_test() {
         fatal("managed page-table registry exhaustion self-test failed");
     }
@@ -2093,15 +2097,153 @@ pub fn managed_table_registry_exhaustion_self_test() -> bool {
     })
 }
 
+/// Build a valid two-page ELF whose second page allocation can be forced to fail.
+fn build_two_page_failure_elf() -> [u8; 257] {
+    const FILE_OFFSET: usize = 0x100;
+    let mut bytes = [0u8; 257];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[5] = 1; // little endian
+    bytes[6] = 1; // ELF version
+    if cfg!(target_arch = "aarch64") {
+        bytes[4] = 2;
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&183u16.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[24..32].copy_from_slice(&nebula_core::elf::USER_MIN.to_le_bytes());
+        bytes[32..40].copy_from_slice(&64u64.to_le_bytes());
+        bytes[52..54].copy_from_slice(&64u16.to_le_bytes());
+        bytes[54..56].copy_from_slice(&56u16.to_le_bytes());
+        bytes[56..58].copy_from_slice(&1u16.to_le_bytes());
+        let p = 64;
+        bytes[p..p + 4].copy_from_slice(&1u32.to_le_bytes());
+        bytes[p + 4..p + 8].copy_from_slice(&5u32.to_le_bytes());
+        bytes[p + 8..p + 16].copy_from_slice(&(FILE_OFFSET as u64).to_le_bytes());
+        bytes[p + 16..p + 24].copy_from_slice(&nebula_core::elf::USER_MIN.to_le_bytes());
+        bytes[p + 32..p + 40].copy_from_slice(&1u64.to_le_bytes());
+        bytes[p + 40..p + 48].copy_from_slice(&(2 * PAGE).to_le_bytes());
+        bytes[p + 48..p + 56].copy_from_slice(&1u64.to_le_bytes());
+    } else {
+        bytes[4] = 1;
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&40u16.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[24..28].copy_from_slice(&(nebula_core::elf::USER_MIN as u32).to_le_bytes());
+        bytes[28..32].copy_from_slice(&52u32.to_le_bytes());
+        bytes[40..42].copy_from_slice(&52u16.to_le_bytes());
+        bytes[42..44].copy_from_slice(&32u16.to_le_bytes());
+        bytes[44..46].copy_from_slice(&1u16.to_le_bytes());
+        let p = 52;
+        bytes[p..p + 4].copy_from_slice(&1u32.to_le_bytes());
+        bytes[p + 4..p + 8].copy_from_slice(&(FILE_OFFSET as u32).to_le_bytes());
+        bytes[p + 8..p + 12]
+            .copy_from_slice(&(nebula_core::elf::USER_MIN as u32).to_le_bytes());
+        bytes[p + 12..p + 16]
+            .copy_from_slice(&(nebula_core::elf::USER_MIN as u32).to_le_bytes());
+        bytes[p + 16..p + 20].copy_from_slice(&1u32.to_le_bytes());
+        bytes[p + 20..p + 24].copy_from_slice(&((2 * PAGE) as u32).to_le_bytes());
+        bytes[p + 24..p + 28].copy_from_slice(&5u32.to_le_bytes());
+        bytes[p + 28..p + 32].copy_from_slice(&1u32.to_le_bytes());
+    }
+    bytes[FILE_OFFSET] = 0;
+    bytes
+}
+
+/// Force a valid two-page ELF spawn to fail only after its first image page is mapped.
+/// All held frames are returned after the test; the complete process slot must be clean.
+fn failed_user_elf_spawn_rollback_self_test() -> bool {
+    const HELD_RUNS: usize = 256;
+    #[cfg(target_arch = "aarch64")]
+    const KEEP_FREE: usize = 11;
+    #[cfg(target_arch = "arm")]
+    const KEEP_FREE: usize = 12;
+
+    let baseline_active = process_table().active();
+    let reservation = with_frames(|pool| {
+        let before = pool.free_frames();
+        let budget = pool.alloc_contig(KEEP_FREE)?;
+        let mut held = [(0u64, 0usize); HELD_RUNS];
+        let mut held_count = 0usize;
+        while pool.free_frames() != 0 {
+            let wanted = pool.free_frames().min(64);
+            let allocation = pool
+                .alloc_contig(wanted)
+                .map(|address| (address, wanted))
+                .or_else(|| pool.alloc_contig(1).map(|address| (address, 1)));
+            let Some((address, count)) = allocation else {
+                for &(start, pages) in held[..held_count].iter().rev() {
+                    let _ = pool.free_contig(start, pages);
+                }
+                let _ = pool.free_contig(budget, KEEP_FREE);
+                return None;
+            };
+            if held_count != 0
+                && held[held_count - 1].0 + held[held_count - 1].1 as u64 * PAGE == address
+            {
+                held[held_count - 1].1 += count;
+            } else if held_count < HELD_RUNS {
+                held[held_count] = (address, count);
+                held_count += 1;
+            } else {
+                let _ = pool.free_contig(address, count);
+                for &(start, pages) in held[..held_count].iter().rev() {
+                    let _ = pool.free_contig(start, pages);
+                }
+                let _ = pool.free_contig(budget, KEEP_FREE);
+                return None;
+            }
+        }
+        if pool.free_contig(budget, KEEP_FREE).is_err() {
+            for &(start, pages) in held[..held_count].iter().rev() {
+                let _ = pool.free_contig(start, pages);
+            }
+            return None;
+        }
+        Some((held, held_count, before))
+    });
+    let Some((held, held_count, before)) = reservation else {
+        return false;
+    };
+
+    let image = build_two_page_failure_elf();
+    let outcome = spawn_user_elf_detailed(&image, 7);
+    let late_failure = matches!(outcome, Err(mapped_pages) if mapped_pages == 1);
+    if let Ok(slot) = outcome {
+        locked(|| {
+            let (stack, pid, parent) =
+                unsafe { (KSTACKS[slot], PROCESS_IDS[slot], PARENT_IDS[slot]) };
+            rollback_spawn_locked(slot, stack, pid, parent);
+        });
+    }
+
+    let slot_clean = (1..MAX_THREADS).all(|slot| unsafe {
+        ADDRESS_SPACES[slot].is_null()
+            && KSTACKS[slot] == 0
+            && !IS_USER[slot]
+            && PROCESS_IDS[slot] == 0
+            && PARENT_IDS[slot] == 0
+    });
+    let budget_recovered = with_frames(|pool| pool.free_frames() == KEEP_FREE);
+    let identity_recovered = process_table().active() == baseline_active;
+
+    let all_frames_recovered = with_frames(|pool| {
+        let mut released = true;
+        for &(start, pages) in held[..held_count].iter().rev() {
+            released &= pool.free_contig(start, pages).is_ok();
+        }
+        released && pool.free_frames() == before
+    });
+    late_failure && slot_clean && budget_recovered && identity_recovered && all_frames_recovered
+}
+
 /// Map and populate validated PT_LOAD segments in a process-private 1 MiB window.
-fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(), ()> {
+fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<usize, usize> {
     locked(|| {
+        let mut image_pages = 0usize;
         let result = (|| {
             let owner = unsafe { PROCESS_IDS[slot] };
             if unsafe { ADDRESS_SPACES[slot].is_null() } {
                 create_user_address_space_locked(slot, owner)?;
             }
-            let mut image_pages = 0usize;
             for segment in plan.iter() {
                 let page_start = segment.memory.start & !(PAGE - 1);
                 let page_end = segment.memory.end.checked_add(PAGE - 1).ok_or(())? & !(PAGE - 1);
@@ -2169,50 +2311,46 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
         })();
         if result.is_err() {
             release_user_image_locked(slot);
+            Err(image_pages)
+        } else {
+            Ok(image_pages)
         }
-        result
     })
 }
 
-/// Create a new isolated user process from a validated, statically linked ELF image.
-pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
+/// Detailed internal spawn result retains the number of successfully mapped ELF pages
+/// when loading fails, allowing the boot regression test to prove a late rollback.
+fn spawn_user_elf_detailed(bytes: &[u8], prio: u8) -> Result<usize, usize> {
     let machine = if cfg!(target_arch = "aarch64") {
         Machine::Aarch64
     } else {
         Machine::Arm
     };
-    let plan = elf::validate(bytes, machine).ok()?;
+    let plan = elf::validate(bytes, machine).map_err(|_| 0usize)?;
 
     // Keep the new thread unrunnable until its managed root and every ELF page
     // are installed. The outer lock prevents IRQ-driven scheduling from observing
     // a partially initialized process.
     locked(|| {
-        let slot = spawn(plan.entry as usize, 0, prio, true)?;
-        if load_user_elf_pages(slot, bytes, &plan).is_err() {
-            release_user_image_locked(slot);
-            sched().threads[slot].state = ThreadState::Dead;
-            let pid = unsafe { PROCESS_IDS[slot] };
-            let parent = unsafe { PARENT_IDS[slot] };
-            if pid != 0 {
-                if process_table()
-                    .transition(pid, ProcessState::Exited(-1))
-                    .is_err()
-                    || process_table().reap(parent, pid).is_err()
-                {
-                    fatal("failed ELF spawn could not roll back process identity");
-                }
-                handle_table().revoke_all(pid);
+        let slot = spawn(plan.entry as usize, 0, prio, true).ok_or(0usize)?;
+        match load_user_elf_pages(slot, bytes, &plan) {
+            Ok(_) => Ok(slot),
+            Err(mapped_pages) => {
+                let (stack, pid, parent) = unsafe {
+                    (KSTACKS[slot], PROCESS_IDS[slot], PARENT_IDS[slot])
+                };
+                // Reuse the same complete rollback path used by stack/root creation.
+                // This also frees the kernel stack and clears every slot-owned field.
+                rollback_spawn_locked(slot, stack, pid, parent);
+                Err(mapped_pages)
             }
-            // SAFETY: the failed process was never scheduled and is still owned here.
-            unsafe {
-                PROCESS_IDS[slot] = 0;
-                PARENT_IDS[slot] = 0;
-                PROCESS_ACCOUNTED_TICKS[slot] = 0;
-            }
-            return None;
         }
-        Some(slot)
     })
+}
+
+/// Create a new isolated user process from a validated, statically linked ELF image.
+pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
+    spawn_user_elf_detailed(bytes, prio).ok()
 }
 
 /// Spawn the build-integrated Zig init executable. Returns its process identifier.
