@@ -12,7 +12,8 @@ use crate::pt;
 
 const PAGE_BYTES: usize = 4096;
 const ENTRIES_PER_TABLE: usize = 512;
-const MAX_MANAGED_TABLES: usize = 520;
+// Bounded static registry keeps the ARMv7-A boot image within its 1-MiB linker window.
+const MAX_MANAGED_TABLES: usize = 64;
 
 #[derive(Clone, Copy)]
 struct TableRecord {
