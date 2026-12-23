@@ -1189,7 +1189,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                 }
             }
             let owner = unsafe { PROCESS_IDS[slot] };
-            ensure_user_image_table_locked(slot, owner)?;
+            create_user_address_space_locked(slot, owner)?;
             for segment in plan.iter() {
                 // SAFETY: the validated plan is copied into this process's private metadata.
                 unsafe {
@@ -1258,7 +1258,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             );
                         }
                     }
-                    arch::map_user_image_page(slot, virtual_page, frame, kind).map_err(|_| ())?;
+                    map_managed_user_page_locked(slot, virtual_page, lease, kind)?;
                     virtual_page += PAGE;
                 }
             }
