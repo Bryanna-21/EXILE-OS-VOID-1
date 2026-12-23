@@ -1166,7 +1166,11 @@ pub fn run_user_copy_matrix_test() -> bool {
         // First byte faults: no byte may be reported as copied.
         let mut first_fault = [0u8; 3];
         let first_read = unsafe {
-            arch::copy_from_user(first_fault.as_mut_ptr(), (base + PAGE) as usize as *const u8, 3)
+            arch::copy_from_user(
+                first_fault.as_mut_ptr(),
+                (base + PAGE) as usize as *const u8,
+                3,
+            )
         };
         ok &= first_read == 0;
 
@@ -1219,9 +1223,8 @@ pub fn run_user_copy_matrix_test() -> bool {
                 )
             };
             ok &= written == 4;
-            let observed = unsafe {
-                core::slice::from_raw_parts((middle_frame as usize as *const u8), 2)
-            };
+            let observed =
+                unsafe { core::slice::from_raw_parts(middle_frame as usize as *const u8, 2) };
             ok &= observed == [0xc3, 0xd4];
 
             let unmapped = unmap_managed_user_page_locked(SLOT, base + PAGE);
@@ -1232,22 +1235,13 @@ pub fn run_user_copy_matrix_test() -> bool {
 
         // Write-side first, middle, and final fault positions mirror the read tests.
         let outgoing = [0x51, 0x62, 0x73];
-        let first_write = unsafe {
-            arch::copy_to_user((base + PAGE) as usize as *mut u8, outgoing.as_ptr(), 3)
-        };
+        let first_write =
+            unsafe { arch::copy_to_user((base + PAGE) as usize as *mut u8, outgoing.as_ptr(), 3) };
         let middle_write = unsafe {
-            arch::copy_to_user(
-                (base + PAGE - 1) as usize as *mut u8,
-                outgoing.as_ptr(),
-                3,
-            )
+            arch::copy_to_user((base + PAGE - 1) as usize as *mut u8, outgoing.as_ptr(), 3)
         };
         let final_write = unsafe {
-            arch::copy_to_user(
-                (base + PAGE - 2) as usize as *mut u8,
-                outgoing.as_ptr(),
-                3,
-            )
+            arch::copy_to_user((base + PAGE - 2) as usize as *mut u8, outgoing.as_ptr(), 3)
         };
         ok &= first_write == 0 && middle_write == 1 && final_write == 2;
         // SAFETY: first is the still-owned frame backing the mapped first test page.
