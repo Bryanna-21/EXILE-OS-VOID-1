@@ -173,8 +173,8 @@ impl AddressSpace {
             core::ptr::addr_of_mut!((*destination).entries).write(saved_entries);
             core::ptr::addr_of_mut!((*destination).levels).write(shifts.len());
             core::ptr::addr_of_mut!((*destination).address_bits).write(address_bits);
-            let mappings = core::ptr::addr_of_mut!((*destination).mappings)
-                .cast::<Option<Mapping>>();
+            let mappings =
+                core::ptr::addr_of_mut!((*destination).mappings).cast::<Option<Mapping>>();
             for index in 0..MAX_ADDRESS_SPACE_MAPPINGS {
                 mappings.add(index).write(None);
             }
