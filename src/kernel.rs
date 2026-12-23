@@ -106,6 +106,7 @@ static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
 static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
     [const { AtomicBool::new(false) }; MAX_THREADS];
+static USER_STACK_ISOLATION_TESTED: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -413,6 +414,72 @@ fn initialize_user_stack_locked(slot: usize, owner: u64) -> Option<u64> {
         return None;
     }
     Some(top)
+}
+
+/// Confirm concurrently live user processes map the shared stack VA to distinct frames.
+fn verify_user_stack_isolation_locked(slot: usize) -> bool {
+    let stack_va = arch::user_stack(slot).0;
+    #[cfg(target_arch = "aarch64")]
+    let isolated = with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+        let backend = Aarch64PageTableBackend::new(pool, state);
+        let current = unsafe { ADDRESS_SPACES[slot] };
+        if current.is_null() {
+            return false;
+        }
+        let Ok(current_pa) = (unsafe { &*current }).translate(&backend, stack_va) else {
+            return false;
+        };
+        for other in 1..MAX_THREADS {
+            if other == slot || !unsafe { IS_USER[other] } {
+                continue;
+            }
+            let pointer = unsafe { ADDRESS_SPACES[other] };
+            if pointer.is_null() {
+                continue;
+            }
+            if let Ok(other_pa) = (unsafe { &*pointer }).translate(&backend, stack_va) {
+                if (other_pa & !(PAGE - 1)) == (current_pa & !(PAGE - 1)) {
+                    return false;
+                }
+                USER_STACK_ISOLATION_TESTED.store(true, SeqCst);
+            }
+        }
+        true
+    });
+    #[cfg(target_arch = "arm")]
+    let isolated = with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+        let backend = Armv7PageTableBackend::new(pool, state);
+        let current = unsafe { ADDRESS_SPACES[slot] };
+        if current.is_null() {
+            return false;
+        }
+        let Ok(current_pa) = (unsafe { &*current }).translate(&backend, stack_va) else {
+            return false;
+        };
+        for other in 1..MAX_THREADS {
+            if other == slot || !unsafe { IS_USER[other] } {
+                continue;
+            }
+            let pointer = unsafe { ADDRESS_SPACES[other] };
+            if pointer.is_null() {
+                continue;
+            }
+            if let Ok(other_pa) = (unsafe { &*pointer }).translate(&backend, stack_va) {
+                if (other_pa & !(PAGE - 1)) == (current_pa & !(PAGE - 1)) {
+                    return false;
+                }
+                USER_STACK_ISOLATION_TESTED.store(true, SeqCst);
+            }
+        }
+        true
+    });
+    isolated
+}
+
+pub fn user_stack_isolation_tested() -> bool {
+    USER_STACK_ISOLATION_TESTED.load(SeqCst)
 }
 
 fn unmap_managed_user_page_locked(slot: usize, virtual_address: u64) -> Result<u64, ()> {
@@ -1298,8 +1365,8 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
         }
         let user_sp = if user {
             match initialize_user_stack_locked(id, process_pid) {
-                Some(sp) => Some(sp),
-                None => {
+                Some(sp) if verify_user_stack_isolation_locked(id) => Some(sp),
+                _ => {
                     rollback_spawn_locked(id, stack, process_pid, parent_pid);
                     return None;
                 }
@@ -1688,7 +1755,9 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                 }
             }
             let owner = unsafe { PROCESS_IDS[slot] };
-            create_user_address_space_locked(slot, owner)?;
+            if unsafe { ADDRESS_SPACES[slot].is_null() } {
+                create_user_address_space_locked(slot, owner)?;
+            }
             for segment in plan.iter() {
                 // SAFETY: the validated plan is copied into this process's private metadata.
                 unsafe {
@@ -2058,41 +2127,12 @@ fn receive_message(slot: usize) -> Option<nebula_core::ipc::Message> {
     locked(|| unsafe { IPC_QUEUES[slot].dequeue() })
 }
 
-fn readable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 3] {
-    let mut ranges = [(0, 0); MAX_USER_SEGMENTS + 3];
-    ranges[0] = arch::user_text();
-    ranges[1] = arch::user_stack(slot);
-    if USER_DATA_MAPPED[slot].load(SeqCst) {
-        ranges[2] = arch::user_data_window();
-    }
-    // SAFETY: segment ranges are immutable while the process is running on this CPU.
-    unsafe {
-        for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
-            let (start, end, _) = USER_ELF_SEGMENTS[slot][index];
-            ranges[index + 3] = (start, end);
-        }
-    }
-    ranges
+fn readable_user_ranges(_slot: usize) -> [(u64, u64); 1] {
+    [(USER_VA_MIN, USER_VA_MAX)]
 }
 
-fn writable_user_ranges(slot: usize) -> [(u64, u64); MAX_USER_SEGMENTS + 2] {
-    let mut ranges = [(0, 0); MAX_USER_SEGMENTS + 2];
-    ranges[0] = arch::user_stack(slot);
-    if USER_DATA_MAPPED[slot].load(SeqCst) {
-        ranges[1] = arch::user_data_window();
-    }
-    // SAFETY: segment ranges are immutable while the process is running on this CPU.
-    unsafe {
-        let mut output = 2;
-        for index in 0..USER_ELF_SEGMENT_COUNT[slot] {
-            let (start, end, flags) = USER_ELF_SEGMENTS[slot][index];
-            if flags & 2 != 0 {
-                ranges[output] = (start, end);
-                output += 1;
-            }
-        }
-    }
-    ranges
+fn writable_user_ranges(_slot: usize) -> [(u64, u64); 1] {
+    [(USER_VA_MIN, USER_VA_MAX)]
 }
 
 fn user_buffer_valid(
