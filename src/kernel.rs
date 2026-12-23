@@ -278,6 +278,12 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         layout.size(),
         unsafe { KSTACKS[slot] },
     );
+    #[cfg(target_arch = "aarch64")]
+    kprintln!(
+        "AddressSpace metadata mapping: va={:#x} pa={:#x}",
+        pointer as usize,
+        arch::debug_page_mapping(unsafe { ACTIVE_SPACE }, pointer as usize as u64).unwrap_or(0),
+    );
     log_user_frame_stage(slot, "after-metadata-allocation");
     #[cfg(target_arch = "aarch64")]
     let created = with_frames(|pool| -> Result<(), ()> {
