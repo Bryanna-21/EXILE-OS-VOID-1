@@ -773,6 +773,10 @@ mod tests {
         let banks = [(0x1000, 2 * PAGE), (0x3000, 2 * PAGE)];
         let mut pool = FramePool::new(&mut bits, &mut lease_store, 0x1000, 4, &banks).unwrap();
         assert_eq!(pool.free_frames(), 4);
+        let adjacent_run = pool.alloc_contig(4).unwrap();
+        assert_eq!(adjacent_run, 0x1000);
+        pool.free_contig(adjacent_run, 4).unwrap();
+        assert_eq!(pool.free_frames(), 4);
         for _ in 0..4 {
             assert!(pool.alloc().is_some());
         }
