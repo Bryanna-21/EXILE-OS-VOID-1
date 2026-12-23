@@ -814,33 +814,6 @@ pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'
     Ok(())
 }
 
-/// Read the active TTBR0 root for diagnostics.
-pub fn current_ttbr0() -> u64 {
-    let value: u64;
-    // SAFETY: reading TTBR0_EL1 has no side effects.
-    unsafe {
-        asm!("mrs {0}, ttbr0_el1", out(reg) value, options(nomem, nostack, preserves_flags));
-    }
-    value & pt::ADDR_MASK
-}
-
-/// Diagnostic translation through the established kernel identity map for a slot.
-pub fn debug_page_mapping(slot: usize, virtual_address: u64) -> Option<u64> {
-    if slot >= MAX_THREADS || virtual_address < RAM_BASE || virtual_address >= RAM_BASE + (2 << 20)
-    {
-        return None;
-    }
-    let page_index = ((virtual_address - RAM_BASE) / PAGE) as usize;
-    // SAFETY: the static L3 tables are initialized by mmu_enable and remain stable.
-    unsafe {
-        let descriptor = (*(&raw const SPACES))[slot].l3.0[page_index];
-        if descriptor & 0b11 != pt::PAGE_DESC {
-            return None;
-        }
-        Some((descriptor & pt::ADDR_MASK) | (virtual_address & (PAGE - 1)))
-    }
-}
-
 /// Switch to thread slot `n`'s address space (0 = kernel only) and clear the EL0-writable
 /// thread register so it cannot carry data between processes.
 pub fn activate(n: usize) {
