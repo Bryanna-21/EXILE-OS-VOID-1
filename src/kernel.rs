@@ -46,6 +46,8 @@ pub const SYS_MMAP: u64 = 11;
 pub const SYS_MUNMAP: u64 = 12;
 pub const SYS_BLOCK_READ_SECTOR: u64 = 13;
 pub const SYS_BLOCK_WRITE_SECTOR: u64 = 14;
+/// Internal sleep primitive that reports elapsed scheduler ticks atomically.
+pub const SYS_SLEEP_REPORT: u64 = 15;
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
@@ -94,6 +96,8 @@ static mut USER_ELF_SEGMENT_COUNT: [usize; MAX_THREADS] = [0; MAX_THREADS];
 static mut PROCESS_TABLE: ProcessTable = ProcessTable::new();
 static mut HANDLE_TABLE: HandleTable = HandleTable::new();
 static mut PROCESS_ACCOUNTED_TICKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut SLEEP_REPORT_START: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut SLEEP_REPORT_PENDING: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
 static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
@@ -805,6 +809,8 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             PROCESS_IDS[id] = process_pid;
             PARENT_IDS[id] = parent_pid;
             PROCESS_ACCOUNTED_TICKS[id] = 0;
+            SLEEP_REPORT_START[id] = 0;
+            SLEEP_REPORT_PENDING[id] = false;
             IPC_QUEUES[id].clear();
             USER_DATA_MAPPED[id].store(false, SeqCst);
             if user && arch::map_user_data(id, false).is_err() {
@@ -1185,6 +1191,15 @@ pub fn spawn_embedded_init() -> Option<u64> {
 fn reschedule(f: *mut Frame) -> *mut Frame {
     let s = sched();
     let sp = s.switch(f as usize);
+    // Complete an elapsed-sleep report only after the sleeping thread is selected again.
+    let resumed = s.current;
+    unsafe {
+        if SLEEP_REPORT_PENDING[resumed] {
+            let elapsed = s.now.saturating_sub(SLEEP_REPORT_START[resumed]);
+            (*(sp as *mut Frame)).set_ret(elapsed);
+            SLEEP_REPORT_PENDING[resumed] = false;
+        }
+    }
     // Synchronize the kernel-owned process registry with the scheduler's live states.
     // This is deliberately metadata synchronization: scheduler slots still own execution.
     for slot in 1..MAX_THREADS {
@@ -1696,6 +1711,16 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
     match n {
         SYS_YIELD => reschedule(f),
         SYS_SLEEP => {
+            s.sleep_current(a0);
+            reschedule(f)
+        }
+        SYS_SLEEP_REPORT => {
+            let slot = s.current;
+            // Capture the deadline origin and arm sleep under the same IRQ-masked trap.
+            unsafe {
+                SLEEP_REPORT_START[slot] = s.now;
+                SLEEP_REPORT_PENDING[slot] = true;
+            }
             s.sleep_current(a0);
             reschedule(f)
         }
