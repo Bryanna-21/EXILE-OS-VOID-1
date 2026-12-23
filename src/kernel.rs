@@ -256,6 +256,177 @@ pub fn address_space_root(slot: usize) -> Option<u64> {
     unsafe { ADDRESS_SPACES[slot].as_ref().map(AddressSpace::root_physical) }
 }
 
+/// Create a managed address space for an ELF process and seed its root with
+/// this slot's existing kernel mappings before the process can be scheduled.
+fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
+    if slot == 0 || slot >= MAX_THREADS || unsafe { ADDRESS_SPACES[slot].is_some() } {
+        return Err(());
+    }
+    #[cfg(target_arch = "aarch64")]
+    let space = with_frames(|pool| -> Result<AddressSpace, ()> {
+        let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+        let mut backend = Aarch64PageTableBackend::new(pool, state);
+        let mut space =
+            AddressSpace::create(&mut backend, owner, &[30, 21, 12], &[512, 512, 512])
+                .map_err(|_| ())?;
+        arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
+        Ok(space)
+    })?;
+    #[cfg(target_arch = "arm")]
+    let space = with_frames(|pool| -> Result<AddressSpace, ()> {
+        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+        let mut backend = Armv7PageTableBackend::new(pool, state);
+        let mut space = AddressSpace::create(&mut backend, owner, &[20, 12], &[4096, 256])
+            .map_err(|_| ())?;
+        arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
+        Ok(space)
+    })?;
+    // SAFETY: caller holds the kernel lock and the slot has no live address space.
+    unsafe { ADDRESS_SPACES[slot] = Some(space) };
+    Ok(())
+}
+
+fn user_page_permissions(kind: Kind) -> Permissions {
+    Permissions {
+        user: true,
+        writable: kind == Kind::UserData,
+        executable: kind == Kind::UserText,
+        device: false,
+    }
+}
+
+/// Transfer a freshly allocated page lease into the process address-space object.
+fn map_managed_user_page_locked(
+    slot: usize,
+    virtual_address: u64,
+    lease: FrameLease,
+    kind: Kind,
+) -> Result<(), ()> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err(());
+    }
+    let permissions = user_page_permissions(kind);
+    #[cfg(target_arch = "aarch64")]
+    return with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+        let mut backend = Aarch64PageTableBackend::new(pool, state);
+        // SAFETY: caller holds the kernel lock; address-space slot ownership is stable.
+        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+            return Err(());
+        };
+        space
+            .map_page(&mut backend, virtual_address, lease, permissions)
+            .map_err(|_| ())
+    });
+    #[cfg(target_arch = "arm")]
+    with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+        let mut backend = Armv7PageTableBackend::new(pool, state);
+        // SAFETY: caller holds the kernel lock; address-space slot ownership is stable.
+        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+            return Err(());
+        };
+        space
+            .map_page(&mut backend, virtual_address, lease, permissions)
+            .map_err(|_| ())
+    })
+}
+
+fn unmap_managed_user_page_locked(slot: usize, virtual_address: u64) -> Result<u64, ()> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err(());
+    }
+    #[cfg(target_arch = "aarch64")]
+    return with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+        let mut backend = Aarch64PageTableBackend::new(pool, state);
+        // SAFETY: caller holds the kernel lock.
+        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+            return Err(());
+        };
+        let physical = space
+            .translate(&backend, virtual_address)
+            .map_err(|_| ())?;
+        space
+            .unmap_page(&mut backend, virtual_address)
+            .map_err(|_| ())?;
+        Ok(physical & !(PAGE - 1))
+    });
+    #[cfg(target_arch = "arm")]
+    with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+        let mut backend = Armv7PageTableBackend::new(pool, state);
+        // SAFETY: caller holds the kernel lock.
+        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+            return Err(());
+        };
+        let physical = space
+            .translate(&backend, virtual_address)
+            .map_err(|_| ())?;
+        space
+            .unmap_page(&mut backend, virtual_address)
+            .map_err(|_| ())?;
+        Ok(physical & !(PAGE - 1))
+    })
+}
+
+fn protect_managed_user_page_locked(
+    slot: usize,
+    virtual_address: u64,
+    kind: Kind,
+) -> Result<(), ()> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err(());
+    }
+    let permissions = user_page_permissions(kind);
+    #[cfg(target_arch = "aarch64")]
+    return with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+        let mut backend = Aarch64PageTableBackend::new(pool, state);
+        // SAFETY: caller holds the kernel lock.
+        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+            return Err(());
+        };
+        space
+            .protect_page(&mut backend, virtual_address, permissions)
+            .map_err(|_| ())
+    });
+    #[cfg(target_arch = "arm")]
+    with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+        let mut backend = Armv7PageTableBackend::new(pool, state);
+        // SAFETY: caller holds the kernel lock.
+        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+            return Err(());
+        };
+        space
+            .protect_page(&mut backend, virtual_address, permissions)
+            .map_err(|_| ())
+    })
+}
+
+fn destroy_user_address_space_locked(slot: usize) -> Result<(), ()> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err(());
+    }
+    // SAFETY: caller holds the kernel lock and has stopped the process from running.
+    let Some(mut space) = (unsafe { ADDRESS_SPACES[slot].take() }) else {
+        return Ok(());
+    };
+    #[cfg(target_arch = "aarch64")]
+    return with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+        let mut backend = Aarch64PageTableBackend::new(pool, state);
+        space.destroy(&mut backend).map_err(|_| ())
+    });
+    #[cfg(target_arch = "arm")]
+    with_frames(|pool| {
+        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+        let mut backend = Armv7PageTableBackend::new(pool, state);
+        space.destroy(&mut backend).map_err(|_| ())
+    })
+}
+
 pub fn psci_conduit() -> PsciConduit {
     // SAFETY: written once during single-threaded boot.
     unsafe { PSCI }
