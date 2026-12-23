@@ -22,17 +22,26 @@ struct TableRecord {
     run: FrameRunLease,
 }
 
-pub struct Armv7PageTableBackend<'pool, 'memory> {
-    frames: &'pool mut FramePool<'memory>,
+pub struct Armv7PageTableState {
     tables: [Option<TableRecord>; MAX_MANAGED_TABLES],
 }
 
-impl<'pool, 'memory> Armv7PageTableBackend<'pool, 'memory> {
-    pub fn new(frames: &'pool mut FramePool<'memory>) -> Self {
+impl Armv7PageTableState {
+    pub const fn new() -> Self {
         Self {
-            frames,
             tables: [None; MAX_MANAGED_TABLES],
         }
+    }
+}
+
+pub struct Armv7PageTableBackend<'pool, 'memory, 'state> {
+    frames: &'pool mut FramePool<'memory>,
+    state: &'state mut Armv7PageTableState,
+}
+
+impl<'pool, 'memory, 'state> Armv7PageTableBackend<'pool, 'memory, 'state> {
+    pub fn new(frames: &'pool mut FramePool<'memory>, state: &'state mut Armv7PageTableState) -> Self {
+        Self { frames, state }
     }
 
     fn table_ptr(physical: u64) -> *mut u32 {
@@ -40,7 +49,7 @@ impl<'pool, 'memory> Armv7PageTableBackend<'pool, 'memory> {
     }
 
     fn record_slot(&self, owner: u64, level: usize, physical: u64) -> Option<usize> {
-        self.tables.iter().position(|record| {
+        self.state.tables.iter().position(|record| {
             record.is_some_and(|known| {
                 known.owner == owner && known.level == level && known.run.base == physical
             })
@@ -76,7 +85,7 @@ impl<'pool, 'memory> Armv7PageTableBackend<'pool, 'memory> {
     }
 }
 
-impl PageTableBackend for Armv7PageTableBackend<'_, '_> {
+impl PageTableBackend for Armv7PageTableBackend<'_, '_, '_> {
     fn allocate_table(&mut self, owner: u64, level: usize) -> Option<u64> {
         let slot = self.tables.iter().position(Option::is_none)?;
         let (count, alignment_pages) = match level {
