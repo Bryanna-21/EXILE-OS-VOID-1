@@ -1544,6 +1544,21 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
             frame_pointer,
             ready_pc,
         );
+        let owner = unsafe { PROCESS_IDS[slot] };
+        let (lease_count, lease_addresses) = with_frames(|pool| {
+            let mut addresses = [0u64; 64];
+            let count = pool.owner_lease_addresses(owner, &mut addresses);
+            (count, addresses)
+        });
+        let stack_end = stack_base + (STACK_FRAMES as u64) * PAGE;
+        for address in &lease_addresses[..lease_count] {
+            kprintln!(
+                "ELF lease: slot={} pa={:#x} overlaps_stack={}",
+                slot,
+                address,
+                *address >= stack_base && *address < stack_end,
+            );
+        }
         Some(slot)
     })
 }
