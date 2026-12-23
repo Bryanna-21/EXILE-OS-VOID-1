@@ -7,6 +7,7 @@
 //! No table is published until its backing frame has been allocated and zeroed.
 
 use crate::frame_pool::FrameLease;
+use core::mem::MaybeUninit;
 
 pub const MAX_ADDRESS_SPACE_MAPPINGS: usize = 512;
 pub const MAX_PAGE_TABLE_LEVELS: usize = 3;
@@ -109,12 +110,31 @@ pub struct AddressSpace {
 }
 
 impl AddressSpace {
+    /// Convenience constructor for host tests and callers with a sufficiently large stack.
+    /// Kernel runtime code should use `create_in_place` with heap-backed metadata.
     pub fn create<B: PageTableBackend>(
         backend: &mut B,
         id: u64,
         shifts: &[u8],
         entries: &[usize],
     ) -> Result<Self, AddressSpaceError> {
+        let mut storage = MaybeUninit::<Self>::uninit();
+        Self::create_in_place(&mut storage, backend, id, shifts, entries)?;
+        // SAFETY: create_in_place initializes every field before returning Ok.
+        Ok(unsafe { storage.assume_init() })
+    }
+
+    /// Initialize address-space metadata directly in caller-provided storage.
+    ///
+    /// This avoids constructing the large 512-entry mapping array as a temporary
+    /// on small kernel stacks.
+    pub fn create_in_place<B: PageTableBackend>(
+        storage: &mut MaybeUninit<Self>,
+        backend: &mut B,
+        id: u64,
+        shifts: &[u8],
+        entries: &[usize],
+    ) -> Result<(), AddressSpaceError> {
         if id == 0
             || shifts.is_empty()
             || shifts.len() > MAX_PAGE_TABLE_LEVELS
@@ -142,17 +162,26 @@ impl AddressSpace {
         let root = backend
             .allocate_table(id, 0)
             .ok_or(AddressSpaceError::TableExhausted)?;
-        Ok(Self {
-            id,
-            root,
-            shifts: saved_shifts,
-            entries: saved_entries,
-            levels: shifts.len(),
-            address_bits,
-            mappings: [None; MAX_ADDRESS_SPACE_MAPPINGS],
-            mapping_count: 0,
-            live: true,
-        })
+
+        let destination = storage.as_mut_ptr();
+        // SAFETY: storage is exclusively borrowed MaybeUninit<Self>; every field is
+        // initialized below before the caller may assume the value is initialized.
+        unsafe {
+            core::ptr::addr_of_mut!((*destination).id).write(id);
+            core::ptr::addr_of_mut!((*destination).root).write(root);
+            core::ptr::addr_of_mut!((*destination).shifts).write(saved_shifts);
+            core::ptr::addr_of_mut!((*destination).entries).write(saved_entries);
+            core::ptr::addr_of_mut!((*destination).levels).write(shifts.len());
+            core::ptr::addr_of_mut!((*destination).address_bits).write(address_bits);
+            let mappings = core::ptr::addr_of_mut!((*destination).mappings)
+                .cast::<Option<Mapping>>();
+            for index in 0..MAX_ADDRESS_SPACE_MAPPINGS {
+                mappings.add(index).write(None);
+            }
+            core::ptr::addr_of_mut!((*destination).mapping_count).write(0);
+            core::ptr::addr_of_mut!((*destination).live).write(true);
+        }
+        Ok(())
     }
 
     pub const fn id(&self) -> u64 {
