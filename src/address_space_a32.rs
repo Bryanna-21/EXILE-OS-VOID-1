@@ -40,7 +40,10 @@ pub struct Armv7PageTableBackend<'pool, 'memory, 'state> {
 }
 
 impl<'pool, 'memory, 'state> Armv7PageTableBackend<'pool, 'memory, 'state> {
-    pub fn new(frames: &'pool mut FramePool<'memory>, state: &'state mut Armv7PageTableState) -> Self {
+    pub fn new(
+        frames: &'pool mut FramePool<'memory>,
+        state: &'state mut Armv7PageTableState,
+    ) -> Self {
         Self { frames, state }
     }
 
