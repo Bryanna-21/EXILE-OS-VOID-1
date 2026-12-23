@@ -278,6 +278,7 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         layout.size(),
         unsafe { KSTACKS[slot] },
     );
+    log_user_frame_stage(slot, "after-metadata-allocation");
     #[cfg(target_arch = "aarch64")]
     let created = with_frames(|pool| -> Result<(), ()> {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
@@ -293,11 +294,13 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
             &[512, 512, 512],
         )
         .map_err(|_| ())?;
+        log_user_frame_stage(slot, "after-create-in-place");
         let space = unsafe { &mut *pointer };
         if arch::seed_user_address_space(slot, space.root_physical()).is_err() {
             space.destroy(&mut backend).map_err(|_| ())?;
             return Err(());
         }
+        log_user_frame_stage(slot, "after-seed-root");
         Ok(())
     });
     #[cfg(target_arch = "arm")]
