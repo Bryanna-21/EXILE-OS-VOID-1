@@ -1,7 +1,7 @@
 # K2 — Memory Management and Address-Space Integration
 
-**Branch:** `kernel/k2-final-architecture-integration`  
-**Base:** `f0fefcbf1b4b9c551e9b70cb1fb46ee87acc3c37`  
+**Branch:** `kernel/k2-address-space-completion`  
+**Base:** `1dd4bef2f91e30a82ff2a6264faeeee2c3decf49`  
 **Status:** In progress; K2 is not complete.
 
 ## Reused baseline
@@ -48,6 +48,13 @@ A reusable general-purpose address-space object is still not complete. General c
 
 QEMU validation is required before treating the architecture fixups as accepted. The self-test does not establish physical-device qualification.
 
+
+## Reusable address-space engine — implementation status
+
+The continuation branch adds `src/address_space.rs`, an allocation-free address-space engine with a backend contract for architecture table descriptors, managed table-frame allocation, frame-lease validation/cloning/release, and TLB invalidation. It supports configurable level geometry (three levels for AArch64 and two levels for ARMv7-A), page map/translate/protect/unmap, shared-frame lease cloning, transactional contiguous-range mapping, rollback of newly allocated intermediate tables, and bottom-up reclamation of empty tables.
+
+Host tests exercise mapping, translation, permission changes, shared lease lifetime, duplicate/stale-owner rejection, table exhaustion rollback, and table reclamation. The current tests use a test backend. **The engine is not yet connected to the live AArch64 or ARMv7-A MMU backend or process/ELF lifecycle.** It therefore does not yet replace the fixed per-slot roots and architecture-specific ELF-window routines described above, and must not be treated as production hardware page-table integration.
+
 ## Kernel heap
 
 PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 16 managed frames after the frame pool is initialized, avoiding growth of the ARMv7 boot image's statically linked BSS. Allocation is single-CPU serialized; SMP remains disabled and the heap is not claimed to be SMP-safe. Existing heap tests cover alignment, splitting, coalescing, reuse, and exhaustion. General allocation interfaces must continue to document ownership and failure behavior.
@@ -69,10 +76,10 @@ PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 
 
 ## Remaining K2 completion gates
 
-1. Finish a reusable address-space abstraction with create, map/unmap, permission update, shared-frame lease mapping, rollback, and destruction integrated into process and ELF teardown.
-2. Generalize page-table allocation beyond the single per-process ELF leaf table, including ownership tracking and reclamation of empty intermediate tables.
+1. Connect the new reusable address-space engine to real AArch64 and ARMv7-A page-table backends, then integrate create/map/unmap/protect/shared mappings and destruction into process and ELF teardown. The current engine is host-tested but has no live hardware backend.
+2. Replace the fixed per-slot roots and upper-level tables with managed-frame-backed architecture page-table trees. Validate descriptor alignment/attributes, TLB ordering, root activation, and safe reclamation on both architectures.
 3. Replace conservative block quarantine with granular mappings so supported usable RAM pages can be mapped without exposing reserved or absent memory.
 4. Add stronger architecture tests for page-table allocation exhaustion/recovery, map/unmap/remap cycles, address-space destruction, shared-frame lifetime, cross-page and partial-copy faults, and repeated process teardown.
 5. Pass formatting, lint, all host tests, AArch64 build/QEMU, ARMv7-A build/QEMU, Zig userspace, and every repository CI workflow on the final branch commit.
 
-**K2 is not complete.** The work above is a substantive integration step, but it does not satisfy the completion criteria until every remaining gate is implemented and validated. No PR is opened and nothing is merged while those gates remain outstanding.
+**K2 is not complete.** The new address-space engine is a tested implementation slice, but it is not connected to the live architecture page tables or process lifecycle. The remaining gates must be implemented and validated before K2 can be called complete.
