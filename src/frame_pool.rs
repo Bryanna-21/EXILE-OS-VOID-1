@@ -628,6 +628,26 @@ mod tests {
     }
 
     #[test]
+    fn contiguous_free_rejects_a_lease_anywhere_inside_the_range() {
+        let mut bits = [0u64; 1];
+        let mut leases = FrameLeaseStore::new();
+        let mut pool = FramePool::new(&mut bits, &mut leases, 0x1000, 8, &[(0x1000, 8 * PAGE)])
+            .unwrap();
+        let first = pool.alloc_contig(1).unwrap();
+        let owned = pool.alloc_owned(7).unwrap();
+        let tail = pool.alloc_contig(2).unwrap();
+        assert_eq!(first, 0x1000);
+        assert_eq!(owned.address, 0x2000);
+        assert_eq!(tail, 0x3000);
+        assert_eq!(pool.free_contig(first, 4), Err(PoolError::Owned));
+        assert_eq!(pool.free_frames(), 4);
+        pool.release_lease(7, owned).unwrap();
+        pool.free_contig(first, 1).unwrap();
+        pool.free_contig(tail, 2).unwrap();
+        assert_eq!(pool.free_frames(), 8);
+    }
+
+    #[test]
     fn frame_leases_enforce_owner_and_reclaim_only_after_last_release() {
         let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
