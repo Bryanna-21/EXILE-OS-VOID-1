@@ -3,10 +3,10 @@ use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use nebula_core::address_space::{AddressSpace, AddressSpaceError, Permissions};
-#[cfg(target_arch = "aarch64")]
-use nebula_core::address_space_a64::Aarch64PageTableBackend;
 #[cfg(target_arch = "arm")]
 use nebula_core::address_space_a32::Armv7PageTableBackend;
+#[cfg(target_arch = "aarch64")]
+use nebula_core::address_space_a64::Aarch64PageTableBackend;
 use nebula_core::boot::{
     AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel, MemoryHandoff, RegionKind,
 };
@@ -707,8 +707,7 @@ fn managed_page_table_backend_self_test() {
         #[cfg(target_arch = "arm")]
         {
             let mut backend = Armv7PageTableBackend::new(pool);
-            let mut space =
-                AddressSpace::create(&mut backend, OWNER, &[20, 12], &[4096, 256])?;
+            let mut space = AddressSpace::create(&mut backend, OWNER, &[20, 12], &[4096, 256])?;
             space.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
             if space.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
                 return Err(AddressSpaceError::InvalidDescriptor);
