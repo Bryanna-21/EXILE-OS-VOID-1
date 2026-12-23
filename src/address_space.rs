@@ -195,6 +195,13 @@ impl AddressSpace {
         self.mapping_count
     }
 
+    /// Return the owner-bound frame lease recorded for an exact mapped page.
+    /// The caller must keep the owning address space alive while using the lease.
+    pub fn mapping_lease(&self, virtual_address: u64) -> Option<FrameLease> {
+        self.mapping_slot(virtual_address)
+            .and_then(|slot| self.mappings[slot].map(|mapping| mapping.lease))
+    }
+
     fn index(&self, level: usize, address: u64) -> usize {
         let bits = self.entries[level].trailing_zeros();
         ((address >> self.shifts[level]) & ((1u64 << bits) - 1)) as usize
