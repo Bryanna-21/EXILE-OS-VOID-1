@@ -343,10 +343,10 @@ impl<'a> FramePool<'a> {
         }
         let base = self.allocator.alloc_contig_aligned(count, alignment_pages)?;
         let mut leases = [None; 4];
-        for (index, item) in leases.iter_mut().take(count).enumerate() {
-            let address = base.checked_add(index as u64 * PAGE)?;
+        for index in 0..count {
+            let address = base + index as u64 * PAGE;
             match self.allocate_lease_slot(address, owner) {
-                Some(lease) => *item = Some(lease),
+                Some(lease) => leases[index] = Some(lease),
                 None => {
                     for lease in leases.iter().flatten().copied() {
                         if let Ok((slot, _)) = self.lease_slot(lease.token, lease.address) {
