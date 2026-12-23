@@ -1,6 +1,8 @@
 //! Architecture-independent kernel: boot, threads, processes, traps and syscalls.
 use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
+use core::alloc::Layout;
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use nebula_core::address_space::{AddressSpace, AddressSpaceError, Permissions};
 #[cfg(target_arch = "arm")]
@@ -69,7 +71,7 @@ pub enum Event {
 }
 
 static mut SCHED: Scheduler = Scheduler::new();
-static mut ADDRESS_SPACES: [Option<AddressSpace>; MAX_THREADS] = [const { None }; MAX_THREADS];
+static mut ADDRESS_SPACES: [*mut AddressSpace; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
 static mut PENDING_ADDRESS_SPACE_RELEASE: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut FRAMES: Option<FramePool<'static>> = None;
 #[cfg(target_arch = "arm")]
