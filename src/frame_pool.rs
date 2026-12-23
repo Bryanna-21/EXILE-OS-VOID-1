@@ -486,7 +486,7 @@ impl<'a> FramePool<'a> {
 
     /// Release only frames that belong to a usable bank and were not reserved by boot.
     pub fn free_contig(&mut self, addr: u64, count: usize) -> Result<(), PoolError> {
-        let (start, end) = self.indices(addr, count)?;
+        self.indices(addr, count)?;
         let span = (count as u64)
             .checked_mul(PAGE)
             .ok_or(PoolError::Frame(FrameError::OutOfRange))?;
