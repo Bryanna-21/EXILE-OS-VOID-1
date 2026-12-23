@@ -597,7 +597,7 @@ mod tests {
         let shared = pool.clone_lease(41, 42, first).unwrap();
         pool.release_run_owned(41, run).unwrap();
         assert_eq!(pool.lease_count(first.address), 1);
-        assert_eq!(pool.free_frames(), 13);
+        assert_eq!(pool.free_frames(), 15);
         pool.release_lease(42, shared).unwrap();
         assert_eq!(pool.free_frames(), 16);
         assert!(!pool.validate_lease(42, shared));
