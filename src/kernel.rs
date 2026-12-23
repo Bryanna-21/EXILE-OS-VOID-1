@@ -335,11 +335,10 @@ fn map_managed_user_page_locked(
         let mut backend = Aarch64PageTableBackend::new(pool, state);
         // SAFETY: caller holds the kernel lock; address-space slot ownership is stable.
         let pointer = unsafe { ADDRESS_SPACES[slot] };
-        if pointer.is_null() { return Err(()); }
-        let space = unsafe { &mut *pointer };
+        if pointer.is_null() {
             return Err(());
-        };
-        space
+        }
+        unsafe { &mut *pointer }
             .map_page(&mut backend, virtual_address, lease, permissions)
             .map_err(|_| ())
     });
@@ -348,10 +347,11 @@ fn map_managed_user_page_locked(
         let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
         let mut backend = Armv7PageTableBackend::new(pool, state);
         // SAFETY: caller holds the kernel lock; address-space slot ownership is stable.
-        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
             return Err(());
-        };
-        space
+        }
+        unsafe { &mut *pointer }
             .map_page(&mut backend, virtual_address, lease, permissions)
             .map_err(|_| ())
     })
@@ -366,9 +366,11 @@ fn unmap_managed_user_page_locked(slot: usize, virtual_address: u64) -> Result<u
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
         let mut backend = Aarch64PageTableBackend::new(pool, state);
         // SAFETY: caller holds the kernel lock.
-        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
             return Err(());
-        };
+        }
+        let space = unsafe { &mut *pointer };
         let physical = space.translate(&backend, virtual_address).map_err(|_| ())?;
         space
             .unmap_page(&mut backend, virtual_address)
@@ -380,12 +382,12 @@ fn unmap_managed_user_page_locked(slot: usize, virtual_address: u64) -> Result<u
         let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
         let mut backend = Armv7PageTableBackend::new(pool, state);
         // SAFETY: caller holds the kernel lock.
-        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
             return Err(());
-        };
-        let physical = space
-            .translate(&backend, virtual_address)
-            .map_err(|_| ())?;
+        }
+        let space = unsafe { &mut *pointer };
+        let physical = space.translate(&backend, virtual_address).map_err(|_| ())?;
         space
             .unmap_page(&mut backend, virtual_address)
             .map_err(|_| ())?;
@@ -407,10 +409,11 @@ fn protect_managed_user_page_locked(
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
         let mut backend = Aarch64PageTableBackend::new(pool, state);
         // SAFETY: caller holds the kernel lock.
-        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
             return Err(());
-        };
-        space
+        }
+        unsafe { &mut *pointer }
             .protect_page(&mut backend, virtual_address, permissions)
             .map_err(|_| ())
     });
@@ -419,10 +422,11 @@ fn protect_managed_user_page_locked(
         let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
         let mut backend = Armv7PageTableBackend::new(pool, state);
         // SAFETY: caller holds the kernel lock.
-        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
             return Err(());
-        };
-        space
+        }
+        unsafe { &mut *pointer }
             .protect_page(&mut backend, virtual_address, permissions)
             .map_err(|_| ())
     })
