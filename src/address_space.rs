@@ -743,7 +743,9 @@ mod tests {
         let mut space =
             AddressSpace::create(&mut backend, 32, &[30, 21, 12], &[512, 512, 512]).unwrap();
         let existing = backend.add_lease(32, 0x12000, 33);
-        space.map_page(&mut backend, 0x4000_2000, existing, USER_RW).unwrap();
+        space
+            .map_page(&mut backend, 0x4000_2000, existing, USER_RW)
+            .unwrap();
         let first = backend.add_lease(32, 0x13000, 34);
         let colliding = backend.add_lease(32, 0x14000, 35);
         assert_eq!(
@@ -757,11 +759,13 @@ mod tests {
             Err(AddressSpaceError::AlreadyMapped)
         );
         assert_eq!(space.mapping_count(), 1);
-        assert_eq!(space.translate(&backend, 0x4000_1000), Err(AddressSpaceError::NotMapped));
+        assert_eq!(
+            space.translate(&backend, 0x4000_1000),
+            Err(AddressSpaceError::NotMapped)
+        );
         assert_eq!(space.translate(&backend, 0x4000_2000), Ok(0x12000));
         assert!(!backend.validate_lease(32, first));
         assert!(backend.validate_lease(32, colliding));
         space.destroy(&mut backend).unwrap();
     }
-
 }
