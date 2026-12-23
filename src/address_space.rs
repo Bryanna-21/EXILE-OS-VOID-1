@@ -409,3 +409,234 @@ impl AddressSpace {
         Ok(())
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TABLES: usize = 12;
+    const MAX_ENTRIES: usize = 4096;
+
+    struct FakeBackend {
+        tables: [[u64; MAX_ENTRIES]; TABLES],
+        used: [bool; TABLES],
+        leases: [Option<(FrameLease, u64)>; 32],
+        invalidations: usize,
+        table_limit: usize,
+    }
+
+    impl FakeBackend {
+        fn new(table_limit: usize) -> Self {
+            Self {
+                tables: [[0; MAX_ENTRIES]; TABLES],
+                used: [false; TABLES],
+                leases: [None; 32],
+                invalidations: 0,
+                table_limit,
+            }
+        }
+
+        fn add_lease(&mut self, owner: u64, address: u64, token: u64) -> FrameLease {
+            let lease = FrameLease { token, address };
+            let slot = self.leases.iter().position(Option::is_none).unwrap();
+            self.leases[slot] = Some((lease, owner));
+            lease
+        }
+
+        fn table_index(table: u64) -> usize {
+            (table / 0x1000) as usize - 1
+        }
+    }
+
+    impl PageTableBackend for FakeBackend {
+        fn allocate_table(&mut self, _owner: u64, _level: usize) -> Option<u64> {
+            let used = self.used.iter().filter(|&&value| value).count();
+            if used >= self.table_limit {
+                return None;
+            }
+            let slot = self.used.iter().position(|&value| !value)?;
+            self.used[slot] = true;
+            self.tables[slot].fill(0);
+            Some((slot as u64 + 1) * 0x1000)
+        }
+
+        fn release_table(
+            &mut self,
+            _owner: u64,
+            _level: usize,
+            physical: u64,
+        ) -> Result<(), AddressSpaceError> {
+            let slot = Self::table_index(physical);
+            if slot >= TABLES || !self.used[slot] || self.tables[slot].iter().any(|&v| v != 0) {
+                return Err(AddressSpaceError::Backend);
+            }
+            self.used[slot] = false;
+            Ok(())
+        }
+
+        fn read_entry(&self, table: u64, _level: usize, index: usize) -> u64 {
+            self.tables[Self::table_index(table)][index]
+        }
+
+        fn write_entry(&mut self, table: u64, _level: usize, index: usize, value: u64) {
+            self.tables[Self::table_index(table)][index] = value;
+        }
+
+        fn entry_kind(&self, descriptor: u64, _level: usize) -> EntryKind {
+            match descriptor & 3 {
+                0 => EntryKind::Empty,
+                1 => EntryKind::Table,
+                3 => EntryKind::Leaf,
+                _ => EntryKind::Invalid,
+            }
+        }
+
+        fn table_address(&self, descriptor: u64, _level: usize) -> Option<u64> {
+            (descriptor & 3 == 1).then_some(descriptor & !0xfff)
+        }
+
+        fn table_descriptor(
+            &self,
+            physical: u64,
+            _level: usize,
+        ) -> Result<u64, AddressSpaceError> {
+            if !physical.is_multiple_of(0x1000) {
+                return Err(AddressSpaceError::AddressOutOfRange);
+            }
+            Ok(physical | 1)
+        }
+
+        fn leaf_descriptor(
+            &self,
+            physical: u64,
+            _permissions: Permissions,
+        ) -> Result<u64, AddressSpaceError> {
+            if !physical.is_multiple_of(0x1000) {
+                return Err(AddressSpaceError::Unaligned);
+            }
+            Ok(physical | 3)
+        }
+
+        fn leaf_address(&self, descriptor: u64) -> Option<u64> {
+            (descriptor & 3 == 3).then_some(descriptor & !0xfff)
+        }
+
+        fn validate_lease(&self, owner: u64, lease: FrameLease) -> bool {
+            self.leases.iter().flatten().any(|(known, holder)| {
+                *known == lease && *holder == owner
+            })
+        }
+
+        fn clone_lease(
+            &mut self,
+            source_owner: u64,
+            target_owner: u64,
+            lease: FrameLease,
+        ) -> Result<FrameLease, AddressSpaceError> {
+            if !self.validate_lease(source_owner, lease) {
+                return Err(AddressSpaceError::Ownership);
+            }
+            let clone = FrameLease {
+                token: lease.token + 1000,
+                address: lease.address,
+            };
+            let slot = self.leases.iter().position(Option::is_none)
+                .ok_or(AddressSpaceError::TableExhausted)?;
+            self.leases[slot] = Some((clone, target_owner));
+            Ok(clone)
+        }
+
+        fn release_lease(
+            &mut self,
+            owner: u64,
+            lease: FrameLease,
+        ) -> Result<(), AddressSpaceError> {
+            let slot = self.leases.iter().position(|entry| {
+                entry.is_some_and(|(known, holder)| known == lease && holder == owner)
+            }).ok_or(AddressSpaceError::InvalidLease)?;
+            self.leases[slot] = None;
+            Ok(())
+        }
+
+        fn invalidate(&mut self, _virtual_address: u64) {
+            self.invalidations += 1;
+        }
+    }
+
+    const USER_RW: Permissions = Permissions {
+        user: true,
+        writable: true,
+        executable: false,
+        device: false,
+    };
+
+    #[test]
+    fn maps_walks_protects_and_reclaims_empty_hierarchy() {
+        let mut backend = FakeBackend::new(TABLES);
+        let mut space = AddressSpace::create(&mut backend, 7, &[30, 21, 12], &[512, 512, 512]).unwrap();
+        let lease = backend.add_lease(7, 0x8000, 1);
+        space.map_page(&mut backend, 0x4000_1000, lease, USER_RW).unwrap();
+        assert_eq!(space.translate(&backend, 0x4000_1abc), Ok(0x8abc));
+        assert_eq!(space.mapping_count(), 1);
+        space.protect_page(&mut backend, 0x4000_1000, Permissions {
+            writable: false,
+            ..USER_RW
+        }).unwrap();
+        space.unmap_page(&mut backend, 0x4000_1000).unwrap();
+        assert_eq!(space.translate(&backend, 0x4000_1000), Err(AddressSpaceError::NotMapped));
+        assert_eq!(backend.used.iter().filter(|&&v| v).count(), 1);
+        assert!(backend.invalidations >= 3);
+        space.destroy(&mut backend).unwrap();
+        assert_eq!(backend.used.iter().filter(|&&v| v).count(), 0);
+    }
+
+    #[test]
+    fn shared_mapping_clones_and_releases_only_target_lease() {
+        let mut backend = FakeBackend::new(TABLES);
+        let source = backend.add_lease(11, 0x9000, 2);
+        let mut target = AddressSpace::create(&mut backend, 22, &[20, 12], &[4096, 256]).unwrap();
+        target.map_shared_page(&mut backend, 11, source, 0x2000, USER_RW).unwrap();
+        assert_eq!(target.translate(&backend, 0x2fff), Ok(0x9fff));
+        assert!(backend.validate_lease(11, source));
+        target.unmap_page(&mut backend, 0x2000).unwrap();
+        assert!(backend.validate_lease(11, source));
+        target.destroy(&mut backend).unwrap();
+    }
+
+    #[test]
+    fn table_exhaustion_rolls_back_unpublished_path() {
+        let mut backend = FakeBackend::new(2);
+        let mut space = AddressSpace::create(&mut backend, 5, &[30, 21, 12], &[512, 512, 512]).unwrap();
+        let lease = backend.add_lease(5, 0xa000, 3);
+        assert_eq!(
+            space.map_page(&mut backend, 0x4000_0000, lease, USER_RW),
+            Err(AddressSpaceError::TableExhausted)
+        );
+        assert_eq!(space.mapping_count(), 0);
+        assert_eq!(backend.used.iter().filter(|&&v| v).count(), 1);
+        assert_eq!(backend.read_entry(space.root_physical(), 0, 1), 0);
+        assert!(backend.validate_lease(5, lease));
+        space.destroy(&mut backend).unwrap();
+    }
+
+    #[test]
+    fn rejects_duplicate_mapping_and_stale_owner_lease() {
+        let mut backend = FakeBackend::new(TABLES);
+        let mut space = AddressSpace::create(&mut backend, 8, &[20, 12], &[4096, 256]).unwrap();
+        let lease = backend.add_lease(9, 0xb000, 4);
+        assert_eq!(
+            space.map_page(&mut backend, 0x1000, lease, USER_RW),
+            Err(AddressSpaceError::InvalidLease)
+        );
+        let own = backend.add_lease(8, 0xc000, 5);
+        space.map_page(&mut backend, 0x1000, own, USER_RW).unwrap();
+        let duplicate = backend.add_lease(8, 0xd000, 6);
+        assert_eq!(
+            space.map_page(&mut backend, 0x1000, duplicate, USER_RW),
+            Err(AddressSpaceError::AlreadyMapped)
+        );
+        space.destroy(&mut backend).unwrap();
+        assert!(backend.validate_lease(8, duplicate));
+    }
+}
