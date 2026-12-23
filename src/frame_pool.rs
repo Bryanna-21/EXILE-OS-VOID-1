@@ -631,8 +631,8 @@ mod tests {
     fn contiguous_free_rejects_a_lease_anywhere_inside_the_range() {
         let mut bits = [0u64; 1];
         let mut leases = FrameLeaseStore::new();
-        let mut pool = FramePool::new(&mut bits, &mut leases, 0x1000, 8, &[(0x1000, 8 * PAGE)])
-            .unwrap();
+        let mut pool =
+            FramePool::new(&mut bits, &mut leases, 0x1000, 8, &[(0x1000, 8 * PAGE)]).unwrap();
         let first = pool.alloc_contig(1).unwrap();
         let owned = pool.alloc_owned(7).unwrap();
         let tail = pool.alloc_contig(2).unwrap();
