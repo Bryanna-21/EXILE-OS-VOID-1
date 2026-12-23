@@ -255,38 +255,57 @@ pub fn address_space_root(slot: usize) -> Option<u64> {
     }
     // SAFETY: ADDRESS_SPACES is mutated only under the kernel lock/IRQ mask.
     unsafe {
-        ADDRESS_SPACES[slot]
-            .as_ref()
-            .map(AddressSpace::root_physical)
+        let space = ADDRESS_SPACES[slot];
+        (!space.is_null()).then(|| (*space).root_physical())
     }
 }
 
 /// Create a managed address space for an ELF process and seed its root with
 /// this slot's existing kernel mappings before the process can be scheduled.
 fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
-    if slot == 0 || slot >= MAX_THREADS || unsafe { ADDRESS_SPACES[slot].is_some() } {
+    if slot == 0 || slot >= MAX_THREADS || !unsafe { ADDRESS_SPACES[slot].is_null() } {
         return Err(());
     }
+    let layout = Layout::new::<AddressSpace>();
+    // The metadata object is heap-backed; keeping eight 512-entry maps in .bss
+    // would violate the ARMv7-A first-megabyte image constraint.
+    let allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }.ok_or(())?;
+    let pointer = allocation.as_ptr().cast::<AddressSpace>();
     #[cfg(target_arch = "aarch64")]
-    let space = with_frames(|pool| -> Result<AddressSpace, ()> {
+    let created = with_frames(|pool| -> Result<AddressSpace, ()> {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
         let mut backend = Aarch64PageTableBackend::new(pool, state);
         let space = AddressSpace::create(&mut backend, owner, &[30, 21, 12], &[512, 512, 512])
             .map_err(|_| ())?;
         arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
         Ok(space)
-    })?;
+    });
     #[cfg(target_arch = "arm")]
-    let space = with_frames(|pool| -> Result<AddressSpace, ()> {
+    let created = with_frames(|pool| -> Result<AddressSpace, ()> {
         let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
         let mut backend = Armv7PageTableBackend::new(pool, state);
         let space =
             AddressSpace::create(&mut backend, owner, &[20, 12], &[4096, 256]).map_err(|_| ())?;
         arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
         Ok(space)
-    })?;
-    // SAFETY: caller holds the kernel lock and the slot has no live address space.
-    unsafe { ADDRESS_SPACES[slot] = Some(space) };
+    });
+    let space = match created {
+        Ok(space) => space,
+        Err(()) => {
+            // SAFETY: this pointer is a fresh allocation with the matching layout.
+            unsafe {
+                (&mut *(&raw mut KERNEL_HEAP))
+                    .deallocate(allocation, layout)
+                    .unwrap_or_else(|_| fatal("address-space metadata rollback failed"));
+            }
+            return Err(());
+        }
+    };
+    // SAFETY: caller holds the kernel lock and this heap allocation is uniquely owned.
+    unsafe {
+        pointer.write(space);
+        ADDRESS_SPACES[slot] = pointer;
+    }
     Ok(())
 }
 
@@ -315,7 +334,9 @@ fn map_managed_user_page_locked(
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
         let mut backend = Aarch64PageTableBackend::new(pool, state);
         // SAFETY: caller holds the kernel lock; address-space slot ownership is stable.
-        let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() { return Err(()); }
+        let space = unsafe { &mut *pointer };
             return Err(());
         };
         space
@@ -412,21 +433,38 @@ fn destroy_user_address_space_locked(slot: usize) -> Result<(), ()> {
         return Err(());
     }
     // SAFETY: caller holds the kernel lock and has stopped the process from running.
-    let Some(mut space) = (unsafe { ADDRESS_SPACES[slot].take() }) else {
+    let pointer = unsafe { ADDRESS_SPACES[slot] };
+    if pointer.is_null() {
         return Ok(());
-    };
+    }
     #[cfg(target_arch = "aarch64")]
-    return with_frames(|pool| {
+    let result = with_frames(|pool| {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
         let mut backend = Aarch64PageTableBackend::new(pool, state);
-        space.destroy(&mut backend).map_err(|_| ())
+        unsafe { &mut *pointer }
+            .destroy(&mut backend)
+            .map_err(|_| ())
     });
     #[cfg(target_arch = "arm")]
-    with_frames(|pool| {
+    let result = with_frames(|pool| {
         let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
         let mut backend = Armv7PageTableBackend::new(pool, state);
-        space.destroy(&mut backend).map_err(|_| ())
-    })
+        unsafe { &mut *pointer }
+            .destroy(&mut backend)
+            .map_err(|_| ())
+    });
+    if result.is_ok() {
+        // SAFETY: the address space has released its page-table tree and is no longer live.
+        unsafe {
+            ADDRESS_SPACES[slot] = core::ptr::null_mut();
+            core::ptr::drop_in_place(pointer);
+            let allocation = NonNull::new_unchecked(pointer.cast::<u8>());
+            (&mut *(&raw mut KERNEL_HEAP))
+                .deallocate(allocation, Layout::new::<AddressSpace>())
+                .unwrap_or_else(|_| fatal("address-space metadata deallocation failed"));
+        }
+    }
+    result
 }
 
 pub fn psci_conduit() -> PsciConduit {
