@@ -836,7 +836,7 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
     // SAFETY: single-CPU early boot, MMU off, tables not yet visible to hardware.
     unsafe {
         let spaces = &mut *(&raw mut SPACES);
-        for (n, s) in spaces.iter_mut().enumerate() {
+        for s in spaces.iter_mut() {
             s.l1.0[0] = pt::block_desc(0, Kind::Device);
             s.l1.0[1] = pt::table_desc(s.l2.0.as_ptr() as u64);
             s.l1.0[2] = pt::table_desc(s.l2_high.0.as_ptr() as u64);
