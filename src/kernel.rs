@@ -897,9 +897,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         &raw const FRAME_LEASE_STORE as usize,
         &raw const FRAME_LEASE_STORE as usize + core::mem::size_of::<FrameLeaseStore>(),
         &raw const BITMAP as usize,
-        &raw const BITMAP as usize + core::mem::size_of_val(&*(&raw const BITMAP)),
+        &raw const BITMAP as usize + core::mem::size_of::<[u64; BITMAP_WORDS]>(),
         &raw const KSTACKS as usize,
-        &raw const KSTACKS as usize + core::mem::size_of_val(&*(&raw const KSTACKS)),
+        &raw const KSTACKS as usize + core::mem::size_of::<[u64; MAX_THREADS]>(),
     );
     #[cfg(target_arch = "aarch64")]
     kprintln!(
