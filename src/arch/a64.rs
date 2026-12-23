@@ -1,9 +1,9 @@
 //! AArch64 layer: trap frame, MMU with one address space per thread slot, timer, PSCI.
-use nebula_core::frame_pool::{FrameLease, FramePool};
 use crate::kernel::{Event, FaultKind};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
 use nebula_core::fdt::PsciConduit;
+use nebula_core::frame_pool::{FrameLease, FramePool};
 use nebula_core::pt::{self, Kind};
 use nebula_core::sched::MAX_THREADS;
 
