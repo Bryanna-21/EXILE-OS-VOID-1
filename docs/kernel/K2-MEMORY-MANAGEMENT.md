@@ -64,6 +64,17 @@ The current continuation adds two architecture-specific managed-frame backends:
 
 **Important integration boundary:** the backends are implemented but are not yet activated by the live architecture switch path. AArch64 `activate()` and ARMv7-A `activate()` still switch to the legacy static per-slot roots; process and ELF operations still use the fixed ELF-window routines and separate mapping lease arrays. The backend modules deliberately document that TTBR activation and migration are still pending. Do not treat this as completed K2 hardware integration.
 
+## Architecture backend self-test
+
+After the managed frame pool and kernel heap are initialized, the boot path now runs the real architecture backend against a temporary, non-activated address space. Both target builds exercise root allocation, intermediate-table allocation, a user-page mapping, translation with a non-zero page offset, permission change, unmap, bottom-up intermediate-table reclamation, root destruction, and a before/after free-frame count check. Any error or frame leak is fatal to boot.
+
+The QEMU run on commit `c3104a04a436caa8fc00f87ed43ca2715a9e493b` logged:
+
+- AArch64: `managed page tables: allocation, walk, protect, unmap and reclamation PASS`; full Nebula self-test PASS.
+- ARMv7-A: the same managed-page-table PASS marker; full Nebula self-test PASS.
+
+This validates the backend's real managed-frame operations on both QEMU architectures. It does **not** validate switching a running process onto the new root: the self-test intentionally never activates it. The production process/ELF path still uses the legacy static per-slot roots and ELF-window helpers.
+
 ## Kernel heap
 
 PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 16 managed frames after the frame pool is initialized, avoiding growth of the ARMv7 boot image's statically linked BSS. Allocation is single-CPU serialized; SMP remains disabled and the heap is not claimed to be SMP-safe. Existing heap tests cover alignment, splitting, coalescing, reuse, and exhaustion. General allocation interfaces must continue to document ownership and failure behavior.
@@ -82,6 +93,8 @@ PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 
 - Implementation commit `acbb4749a472dcbfc8ca2230a1345b6b3d00f920`: Host checks run **51172682253** passed. Quality run **51172682245**, ARM build/QEMU run **51172682209**, and Zig userspace run **51172682216** did not complete before subsequent commits superseded that SHA.
 - Code commit `8f623ce5f969acbb21352c7b0c813f1d91acbfeb`: Host checks run **51177084649** passed; Quality run **51177084665** passed; ARM build and QEMU run **51177067152** passed, including both architecture boots and the full QEMU acceptance matrix; Zig userspace U1 run **51177066899** passed on AArch64 and ARMv7-A.
 - Validation references are commit-specific. A later code or documentation commit must have its own complete workflow results before it can be called green.
+
+- Final validation for code commit `c3104a04a436caa8fc00f87ed43ca2715a9e493b`: Host checks run **51315242816** passed (58 core tests and 27 integration tests; formatting and Clippy passed); Quality run **51315243125** passed; Zig userspace U1 run **51315242815** passed on AArch64 and ARMv7-A; ARM build and QEMU run **51315242752** passed, including both architecture builds, both managed-page-table boot self-tests, and the complete QEMU acceptance matrix (38/38 per matrix configuration).
 
 ## Remaining K2 completion gates
 
