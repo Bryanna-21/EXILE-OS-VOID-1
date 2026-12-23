@@ -1628,7 +1628,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 // A faulting process is terminated; retain architectural fault details for
                 // unexpected translation/access faults during address-space integration.
                 let id = sched().current;
-                if kind == FaultKind::Other {
+                if matches!(kind, FaultKind::Other | FaultKind::PermExec) {
                     kprintln!(
                         "user fault detail: slot={} pid={:#x} root={:#x}",
                         id,
