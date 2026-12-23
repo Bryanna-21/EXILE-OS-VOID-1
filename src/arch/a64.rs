@@ -86,7 +86,9 @@ impl Frame {
             None => self.spsr = 0x5, // EL1h, interrupts enabled
         }
     }
-    pub fn program_counter(&self) -> u64 { self.elr }
+    pub fn program_counter(&self) -> u64 {
+        self.elr
+    }
     pub fn syscall_args(&self) -> (u64, u64, u64) {
         (self.x[8], self.x[0], self.x[1])
     }
