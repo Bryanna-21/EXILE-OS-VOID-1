@@ -1112,6 +1112,161 @@ fn defer_release_user_image_locked(slot: usize) {
     }
 }
 
+/// Exercise the real architecture user-copy fixups against a managed test address space.
+/// IRQs remain masked while its TTBR is active so the supervisor cannot be preempted onto
+/// another root. The test deliberately leaves one virtual page absent to qualify fault
+/// positions at the first, middle, and final byte of a copy.
+pub fn run_user_copy_matrix_test() -> bool {
+    locked(|| {
+        const SLOT: usize = 1;
+        const OWNER: u64 = u64::MAX - 7;
+        let base = elf::USER_MIN;
+        if !unsafe { ADDRESS_SPACES[SLOT].is_null() } {
+            return false;
+        }
+        if create_user_address_space_locked(SLOT, OWNER).is_err() {
+            return false;
+        }
+
+        let map_test_page = |virtual_address: u64, prefix: &[u8]| -> Option<u64> {
+            let lease = frames().alloc_owned(OWNER)?;
+            // SAFETY: this lease uniquely owns a managed, identity-mapped physical page.
+            unsafe {
+                core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize);
+                if !prefix.is_empty() {
+                    core::ptr::copy_nonoverlapping(
+                        prefix.as_ptr(),
+                        (lease.address as usize as *mut u8).add(PAGE as usize - prefix.len()),
+                        prefix.len(),
+                    );
+                }
+            }
+            if map_managed_user_page_locked(SLOT, virtual_address, lease, Kind::UserData).is_err() {
+                if frames().release_lease(OWNER, lease).is_err() {
+                    fatal("user-copy matrix lease rollback failed");
+                }
+                return None;
+            }
+            Some(lease.address)
+        };
+
+        let first = match map_test_page(base, &[0x11, 0x22]) {
+            Some(frame) => frame,
+            None => {
+                if destroy_user_address_space_locked(SLOT).is_err() {
+                    fatal("user-copy matrix address-space rollback failed");
+                }
+                return false;
+            }
+        };
+        if map_test_page(base + 2 * PAGE, &[]).is_none() {
+            if destroy_user_address_space_locked(SLOT).is_err() {
+                fatal("user-copy matrix address-space rollback failed");
+            }
+            return false;
+        }
+
+        let mut ok = true;
+        arch::activate(SLOT);
+        unsafe { ACTIVE_SPACE = SLOT };
+
+        // First byte faults: no byte may be reported as copied.
+        let mut first_fault = [0u8; 3];
+        let first_read = unsafe {
+            arch::copy_from_user(first_fault.as_mut_ptr(), (base + PAGE) as usize as *const u8, 3)
+        };
+        ok &= first_read == 0;
+
+        // The fault is at byte 2 of 3 (middle position); only the prefix is returned.
+        let mut middle_fault = [0u8; 3];
+        let middle_read = unsafe {
+            arch::copy_from_user(
+                middle_fault.as_mut_ptr(),
+                (base + PAGE - 1) as usize as *const u8,
+                3,
+            )
+        };
+        ok &= middle_read == 1 && middle_fault[0] == 0x22;
+
+        // The fault is at byte 3 of 3 (final position).
+        let mut final_fault = [0u8; 3];
+        let final_read = unsafe {
+            arch::copy_from_user(
+                final_fault.as_mut_ptr(),
+                (base + PAGE - 2) as usize as *const u8,
+                3,
+            )
+        };
+        ok &= final_read == 2 && final_fault[..2] == [0x11, 0x22];
+
+        // Add the middle page temporarily to qualify a successful cross-page copy.
+        let middle_frame = map_test_page(base + PAGE, &[0x33, 0x44]);
+        if let Some(middle_frame) = middle_frame {
+            let mut cross_page = [0u8; 4];
+            let copied = unsafe {
+                arch::copy_from_user(
+                    cross_page.as_mut_ptr(),
+                    (base + PAGE - 2) as usize as *const u8,
+                    cross_page.len(),
+                )
+            };
+            ok &= copied == 4 && cross_page == [0x11, 0x22, 0x33, 0x44];
+
+            let outgoing = [0xa1, 0xb2, 0xc3, 0xd4];
+            let written = unsafe {
+                arch::copy_to_user(
+                    (base + PAGE - 2) as usize as *mut u8,
+                    outgoing.as_ptr(),
+                    outgoing.len(),
+                )
+            };
+            ok &= written == 4;
+            let observed = unsafe {
+                core::slice::from_raw_parts((middle_frame as usize as *const u8), 2)
+            };
+            ok &= observed == [0xc3, 0xd4];
+
+            let unmapped = unmap_managed_user_page_locked(SLOT, base + PAGE);
+            ok &= unmapped == Some(middle_frame);
+        } else {
+            ok = false;
+        }
+
+        // Write-side first, middle, and final fault positions mirror the read tests.
+        let outgoing = [0x51, 0x62, 0x73];
+        let first_write = unsafe {
+            arch::copy_to_user((base + PAGE) as usize as *mut u8, outgoing.as_ptr(), 3)
+        };
+        let middle_write = unsafe {
+            arch::copy_to_user(
+                (base + PAGE - 1) as usize as *mut u8,
+                outgoing.as_ptr(),
+                3,
+            )
+        };
+        let final_write = unsafe {
+            arch::copy_to_user(
+                (base + PAGE - 2) as usize as *mut u8,
+                outgoing.as_ptr(),
+                3,
+            )
+        };
+        ok &= first_write == 0 && middle_write == 1 && final_write == 2;
+        // SAFETY: first is the still-owned frame backing the mapped first test page.
+        let tail = unsafe {
+            core::slice::from_raw_parts((first as usize as *const u8).add(PAGE as usize - 2), 2)
+        };
+        ok &= tail == [0x51, 0x62];
+
+        arch::activate(0);
+        unsafe { ACTIVE_SPACE = 0 };
+        if destroy_user_address_space_locked(SLOT).is_err() {
+            fatal("user-copy matrix address-space teardown failed");
+        }
+        ok
+    })
+}
+
 /// Map an existing process-owned page into another process with a genuine second
 /// frame lease. The current ABI keeps mappings inside the fixed ELF virtual window.
 pub fn map_shared_user_page(
