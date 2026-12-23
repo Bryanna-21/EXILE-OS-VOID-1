@@ -493,6 +493,27 @@ impl<'a> FramePool<'a> {
         let range_end = addr
             .checked_add(span)
             .ok_or(PoolError::Frame(FrameError::OutOfRange))?;
+        // Walk bank intervals once; adjacent usable banks may jointly cover the range.
+        let mut cursor = addr;
+        while cursor < range_end {
+            let Some(bank) = self
+                .banks
+                .iter()
+                .take(self.bank_count)
+                .find(|bank| bank.start <= cursor && cursor < bank.end)
+            else {
+                return Err(PoolError::NotManaged);
+            };
+            cursor = bank.end.min(range_end);
+        }
+        if self
+            .reserved
+            .iter()
+            .take(self.reserved_count)
+            .any(|range| range.start < range_end && addr < range.end)
+        {
+            return Err(PoolError::Reserved);
+        }
         // Check the bounded lease registry once for the whole range, rather than
         // rescanning all lease slots for every page in a large contiguous release.
         if self.lease_store.active != 0
@@ -504,15 +525,6 @@ impl<'a> FramePool<'a> {
                 .any(|entry| entry.address >= addr && entry.address < range_end)
         {
             return Err(PoolError::Owned);
-        }
-        for index in start..end {
-            let address = self.base + index as u64 * PAGE;
-            if !self.is_managed_page(address) {
-                return Err(PoolError::NotManaged);
-            }
-            if self.is_reserved_page(address) {
-                return Err(PoolError::Reserved);
-            }
         }
         self.allocator.free_contig(addr, count)?;
         Ok(())
