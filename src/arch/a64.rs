@@ -1,5 +1,6 @@
 //! AArch64 layer: trap frame, MMU with one address space per thread slot, timer, PSCI.
 use crate::kernel::{Event, FaultKind};
+use crate::frame_pool::{FrameLease, FramePool};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
 use nebula_core::fdt::PsciConduit;
@@ -63,6 +64,11 @@ pub const MMU_BLOCK_SIZE: u64 = 2 << 20;
 const PAGE: u64 = 4096;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
 const USER_IMAGE_PAGES: usize = 256;
+const MAX_GRANULAR_TABLES: usize = 512;
+const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 31;
+static mut GRANULAR_TABLE_LEASES: [Option<FrameLease>; MAX_GRANULAR_TABLES] =
+    [None; MAX_GRANULAR_TABLES];
+static mut GRANULAR_TABLE_COUNT: usize = 0;
 
 #[repr(C)]
 pub struct Frame {
@@ -690,6 +696,118 @@ fn range_overlaps(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
             .checked_add(len)
             .is_none_or(|region_end| base < region_end && start < end)
     })
+}
+
+/// Allocate a page-table frame only from RAM already reachable through the
+/// current identity map. The first boot granule is fine-mapped; later candidates
+/// must be wholly covered by usable RAM and free of reserved overlays.
+fn allocate_granular_table(
+    pool: &mut FramePool<'_>,
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    safe_start: u64,
+) -> Option<FrameLease> {
+    let first_end = RAM_BASE.checked_add(MMU_BLOCK_SIZE)?;
+    if let Some(lease) = pool.alloc_owned_in_range(GRANULAR_TABLE_OWNER, safe_start, first_end) {
+        return Some(lease);
+    }
+    let aperture_end = RAM_BASE.checked_add(MAX_RAM)?;
+    let mut base = first_end;
+    while base < aperture_end {
+        if range_contains(banks, base, MMU_BLOCK_SIZE)
+            && !range_overlaps(reserved, base, MMU_BLOCK_SIZE)
+            && !(base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < base + MMU_BLOCK_SIZE)
+        {
+            if let Some(lease) = pool.alloc_owned_in_range(
+                GRANULAR_TABLE_OWNER,
+                base,
+                base + MMU_BLOCK_SIZE,
+            ) {
+                return Some(lease);
+            }
+        }
+        base = base.checked_add(MMU_BLOCK_SIZE)?;
+    }
+    None
+}
+
+/// Replace quarantined partial 2-MiB blocks with 4-KiB identity mappings.
+/// Each table is allocated from an already mapped block and its lease is retained
+/// for the lifetime of the kernel page tables.
+pub fn install_granular_ram_mappings(
+    pool: &mut FramePool<'_>,
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    safe_start: u64,
+) -> Result<(usize, usize), &'static str> {
+    let aperture_end = RAM_BASE.checked_add(MAX_RAM).ok_or("RAM aperture overflow")?;
+    let mut tables = 0usize;
+    let mut pages = 0usize;
+    let mut base = RAM_BASE.checked_add(MMU_BLOCK_SIZE).ok_or("RAM block overflow")?;
+    while base < aperture_end {
+        let block_end = base.checked_add(MMU_BLOCK_SIZE).ok_or("RAM block overflow")?;
+        let user_overlap = base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < block_end;
+        if !user_overlap
+            && (!range_contains(banks, base, MMU_BLOCK_SIZE)
+                || range_overlaps(reserved, base, MMU_BLOCK_SIZE))
+        {
+            let mut usable_pages = 0usize;
+            for index in 0..(MMU_BLOCK_SIZE / PAGE) as usize {
+                let physical = base + index as u64 * PAGE;
+                if range_contains(banks, physical, PAGE) && !range_overlaps(reserved, physical, PAGE) {
+                    usable_pages += 1;
+                }
+            }
+            if usable_pages != 0 {
+                if tables == MAX_GRANULAR_TABLES {
+                    return Err("granular RAM page-table capacity exceeded");
+                }
+                let lease = allocate_granular_table(pool, banks, reserved, safe_start)
+                    .ok_or("no mapped RAM available for granular page table")?;
+                let table = lease.address as usize as *mut u64;
+                // SAFETY: lease owns one 4-KiB frame selected from an already mapped range.
+                unsafe {
+                    core::ptr::write_bytes(table.cast::<u8>(), 0, PAGE as usize);
+                    for index in 0..(MMU_BLOCK_SIZE / PAGE) as usize {
+                        let physical = base + index as u64 * PAGE;
+                        if range_contains(banks, physical, PAGE)
+                            && !range_overlaps(reserved, physical, PAGE)
+                        {
+                            core::ptr::write_volatile(table.add(index), pt::page_desc(physical, Kind::Data));
+                        }
+                    }
+                    let leases = &mut *(&raw mut GRANULAR_TABLE_LEASES);
+                    leases[tables] = Some(lease);
+                    let l2_index;
+                    let high;
+                    if base < RAM_BASE + (1 << 30) {
+                        l2_index = ((base - RAM_BASE) / MMU_BLOCK_SIZE) as usize;
+                        high = false;
+                    } else {
+                        l2_index = ((base - (RAM_BASE + (1 << 30))) / MMU_BLOCK_SIZE) as usize;
+                        high = true;
+                    }
+                    let spaces = &mut *(&raw mut SPACES);
+                    for space in spaces.iter_mut() {
+                        let entry = if high { &mut space.l2_high.0[l2_index] } else { &mut space.l2.0[l2_index] };
+                        if *entry != 0 {
+                            return Err("granular RAM mapping conflicts with existing block");
+                        }
+                        *entry = pt::table_desc(lease.address);
+                    }
+                }
+                tables += 1;
+                pages += usable_pages;
+            }
+        }
+        base = block_end;
+    }
+    // SAFETY: all new descriptors are published before any process can run.
+    unsafe {
+        core::arch::asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
+        GRANULAR_TABLE_COUNT = tables;
+    }
+    Ok((tables, pages))
 }
 
 pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, &'static str> {
