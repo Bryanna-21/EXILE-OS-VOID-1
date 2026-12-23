@@ -1,6 +1,7 @@
 //! ARMv7-A layer: trap frame, short-descriptor MMU with one address space per thread
 //! slot, generic timer, PSCI.
 use crate::kernel::{Event, FaultKind};
+use crate::frame_pool::{FrameLease, FramePool};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
 use nebula_core::fdt::PsciConduit;
@@ -74,6 +75,11 @@ const PAGE: u64 = 4096;
 const MIB: u64 = 1 << 20;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
 const USER_IMAGE_PAGES: usize = 256;
+const MAX_GRANULAR_TABLES: usize = 512;
+const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 32;
+static mut GRANULAR_TABLE_LEASES: [Option<FrameLease>; MAX_GRANULAR_TABLES] =
+    [None; MAX_GRANULAR_TABLES];
+static mut GRANULAR_TABLE_COUNT: usize = 0;
 
 #[repr(C)]
 pub struct Frame {
@@ -735,6 +741,105 @@ fn range_overlaps32(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
             .checked_add(len)
             .is_none_or(|region_end| base < region_end && start < end)
     })
+}
+
+/// Allocate a coarse-table frame only from RAM already reachable through the
+/// current identity map. The first boot section is fine-mapped; later candidates
+/// must be wholly covered by usable RAM and free of reserved overlays.
+fn allocate_granular_table(
+    pool: &mut FramePool<'_>,
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    safe_start: u64,
+) -> Option<FrameLease> {
+    let first_end = RAM_BASE.checked_add(MIB)?;
+    if let Some(lease) = pool.alloc_owned_in_range(GRANULAR_TABLE_OWNER, safe_start, first_end) {
+        return Some(lease);
+    }
+    let aperture_end = RAM_BASE.checked_add(MAX_RAM)?;
+    let mut base = first_end;
+    while base < aperture_end {
+        if range_contains32(banks, base, MIB)
+            && !range_overlaps32(reserved, base, MIB)
+            && !(base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < base + MIB)
+        {
+            if let Some(lease) = pool.alloc_owned_in_range(GRANULAR_TABLE_OWNER, base, base + MIB) {
+                return Some(lease);
+            }
+        }
+        base = base.checked_add(MIB)?;
+    }
+    None
+}
+
+/// Replace quarantined partial 1-MiB sections with 4-KiB identity mappings.
+/// Coarse tables are allocated from already mapped sections and their leases are
+/// retained for the lifetime of the kernel page tables.
+pub fn install_granular_ram_mappings(
+    pool: &mut FramePool<'_>,
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    safe_start: u64,
+) -> Result<(usize, usize), &'static str> {
+    let aperture_end = RAM_BASE.checked_add(MAX_RAM).ok_or("RAM aperture overflow")?;
+    let mut tables = 0usize;
+    let mut pages = 0usize;
+    let mut base = RAM_BASE.checked_add(MIB).ok_or("RAM section overflow")?;
+    while base < aperture_end {
+        let section_end = base.checked_add(MIB).ok_or("RAM section overflow")?;
+        let user_overlap = base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < section_end;
+        if !user_overlap
+            && (!range_contains32(banks, base, MIB) || range_overlaps32(reserved, base, MIB))
+        {
+            let mut usable_pages = 0usize;
+            for index in 0..(MIB / PAGE) as usize {
+                let physical = base + index as u64 * PAGE;
+                if range_contains32(banks, physical, PAGE) && !range_overlaps32(reserved, physical, PAGE) {
+                    usable_pages += 1;
+                }
+            }
+            if usable_pages != 0 {
+                if tables == MAX_GRANULAR_TABLES {
+                    return Err("granular RAM coarse-table capacity exceeded");
+                }
+                let lease = allocate_granular_table(pool, banks, reserved, safe_start)
+                    .ok_or("no mapped RAM available for granular coarse table")?;
+                let table = lease.address as usize as *mut u32;
+                // SAFETY: lease owns one 4-KiB frame selected from an already mapped range.
+                unsafe {
+                    core::ptr::write_bytes(table.cast::<u8>(), 0, PAGE as usize);
+                    for index in 0..(MIB / PAGE) as usize {
+                        let physical = base + index as u64 * PAGE;
+                        if range_contains32(banks, physical, PAGE)
+                            && !range_overlaps32(reserved, physical, PAGE)
+                        {
+                            core::ptr::write_volatile(table.add(index), pt32::small_page(physical as u32, Kind::Data));
+                        }
+                    }
+                    let leases = &mut *(&raw mut GRANULAR_TABLE_LEASES);
+                    leases[tables] = Some(lease);
+                    let l1_index = ((base >> 20) & 0xfff) as usize;
+                    let roots = &mut *(&raw mut L1S);
+                    for root in roots.iter_mut() {
+                        if root.0[l1_index] != 0 {
+                            return Err("granular RAM mapping conflicts with existing section");
+                        }
+                        root.0[l1_index] = pt32::table(lease.address as u32);
+                    }
+                }
+                tables += 1;
+                pages += usable_pages;
+            }
+        }
+        base = section_end;
+    }
+    // SAFETY: all new descriptors are published before any process can run.
+    unsafe {
+        core::arch::asm!("dsb ishst", "mcr p15, 0, {zero}, c8, c7, 0", "dsb ish", "isb",
+            zero = in(reg) 0u32, options(nostack));
+        GRANULAR_TABLE_COUNT = tables;
+    }
+    Ok((tables, pages))
 }
 
 pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, &'static str> {
