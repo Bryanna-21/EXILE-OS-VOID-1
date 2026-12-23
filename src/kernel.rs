@@ -2226,9 +2226,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                     );
                     fr.describe();
                 }
-                if USER_DATA_MAPPED[id].swap(false, SeqCst) {
-                    USER_DATA_MAPPED[id].store(false, SeqCst);
-                }
+                USER_DATA_MAPPED[id].store(false, SeqCst);
                 locked(|| defer_release_user_image_locked(id));
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
                 sched().exit_current_zombie();
@@ -2647,9 +2645,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         SYS_EXIT => {
             if from_user {
-                if USER_DATA_MAPPED[s.current].swap(false, SeqCst) {
-                    USER_DATA_MAPPED[s.current].store(false, SeqCst);
-                }
+                USER_DATA_MAPPED[s.current].store(false, SeqCst);
                 locked(|| defer_release_user_image_locked(s.current));
                 let process_id = unsafe { PROCESS_IDS[s.current] };
                 kprintln!(
