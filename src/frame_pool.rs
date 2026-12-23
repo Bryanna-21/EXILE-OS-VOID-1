@@ -561,7 +561,7 @@ mod tests {
         const OWNER: u64 = 0x55;
         let mut bits = [0u64; 128];
         let mut lease_store = FrameLeaseStore::new();
-        let banks = [(0x1000, FRAME_COUNT * PAGE)];
+        let banks = [(0x1000, FRAME_COUNT as u64 * PAGE)];
         let mut pool =
             FramePool::new(&mut bits, &mut lease_store, 0x1000, FRAME_COUNT, &banks).unwrap();
         let mut leases = Vec::with_capacity(MAX_FRAME_LEASES);
@@ -570,15 +570,15 @@ mod tests {
         }
         assert_eq!(pool.free_frames(), MAX_FRAME_LEASES);
         assert!(pool.alloc_owned(OWNER).is_none());
-        assert_eq!(pool.free_frames(), MAX_FRAME_LEASES as u64);
+        assert_eq!(pool.free_frames(), MAX_FRAME_LEASES);
 
         for lease in leases {
             pool.release_lease(OWNER, lease).unwrap();
         }
-        assert_eq!(pool.free_frames(), FRAME_COUNT as u64);
+        assert_eq!(pool.free_frames(), FRAME_COUNT);
         let recovered = pool.alloc_owned(OWNER).expect("lease slot recovered");
         pool.release_lease(OWNER, recovered).unwrap();
-        assert_eq!(pool.free_frames(), FRAME_COUNT as u64);
+        assert_eq!(pool.free_frames(), FRAME_COUNT);
     }
 
     #[test]
