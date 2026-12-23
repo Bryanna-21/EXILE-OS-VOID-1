@@ -1625,8 +1625,18 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
         Event::Syscall => syscall(f, fr, from_user),
         Event::Fault(kind) => {
             if from_user {
-                // A faulting process is terminated; the kernel carries on.
+                // A faulting process is terminated; retain architectural fault details for
+                // unexpected translation/access faults during address-space integration.
                 let id = sched().current;
+                if kind == FaultKind::Other {
+                    kprintln!(
+                        "user fault detail: slot={} pid={:#x} root={:#x}",
+                        id,
+                        unsafe { PROCESS_IDS[id] },
+                        address_space_root(id).unwrap_or(0),
+                    );
+                    fr.describe();
+                }
                 if USER_DATA_MAPPED[id].swap(false, SeqCst) {
                     let _ = arch::map_user_data(id, false);
                 }
