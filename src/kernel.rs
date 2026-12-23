@@ -284,9 +284,7 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         let mut backend = Aarch64PageTableBackend::new(pool, state);
         // SAFETY: allocation has the exact size/alignment of AddressSpace and is
         // exclusively owned until it is published in ADDRESS_SPACES.
-        let destination = unsafe {
-            &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
-        };
+        let destination = unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
         AddressSpace::create_in_place(
             destination,
             &mut backend,
