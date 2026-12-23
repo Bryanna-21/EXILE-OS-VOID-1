@@ -521,7 +521,7 @@ mod tests {
     struct FakeBackend {
         tables: [[u64; MAX_ENTRIES]; TABLES],
         used: [bool; TABLES],
-        leases: [Option<(FrameLease, u64)>; 32],
+        leases: [Option<(FrameLease, u64)>; MAX_ADDRESS_SPACE_MAPPINGS + 1],
         invalidations: usize,
         table_limit: usize,
     }
@@ -531,7 +531,7 @@ mod tests {
             Self {
                 tables: [[0; MAX_ENTRIES]; TABLES],
                 used: [false; TABLES],
-                leases: [None; 32],
+                leases: [None; MAX_ADDRESS_SPACE_MAPPINGS + 1],
                 invalidations: 0,
                 table_limit,
             }
@@ -737,6 +737,53 @@ mod tests {
         assert_eq!(backend.read_entry(space.root_physical(), 0, 1), 0);
         assert!(backend.validate_lease(5, lease));
         space.destroy(&mut backend).unwrap();
+    }
+
+    #[test]
+    fn mapping_metadata_capacity_exhaustion_is_bounded_and_recoverable() {
+        const OWNER: u64 = 77;
+        let mut backend = FakeBackend::new(TABLES);
+        let mut space =
+            AddressSpace::create(&mut backend, OWNER, &[30, 21, 12], &[512, 512, 512]).unwrap();
+        let mut leases = Vec::with_capacity(MAX_ADDRESS_SPACE_MAPPINGS + 1);
+        for index in 0..=MAX_ADDRESS_SPACE_MAPPINGS {
+            leases.push(backend.add_lease(
+                OWNER,
+                0x10000 + index as u64 * 0x1000,
+                index as u64 + 1,
+            ));
+        }
+        for (index, lease) in leases.iter().take(MAX_ADDRESS_SPACE_MAPPINGS).enumerate() {
+            space
+                .map_page(
+                    &mut backend,
+                    0x4000_0000 + index as u64 * 0x1000,
+                    *lease,
+                    USER_RW,
+                )
+                .unwrap();
+        }
+        assert_eq!(space.mapping_count(), MAX_ADDRESS_SPACE_MAPPINGS);
+        assert_eq!(
+            space.map_page(
+                &mut backend,
+                0x4000_0000 + MAX_ADDRESS_SPACE_MAPPINGS as u64 * 0x1000,
+                leases[MAX_ADDRESS_SPACE_MAPPINGS],
+                USER_RW,
+            ),
+            Err(AddressSpaceError::MappingCapacity)
+        );
+        assert!(backend.validate_lease(OWNER, leases[MAX_ADDRESS_SPACE_MAPPINGS]));
+
+        space.destroy(&mut backend).unwrap();
+        for lease in leases.iter().take(MAX_ADDRESS_SPACE_MAPPINGS) {
+            assert!(!backend.validate_lease(OWNER, *lease));
+        }
+        backend
+            .release_lease(OWNER, leases[MAX_ADDRESS_SPACE_MAPPINGS])
+            .unwrap();
+        assert!(backend.leases.iter().all(Option::is_none));
+        assert!(backend.used.iter().all(|used| !used));
     }
 
     #[test]
