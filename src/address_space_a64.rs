@@ -3,7 +3,8 @@
 //! This backend implements the generic address-space engine against real 4-KiB
 //! AArch64 translation-table pages. The caller must hold the kernel's page-table
 //! serialization lock and the allocated RAM must remain identity mapped while
-//! edits are performed. The kernel process switch path activates these managed roots for user processes and retains static roots for kernel threads.
+//! edits are performed. The kernel process switch path activates these managed
+//! roots for user processes and retains static roots for kernel threads.
 use crate::address_space::{AddressSpaceError, EntryKind, PageTableBackend, Permissions};
 use crate::frame_pool::{FrameLease, FramePool};
 use crate::pt;
