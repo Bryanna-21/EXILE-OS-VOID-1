@@ -69,6 +69,7 @@ pub enum Event {
 }
 
 static mut SCHED: Scheduler = Scheduler::new();
+static mut ADDRESS_SPACES: [Option<AddressSpace>; MAX_THREADS] = [const { None }; MAX_THREADS];
 static mut FRAMES: Option<FramePool<'static>> = None;
 #[cfg(target_arch = "arm")]
 static mut ARMV7_PAGE_TABLE_STATE: Armv7PageTableState = Armv7PageTableState::new();
@@ -243,6 +244,16 @@ fn frames() -> &'static mut FramePool<'static> {
 
 pub fn with_frames<R>(f: impl FnOnce(&mut FramePool<'static>) -> R) -> R {
     locked(|| f(frames()))
+}
+
+/// Physical root for a live dynamic process address space, if the slot has one.
+/// Called by the architecture switch path with IRQs masked.
+pub fn address_space_root(slot: usize) -> Option<u64> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return None;
+    }
+    // SAFETY: ADDRESS_SPACES is mutated only under the kernel lock/IRQ mask.
+    unsafe { ADDRESS_SPACES[slot].as_ref().map(AddressSpace::root_physical) }
 }
 
 pub fn psci_conduit() -> PsciConduit {
