@@ -311,6 +311,14 @@ impl<'a> FramePool<'a> {
         Ok(())
     }
 
+    /// Validate that a lease token still names the requested frame and owner.
+    /// This is intentionally read-only so page-table backends can reject stale or
+    /// cross-process ownership before publishing a descriptor.
+    pub fn validate_lease(&self, owner: u64, lease: FrameLease) -> bool {
+        self.lease_slot(lease.token, lease.address)
+            .is_ok_and(|(_, entry)| entry.owner == owner)
+    }
+
     pub fn lease_count(&self, address: u64) -> usize {
         self.lease_store
             .entries
