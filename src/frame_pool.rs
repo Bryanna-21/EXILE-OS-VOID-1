@@ -665,6 +665,32 @@ mod tests {
     }
 
     #[test]
+    fn owned_table_frames_can_be_allocated_only_from_mapped_ranges() {
+        let mut bits = [0; 1];
+        let mut lease_store = FrameLeaseStore::new();
+        let banks = [(0x1000, 8 * PAGE), (0x9000, 8 * PAGE)];
+        let mut pool = FramePool::new(&mut bits, &mut lease_store, 0x1000, 16, &banks).unwrap();
+        pool.reserve(0xa000, PAGE).unwrap();
+
+        let first = pool
+            .alloc_owned_in_range(77, 0x9000, 0x11000)
+            .expect("mapped range should contain a free page");
+        let second = pool
+            .alloc_owned_in_range(77, 0x9000, 0x11000)
+            .expect("mapped range should contain another free page");
+        assert_eq!(first.address, 0x9000);
+        assert_eq!(second.address, 0xb000);
+        assert!(pool.is_managed(first.address));
+        assert!(pool.is_managed(second.address));
+        assert!(!pool.is_reserved(first.address));
+        assert!(!pool.is_reserved(second.address));
+        assert_eq!(pool.alloc_owned_in_range(77, 0x3000, 0x8000), Some(FrameLease {
+            token: pool.alloc_owned_in_range(77, 0x3000, 0x8000).map_or(0, |lease| lease.token),
+            address: 0,
+        }));
+    }
+
+    #[test]
     fn overlapping_banks_are_rejected() {
         let mut bits = [0; 2];
         let mut lease_store = FrameLeaseStore::new();
