@@ -118,8 +118,9 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_, '_> {
         // A table is reclaimable only after every descriptor has been cleared.
         // SAFETY: the record proves this address is a live table frame owned here.
         if level != 0 {
-            let entries =
-                unsafe { core::slice::from_raw_parts(Self::table_ptr(physical), ENTRIES_PER_TABLE) };
+            let entries = unsafe {
+                core::slice::from_raw_parts(Self::table_ptr(physical), ENTRIES_PER_TABLE)
+            };
             if entries.iter().any(|entry| *entry != 0) {
                 return Err(AddressSpaceError::Backend);
             }
