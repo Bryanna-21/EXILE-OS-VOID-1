@@ -15,7 +15,7 @@ disk="$(mktemp)"
 truncate -s 16M "$disk"
 printf 'NEBULA-VIRTIO-BLOCK-OK' | dd of="$disk" bs=1 conv=notrunc status=none
 trap 'rm -f "$log" "$disk"' EXIT
-timeout 90 "${q[@]}" -display none -monitor none \
+if ! timeout 90 "${q[@]}" -display none -monitor none \
   -drive "if=none,format=raw,file=$disk,id=vd0" \
   -device virtio-blk-device,drive=vd0,bus=virtio-mmio-bus.0 \
   -netdev user,id=net0 \
@@ -23,7 +23,15 @@ timeout 90 "${q[@]}" -display none -monitor none \
   -device virtio-gpu-device,bus=virtio-mmio-bus.2 \
   -device virtio-keyboard-device,bus=virtio-mmio-bus.3 \
   -device virtio-mouse-device,bus=virtio-mmio-bus.4 \
-  -serial "file:$log" "$@" || { cat "$log"; echo "QEMU failed or timed out" >&2; exit 1; }
+  -serial "file:$log" "$@"; then
+  mkdir -p "dist/$arch"
+  cp "$log" "dist/$arch/qemu-failure.log"
+  cat "$log"
+  echo "QEMU failed or timed out" >&2
+  exit 1
+fi
+mkdir -p "dist/$arch"
+cp "$log" "dist/$arch/qemu.log"
 cat "$log"
 grep -q "NEBULA-MOBILE SELFTEST: PASS" "$log"
 grep -q "virtio-mmio: Block" "$log"
