@@ -814,6 +814,16 @@ pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'
     Ok(())
 }
 
+/// Read the active TTBR0 root for diagnostics.
+pub fn current_ttbr0() -> u64 {
+    let value: u64;
+    // SAFETY: reading TTBR0_EL1 has no side effects.
+    unsafe {
+        asm!("mrs {0}, ttbr0_el1", out(reg) value, options(nomem, nostack, preserves_flags));
+    }
+    value & pt::ADDR_MASK
+}
+
 /// Diagnostic translation through the established kernel identity map for a slot.
 pub fn debug_page_mapping(slot: usize, virtual_address: u64) -> Option<u64> {
     if slot >= MAX_THREADS || virtual_address < RAM_BASE || virtual_address >= RAM_BASE + (2 << 20)
