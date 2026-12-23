@@ -74,6 +74,7 @@ pub const RETURN_INSN: u32 = 0xe12f_ff1e;
 const PAGE: u64 = 4096;
 const MIB: u64 = 1 << 20;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
+const USER_STACK_BASE: u64 = 0xd000_0000;
 const USER_IMAGE_PAGES: usize = 256;
 const MAX_GRANULAR_TABLES: usize = 512;
 const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 32;
@@ -381,10 +382,6 @@ static mut L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
 static mut USER_L2_PTRS: [*mut L2; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
 
 #[repr(C, align(4096))]
-struct UserStacks([[u8; 4096]; MAX_THREADS]);
-static mut USTACKS: UserStacks = UserStacks([[0; 4096]; MAX_THREADS]);
-
-#[repr(C, align(4096))]
 struct UserDataPages([[u8; 4096]; MAX_THREADS]);
 static mut UDATA: UserDataPages = UserDataPages([[0; 4096]; MAX_THREADS]);
 
@@ -413,9 +410,9 @@ pub fn image_end() -> u64 {
 pub fn user_text() -> (u64, u64) {
     (sym(&raw const __user_start), sym(&raw const __user_end))
 }
-pub fn user_stack(slot: usize) -> (u64, u64) {
-    let base = (&raw const USTACKS) as usize as u64 + slot as u64 * PAGE;
-    (base, base + PAGE)
+/// One-page user stack in a private virtual region; the preceding page is a guard.
+pub fn user_stack(_slot: usize) -> (u64, u64) {
+    (USER_STACK_BASE, USER_STACK_BASE + PAGE)
 }
 pub fn user_data_window() -> (u64, u64) {
     (
@@ -924,7 +921,6 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                     0
                 };
             }
-            let own = user_stack(n).0;
             for (p, entry) in l2.iter_mut().enumerate() {
                 let pa = RAM_BASE + p as u64 * PAGE;
                 if !range_contains32(banks, pa, PAGE)
@@ -940,8 +936,6 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                     Kind::Rodata
                 } else if pa >= us && pa < ue {
                     Kind::UserText
-                } else if n != 0 && pa == own {
-                    Kind::UserData
                 } else {
                     Kind::Data
                 };
