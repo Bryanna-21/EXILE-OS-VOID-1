@@ -33,6 +33,8 @@ const MAX_USER_IMAGE_PAGES: usize = 256;
 const MAX_USER_SEGMENTS: usize = 16;
 const USER_VA_MIN: u64 = 0x0000_1000;
 const USER_VA_MAX: u64 = 0xe000_0000;
+const USER_VA_MIN: u64 = 0x0000_1000;
+const USER_VA_MAX: u64 = 0xe000_0000;
 const EMBEDDED_INIT_ELF: &[u8] = include_bytes!(env!("NEBULA_INIT_ELF_PATH"));
 const BITMAP_WORDS: usize = (arch::MAX_RAM / PAGE / 64) as usize;
 
