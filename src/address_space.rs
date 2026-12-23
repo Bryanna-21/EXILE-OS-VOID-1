@@ -343,7 +343,8 @@ impl AddressSpace {
             if backend.entry_kind(descriptor, level) != EntryKind::Table {
                 return Err(AddressSpaceError::InvalidDescriptor);
             }
-            table = backend.table_address(descriptor, level)
+            table = backend
+                .table_address(descriptor, level)
                 .ok_or(AddressSpaceError::InvalidDescriptor)?;
         }
         let leaf_level = self.levels - 1;
@@ -359,7 +360,9 @@ impl AddressSpace {
         backend: &mut B,
         virtual_address: u64,
     ) -> Result<(), AddressSpaceError> {
-        let slot = self.mapping_slot(virtual_address).ok_or(AddressSpaceError::NotMapped)?;
+        let slot = self
+            .mapping_slot(virtual_address)
+            .ok_or(AddressSpaceError::NotMapped)?;
         let mapping = self.mappings[slot].ok_or(AddressSpaceError::NotMapped)?;
         let mut tables = [0u64; MAX_PAGE_TABLE_LEVELS];
         let mut indexes = [0usize; MAX_PAGE_TABLE_LEVELS];
@@ -620,8 +623,7 @@ mod tests {
     fn shared_mapping_clones_and_releases_only_target_lease() {
         let mut backend = FakeBackend::new(TABLES);
         let source = backend.add_lease(11, 0x9000, 2);
-        let mut target =
-            AddressSpace::create(&mut backend, 22, &[20, 12], &[4096, 256]).unwrap();
+        let mut target = AddressSpace::create(&mut backend, 22, &[20, 12], &[4096, 256]).unwrap();
         target
             .map_shared_page(&mut backend, 11, source, 0x2000, USER_RW)
             .unwrap();
