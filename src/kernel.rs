@@ -252,7 +252,11 @@ pub fn address_space_root(slot: usize) -> Option<u64> {
         return None;
     }
     // SAFETY: ADDRESS_SPACES is mutated only under the kernel lock/IRQ mask.
-    unsafe { ADDRESS_SPACES[slot].as_ref().map(AddressSpace::root_physical) }
+    unsafe {
+        ADDRESS_SPACES[slot]
+            .as_ref()
+            .map(AddressSpace::root_physical)
+    }
 }
 
 /// Create a managed address space for an ELF process and seed its root with
@@ -265,9 +269,8 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
     let space = with_frames(|pool| -> Result<AddressSpace, ()> {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
         let mut backend = Aarch64PageTableBackend::new(pool, state);
-        let mut space =
-            AddressSpace::create(&mut backend, owner, &[30, 21, 12], &[512, 512, 512])
-                .map_err(|_| ())?;
+        let mut space = AddressSpace::create(&mut backend, owner, &[30, 21, 12], &[512, 512, 512])
+            .map_err(|_| ())?;
         arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
         Ok(space)
     })?;
@@ -275,8 +278,8 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
     let space = with_frames(|pool| -> Result<AddressSpace, ()> {
         let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
         let mut backend = Armv7PageTableBackend::new(pool, state);
-        let mut space = AddressSpace::create(&mut backend, owner, &[20, 12], &[4096, 256])
-            .map_err(|_| ())?;
+        let mut space =
+            AddressSpace::create(&mut backend, owner, &[20, 12], &[4096, 256]).map_err(|_| ())?;
         arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
         Ok(space)
     })?;
@@ -343,9 +346,7 @@ fn unmap_managed_user_page_locked(slot: usize, virtual_address: u64) -> Result<u
         let Some(space) = (unsafe { ADDRESS_SPACES[slot].as_mut() }) else {
             return Err(());
         };
-        let physical = space
-            .translate(&backend, virtual_address)
-            .map_err(|_| ())?;
+        let physical = space.translate(&backend, virtual_address).map_err(|_| ())?;
         space
             .unmap_page(&mut backend, virtual_address)
             .map_err(|_| ())?;
@@ -1020,7 +1021,9 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
 /// Reclaim process mappings and their managed address-space tree.
 /// Caller holds the kernel lock and has stopped the process from running.
 fn release_user_image_locked(slot: usize) {
-    unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] = false; }
+    unsafe {
+        PENDING_ADDRESS_SPACE_RELEASE[slot] = false;
+    }
     if destroy_user_address_space_locked(slot).is_err() {
         fatal("could not destroy managed user address space");
     }
@@ -1060,7 +1063,9 @@ fn defer_release_user_image_locked(slot: usize) {
     if slot == 0 || slot >= MAX_THREADS {
         fatal("invalid user address-space release slot");
     }
-    unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] = true; }
+    unsafe {
+        PENDING_ADDRESS_SPACE_RELEASE[slot] = true;
+    }
 }
 
 /// Map an existing process-owned page into another process with a genuine second
