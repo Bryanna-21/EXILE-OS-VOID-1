@@ -965,7 +965,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     if !failed_user_elf_spawn_rollback_self_test() {
         fatal("failed ELF process creation rollback self-test failed");
     }
-    kprintln!("failed ELF process creation: partial image, address-space, PID and kernel-stack rollback PASS");
+    kprintln!(
+        "failed ELF process creation: partial image, address-space, PID and kernel-stack rollback PASS"
+    );
     if !managed_table_registry_exhaustion_self_test() {
         fatal("managed page-table registry exhaustion self-test failed");
     }
@@ -2135,10 +2137,8 @@ fn build_two_page_failure_elf() -> [u8; 257] {
         let p = 52;
         bytes[p..p + 4].copy_from_slice(&1u32.to_le_bytes());
         bytes[p + 4..p + 8].copy_from_slice(&(FILE_OFFSET as u32).to_le_bytes());
-        bytes[p + 8..p + 12]
-            .copy_from_slice(&(nebula_core::elf::USER_MIN as u32).to_le_bytes());
-        bytes[p + 12..p + 16]
-            .copy_from_slice(&(nebula_core::elf::USER_MIN as u32).to_le_bytes());
+        bytes[p + 8..p + 12].copy_from_slice(&(nebula_core::elf::USER_MIN as u32).to_le_bytes());
+        bytes[p + 12..p + 16].copy_from_slice(&(nebula_core::elf::USER_MIN as u32).to_le_bytes());
         bytes[p + 16..p + 20].copy_from_slice(&1u32.to_le_bytes());
         bytes[p + 20..p + 24].copy_from_slice(&((2 * PAGE) as u32).to_le_bytes());
         bytes[p + 24..p + 28].copy_from_slice(&5u32.to_le_bytes());
@@ -2352,9 +2352,8 @@ fn spawn_user_elf_detailed(bytes: &[u8], prio: u8) -> Result<usize, usize> {
         match load_user_elf_pages(slot, bytes, &plan) {
             Ok(_) => Ok(slot),
             Err(mapped_pages) => {
-                let (stack, pid, parent) = unsafe {
-                    (KSTACKS[slot], PROCESS_IDS[slot], PARENT_IDS[slot])
-                };
+                let (stack, pid, parent) =
+                    unsafe { (KSTACKS[slot], PROCESS_IDS[slot], PARENT_IDS[slot]) };
                 // Reuse the same complete rollback path used by stack/root creation.
                 // This also frees the kernel stack and clears every slot-owned field.
                 rollback_spawn_locked(slot, stack, pid, parent);
