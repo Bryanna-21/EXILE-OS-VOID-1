@@ -271,20 +271,6 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
     // would violate the ARMv7-A first-megabyte image constraint.
     let allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }.ok_or(())?;
     let pointer = allocation.as_ptr().cast::<AddressSpace>();
-    kprintln!(
-        "AddressSpace metadata: slot={} ptr={:#x} size={} stack={:#x}",
-        slot,
-        pointer as usize,
-        layout.size(),
-        unsafe { KSTACKS[slot] },
-    );
-    #[cfg(target_arch = "aarch64")]
-    kprintln!(
-        "AddressSpace metadata mapping: va={:#x} pa={:#x}",
-        pointer as usize,
-        arch::debug_page_mapping(unsafe { ACTIVE_SPACE }, pointer as usize as u64).unwrap_or(0),
-    );
-    log_user_frame_stage(slot, "after-metadata-allocation");
     #[cfg(target_arch = "aarch64")]
     let created = with_frames(|pool| -> Result<(), ()> {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
@@ -292,25 +278,11 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         // SAFETY: allocation has the exact size/alignment of AddressSpace and is
         // exclusively owned until it is published in ADDRESS_SPACES.
         let destination = unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
-        AddressSpace::create_in_place_with_hook(
-            destination,
-            &mut backend,
-            owner,
-            &[30, 21, 12],
-            &[512, 512, 512],
-            |root| {
-                kprintln!("ELF root allocation: slot={} pa={:#x}", slot, root);
-                log_user_frame_stage(slot, "after-root-allocation");
-            },
-        )
-        .map_err(|_| ())?;
-        log_user_frame_stage(slot, "after-create-in-place");
         let space = unsafe { &mut *pointer };
         if arch::seed_user_address_space(slot, space.root_physical()).is_err() {
             space.destroy(&mut backend).map_err(|_| ())?;
             return Err(());
         }
-        log_user_frame_stage(slot, "after-seed-root");
         Ok(())
     });
     #[cfg(target_arch = "arm")]
@@ -891,22 +863,6 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         "kernel heap backing: {:#x}..{:#x}",
         heap_backing,
         heap_backing + KERNEL_HEAP_FRAMES * PAGE as usize,
-    );
-    kprintln!(
-        "kernel statics: lease_store={:#x}..{:#x} bitmap={:#x}..{:#x} kstacks={:#x}..{:#x}",
-        &raw const FRAME_LEASE_STORE as usize,
-        &raw const FRAME_LEASE_STORE as usize + core::mem::size_of::<FrameLeaseStore>(),
-        &raw const BITMAP as usize,
-        &raw const BITMAP as usize + core::mem::size_of::<[u64; BITMAP_WORDS]>(),
-        &raw const KSTACKS as usize,
-        &raw const KSTACKS as usize + core::mem::size_of::<[u64; MAX_THREADS]>(),
-    );
-    #[cfg(target_arch = "aarch64")]
-    kprintln!(
-        "AArch64 table state: {:#x}..{:#x}",
-        &raw const AARCH64_PAGE_TABLE_STATE as usize,
-        &raw const AARCH64_PAGE_TABLE_STATE as usize
-            + core::mem::size_of::<Aarch64PageTableState>(),
     );
     // SAFETY: the frame pool owns these 16 contiguous frames; the identity map covers RAM.
     unsafe {
@@ -1509,73 +1465,6 @@ pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Resul
 }
 
 /// Map and populate validated PT_LOAD segments in a process-private 1 MiB window.
-#[cfg(target_arch = "aarch64")]
-fn current_stack_pointer() -> usize {
-    let stack_pointer: usize;
-    // SAFETY: reading SP does not access memory or change processor state.
-    unsafe {
-        core::arch::asm!(
-            "mov {0}, sp",
-            out(reg) stack_pointer,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    stack_pointer
-}
-
-#[cfg(target_arch = "arm")]
-fn current_stack_pointer() -> usize {
-    let stack_pointer: usize;
-    // SAFETY: reading SP does not access memory or change processor state.
-    unsafe {
-        core::arch::asm!(
-            "mov {0}, sp",
-            out(reg) stack_pointer,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    stack_pointer
-}
-
-fn log_user_frame_stage(slot: usize, stage: &str) {
-    let frame_pointer = sched().threads[slot].sp;
-    let pc = if frame_pointer == 0 {
-        0
-    } else {
-        // SAFETY: the scheduler slot retains ownership of this stack until reap.
-        unsafe { (*(frame_pointer as *const Frame)).program_counter() }
-    };
-    let current_slot = sched().current;
-    let active_space = unsafe { ACTIVE_SPACE };
-    let current_stack = unsafe { KSTACKS[current_slot] as usize };
-    let current_sp = current_stack_pointer();
-    let root = address_space_root(slot).unwrap_or(0);
-    #[cfg(target_arch = "aarch64")]
-    let (frame_pa, root_pa, ttbr0) = (
-        arch::debug_page_mapping(active_space, frame_pointer as u64).unwrap_or(0),
-        arch::debug_page_mapping(active_space, root).unwrap_or(0),
-        arch::current_ttbr0(),
-    );
-    #[cfg(target_arch = "arm")]
-    let (frame_pa, root_pa, ttbr0) = (0u64, 0u64, 0u64);
-    kprintln!(
-        "ELF stage: slot={} stage={} pc={:#x} current_slot={} active_space={} ttbr0={:#x} sp={:#x} stack={:#x}..{:#x} frame={:#x}->{:#x} root={:#x}->{:#x}",
-        slot,
-        stage,
-        pc,
-        current_slot,
-        active_space,
-        ttbr0,
-        current_sp,
-        current_stack,
-        current_stack + STACK_FRAMES * PAGE as usize,
-        frame_pointer,
-        frame_pa,
-        root,
-        root_pa,
-    );
-}
-
 fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(), ()> {
     locked(|| {
         let result = (|| {
@@ -1587,7 +1476,6 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
             }
             let owner = unsafe { PROCESS_IDS[slot] };
             create_user_address_space_locked(slot, owner)?;
-            log_user_frame_stage(slot, "after-create");
             for segment in plan.iter() {
                 // SAFETY: the validated plan is copied into this process's private metadata.
                 unsafe {
@@ -1618,14 +1506,6 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                     // SAFETY: all page allocations and ownership updates are serialized.
                     let owner = unsafe { PROCESS_IDS[slot] };
                     let lease = frames().alloc_owned(owner).ok_or(())?;
-                    kprintln!(
-                        "ELF page: slot={} va={:#x} pa={:#x} kind={:?} stack={:#x}",
-                        slot,
-                        virtual_page,
-                        lease.address,
-                        kind,
-                        unsafe { KSTACKS[slot] },
-                    );
                     let frame = lease.address;
                     // SAFETY: the allocation lease is uniquely recorded for this process.
                     unsafe {
@@ -1641,7 +1521,6 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                     }
                     // SAFETY: the allocator returned a unique identity-mapped physical page.
                     unsafe { core::ptr::write_bytes(frame as usize as *mut u8, 0, PAGE as usize) };
-                    log_user_frame_stage(slot, "after-page-zero");
                     let copy_start = virtual_page.max(segment.memory.start);
                     let copy_end = (virtual_page + PAGE).min(file_virtual_end);
                     if copy_start < copy_end {
@@ -1665,9 +1544,7 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             );
                         }
                     }
-                    log_user_frame_stage(slot, "after-page-copy");
                     map_managed_user_page_locked(slot, virtual_page, lease, kind)?;
-                    log_user_frame_stage(slot, "after-page-map");
                     virtual_page += PAGE;
                 }
             }
@@ -1778,25 +1655,6 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             (*(sp as *mut Frame)).set_ret(elapsed);
             SLEEP_REPORT_PENDING[resumed] = false;
         }
-    }
-    if unsafe { IS_USER[s.current] }
-        && let Some(root) = address_space_root(s.current)
-    {
-        let resume_sp = s.threads[s.current].sp;
-        // SAFETY: the selected thread owns this saved trap frame until it resumes.
-        let resume_pc = if resume_sp == 0 {
-            0
-        } else {
-            // SAFETY: the selected thread owns this saved trap frame until it resumes.
-            unsafe { (*(resume_sp as *const Frame)).program_counter() }
-        };
-        kprintln!(
-            "resume managed: slot={} root={:#x} frame={:#x} pc={:#x}",
-            s.current,
-            root,
-            resume_sp,
-            resume_pc,
-        );
     }
     // Synchronize the kernel-owned process registry with the scheduler's live states.
     // This is deliberately metadata synchronization: scheduler slots still own execution.
