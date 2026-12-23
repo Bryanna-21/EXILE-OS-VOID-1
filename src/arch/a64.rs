@@ -63,6 +63,7 @@ pub const MAX_RAM: u64 = 2 << 30;
 pub const MMU_BLOCK_SIZE: u64 = 2 << 20;
 const PAGE: u64 = 4096;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
+const USER_STACK_BASE: u64 = 0xd000_0000;
 const USER_IMAGE_PAGES: usize = 256;
 const MAX_GRANULAR_TABLES: usize = 512;
 const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 31;
@@ -322,8 +323,8 @@ pub fn park() -> ! {
 #[derive(Clone, Copy)]
 struct Table([u64; 512]);
 
-/// Three levels per address space. Space 0 is kernel-only; space n additionally exposes
-/// thread slot n's own stack page to EL0.
+/// Three levels per address space. Per-slot roots share kernel mappings and isolate
+/// user mappings through managed address-space roots.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Space {
@@ -340,10 +341,6 @@ static mut SPACES: [Space; MAX_THREADS] = [Space {
     l3: EMPTY,
 }; MAX_THREADS];
 static mut USER_L3_PTRS: [*mut Table; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
-
-#[repr(C, align(4096))]
-struct UserStacks([[u8; 4096]; MAX_THREADS]);
-static mut USTACKS: UserStacks = UserStacks([[0; 4096]; MAX_THREADS]);
 
 #[repr(C, align(4096))]
 struct UserDataPages([[u8; 4096]; MAX_THREADS]);
@@ -374,9 +371,9 @@ pub fn image_end() -> u64 {
 pub fn user_text() -> (u64, u64) {
     (sym(&raw const __user_start), sym(&raw const __user_end))
 }
-pub fn user_stack(slot: usize) -> (u64, u64) {
-    let base = (&raw const USTACKS) as u64 + slot as u64 * PAGE;
-    (base, base + PAGE)
+/// One-page user stack in a private virtual region; the preceding page is a guard.
+pub fn user_stack(_slot: usize) -> (u64, u64) {
+    (USER_STACK_BASE, USER_STACK_BASE + PAGE)
 }
 pub fn user_data_window() -> (u64, u64) {
     (
@@ -906,7 +903,6 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                     0
                 };
             }
-            let own = user_stack(n).0;
             for p in 0..512usize {
                 let pa = RAM_BASE + p as u64 * PAGE;
                 if !range_contains(banks, pa, PAGE)
@@ -922,8 +918,6 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                     Kind::Rodata
                 } else if pa >= us && pa < ue {
                     Kind::UserText
-                } else if n != 0 && pa == own {
-                    Kind::UserData
                 } else {
                     Kind::Data
                 };
