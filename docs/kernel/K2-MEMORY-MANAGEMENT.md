@@ -60,7 +60,7 @@ The current continuation adds two architecture-specific managed-frame backends:
 - `src/address_space_a64.rs` allocates and zeroes AArch64 4-KiB translation-table frames from `FramePool`, records owner-bound table leases, encodes stage-1 table/page descriptors, validates leaf leases, clones/releases shared mapping leases, refuses to release non-empty tables, and performs the required per-VA EL1 TLB invalidation sequence.
 - `src/address_space_a32.rs` implements ARMv7-A short descriptors. Its first-level root is allocated as four contiguous 4-KiB frames with a physical 16-KiB alignment guarantee; each coarse second-level table uses a managed frame run. Root/table ownership and release are tracked through `FrameRunLease`.
 - `src/frame.rs` now supports aligned contiguous allocation. `src/frame_pool.rs` provides up-to-four-page owned runs with one lease per page, validates all ownership tokens before release, and tests shared-frame retention while a run is released.
-- Both architecture backends provision capacity for the address-space engine's full 512-leaf mapping budget plus its intermediate tables.
+- Each architecture backend keeps its table-lease registry in a persistent state object so short-lived backend borrows can operate on address spaces across calls. The current registry is deliberately capped at 64 live table records to preserve the ARMv7-A 1-MiB boot-image linker constraint. This is enough for the current bounded process image workload, but it is a documented capacity limit for highly fragmented general address spaces.
 
 **Important integration boundary:** the backends are implemented but are not yet activated by the live architecture switch path. AArch64 `activate()` and ARMv7-A `activate()` still switch to the legacy static per-slot roots; process and ELF operations still use the fixed ELF-window routines and separate mapping lease arrays. The backend modules deliberately document that TTBR activation and migration are still pending. Do not treat this as completed K2 hardware integration.
 
@@ -72,6 +72,8 @@ The QEMU run on commit `c3104a04a436caa8fc00f87ed43ca2715a9e493b` logged:
 
 - AArch64: `managed page tables: allocation, walk, protect, unmap and reclamation PASS`; full Nebula self-test PASS.
 - ARMv7-A: the same managed-page-table PASS marker; full Nebula self-test PASS.
+
+The backend table-lease registry is now stored in a persistent architecture state object rather than being embedded in a temporary backend value. The current 64-record cap is shared across all live address spaces on that architecture and must be increased or made dynamically managed before claiming unrestricted fragmented address-space capacity.
 
 This validates the backend's real managed-frame operations on both QEMU architectures. It does **not** validate switching a running process onto the new root: the self-test intentionally never activates it. The production process/ELF path still uses the legacy static per-slot roots and ELF-window helpers.
 
@@ -94,7 +96,8 @@ PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 
 - Code commit `8f623ce5f969acbb21352c7b0c813f1d91acbfeb`: Host checks run **51177084649** passed; Quality run **51177084665** passed; ARM build and QEMU run **51177067152** passed, including both architecture boots and the full QEMU acceptance matrix; Zig userspace U1 run **51177066899** passed on AArch64 and ARMv7-A.
 - Validation references are commit-specific. A later code or documentation commit must have its own complete workflow results before it can be called green.
 
-- Final validation for code commit `c3104a04a436caa8fc00f87ed43ca2715a9e493b`: Host checks run **51315242816** passed (58 core tests and 27 integration tests; formatting and Clippy passed); Quality run **51315243125** passed; Zig userspace U1 run **51315242815** passed on AArch64 and ARMv7-A; ARM build and QEMU run **51315242752** passed, including both architecture builds, both managed-page-table boot self-tests, and the complete QEMU acceptance matrix (38/38 per matrix configuration).
+- Validation for backend/runtime self-test commit `c3104a04a436caa8fc00f87ed43ca2715a9e493b`: Host checks **51315242816**, Quality **51315243125**, Zig userspace U1 **51315242815**, and ARM build/QEMU **51315242752** all passed; both managed-page-table boot self-tests and all QEMU matrix cases passed.
+- Latest validation after persistent backend-state and 64-record ARM32 image-size adjustments, commit `e8b6c9320974731e45b2de917472ec6e698f452b`: Host checks **51316705071**, Quality **51316705031**, Zig userspace U1 **51316705129**, and ARM build/QEMU **51316705011** all passed. Both AArch64 and ARMv7-A builds and boot self-tests passed; all 14 QEMU matrix configurations reported 38/38 passing.
 
 ## Remaining K2 completion gates
 
