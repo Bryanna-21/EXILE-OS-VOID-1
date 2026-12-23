@@ -346,9 +346,19 @@ fn map_managed_user_page_locked(
         if pointer.is_null() {
             return Err(());
         }
-        unsafe { &mut *pointer }
-            .map_page(&mut backend, virtual_address, lease, permissions)
-            .map_err(|_| ())
+        match unsafe { &mut *pointer }.map_page(&mut backend, virtual_address, lease, permissions) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                kprintln!(
+                    "managed user map failed: arch=aarch64 slot={} va={:#x} pa={:#x} error={:?}",
+                    slot,
+                    virtual_address,
+                    lease.address,
+                    error,
+                );
+                Err(())
+            }
+        }
     });
     #[cfg(target_arch = "arm")]
     with_frames(|pool| {
@@ -359,9 +369,19 @@ fn map_managed_user_page_locked(
         if pointer.is_null() {
             return Err(());
         }
-        unsafe { &mut *pointer }
-            .map_page(&mut backend, virtual_address, lease, permissions)
-            .map_err(|_| ())
+        match unsafe { &mut *pointer }.map_page(&mut backend, virtual_address, lease, permissions) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                kprintln!(
+                    "managed user map failed: arch=armv7 slot={} va={:#x} pa={:#x} error={:?}",
+                    slot,
+                    virtual_address,
+                    lease.address,
+                    error,
+                );
+                Err(())
+            }
+        }
     })
 }
 
@@ -1349,11 +1369,15 @@ pub fn run_user_copy_matrix_test() -> bool {
             return false;
         }
         if create_user_address_space_locked(SLOT, OWNER).is_err() {
+            kprintln!("user-copy matrix: address-space creation failed");
             return false;
         }
 
         let map_test_page = |virtual_address: u64, prefix: &[u8]| -> Option<u64> {
-            let lease = frames().alloc_owned(OWNER)?;
+            let Some(lease) = frames().alloc_owned(OWNER) else {
+                kprintln!("user-copy matrix: test-frame allocation failed");
+                return None;
+            };
             // SAFETY: this lease uniquely owns a managed, identity-mapped physical page.
             unsafe {
                 core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize);
@@ -1378,6 +1402,7 @@ pub fn run_user_copy_matrix_test() -> bool {
             Some(frame) => frame,
             None => {
                 if destroy_user_address_space_locked(SLOT).is_err() {
+                    kprintln!("user-copy matrix: address-space rollback failed after map setup");
                     fatal("user-copy matrix address-space rollback failed");
                 }
                 return false;
