@@ -40,9 +40,8 @@ extern "C" fn lowprio(_: usize) {
     }
 }
 extern "C" fn sleeper(_: usize) {
-    let t0 = ticks();
-    sleep(10);
-    SLEEP_DELTA.store(ticks() - t0, SeqCst);
+    let elapsed = arch::syscall(SYS_SLEEP_REPORT, 10);
+    SLEEP_DELTA.store(elapsed, SeqCst);
 }
 extern "C" fn brief(_: usize) {}
 #[inline(never)]
