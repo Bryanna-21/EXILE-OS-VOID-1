@@ -1647,9 +1647,7 @@ pub fn map_shared_user_page(
             if source_pointer.is_null() || target_pointer.is_null() {
                 return Err(());
             }
-            let source_lease = (&*source_pointer)
-                .mapping_lease(source_address)
-                .ok_or(())?;
+            let source_lease = (&*source_pointer).mapping_lease(source_address).ok_or(())?;
             let source_pid = PROCESS_IDS[source_slot];
             let target_pid = PROCESS_IDS[target_slot];
             if source_pid == 0 || target_pid == 0 {
@@ -1735,7 +1733,8 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<(),
                             .start
                             .checked_add(copy_start - segment.memory.start)
                             .ok_or(())?;
-                        let source_end = source_start.checked_add(copy_end - copy_start).ok_or(())?;
+                        let source_end =
+                            source_start.checked_add(copy_end - copy_start).ok_or(())?;
                         Some((
                             bytes
                                 .get(source_start as usize..source_end as usize)
