@@ -51,8 +51,12 @@ pub enum EntryKind {
 /// the parent descriptor has been cleared and the table is unreachable.
 pub trait PageTableBackend {
     fn allocate_table(&mut self, owner: u64, level: usize) -> Option<u64>;
-    fn release_table(&mut self, owner: u64, level: usize, physical: u64)
-        -> Result<(), AddressSpaceError>;
+    fn release_table(
+        &mut self,
+        owner: u64,
+        level: usize,
+        physical: u64,
+    ) -> Result<(), AddressSpaceError>;
     fn read_entry(&self, table: u64, level: usize, index: usize) -> u64;
     fn write_entry(&mut self, table: u64, level: usize, index: usize, value: u64);
     fn entry_kind(&self, descriptor: u64, level: usize) -> EntryKind;
@@ -71,11 +75,7 @@ pub trait PageTableBackend {
         target_owner: u64,
         lease: FrameLease,
     ) -> Result<FrameLease, AddressSpaceError>;
-    fn release_lease(
-        &mut self,
-        owner: u64,
-        lease: FrameLease,
-    ) -> Result<(), AddressSpaceError>;
+    fn release_lease(&mut self, owner: u64, lease: FrameLease) -> Result<(), AddressSpaceError>;
     fn invalidate(&mut self, virtual_address: u64);
 }
 
@@ -119,7 +119,9 @@ impl AddressSpace {
             || shifts.len() > MAX_PAGE_TABLE_LEVELS
             || shifts.len() != entries.len()
             || shifts[shifts.len() - 1] != 12
-            || entries.iter().any(|&count| count == 0 || !count.is_power_of_two())
+            || entries
+                .iter()
+                .any(|&count| count == 0 || !count.is_power_of_two())
         {
             return Err(AddressSpaceError::InvalidGeometry);
         }
@@ -171,9 +173,7 @@ impl AddressSpace {
     }
 
     fn table_empty<B: PageTableBackend>(&self, backend: &B, table: u64, level: usize) -> bool {
-        (0..self.entries[level]).all(|index| {
-            backend.read_entry(table, level, index) == 0
-        })
+        (0..self.entries[level]).all(|index| backend.read_entry(table, level, index) == 0)
     }
 
     fn rollback_created<B: PageTableBackend>(
@@ -267,7 +267,10 @@ impl AddressSpace {
         }
         backend.write_entry(table, leaf_level, leaf_index, leaf_descriptor);
         backend.invalidate(virtual_address);
-        let slot = self.mappings.iter().position(Option::is_none)
+        let slot = self
+            .mappings
+            .iter()
+            .position(Option::is_none)
             .ok_or(AddressSpaceError::MappingCapacity)?;
         self.mappings[slot] = Some(Mapping {
             virtual_address,
@@ -311,12 +314,16 @@ impl AddressSpace {
             if backend.entry_kind(descriptor, level) != EntryKind::Table {
                 return Err(AddressSpaceError::NotMapped);
             }
-            table = backend.table_address(descriptor, level)
+            table = backend
+                .table_address(descriptor, level)
                 .ok_or(AddressSpaceError::InvalidDescriptor)?;
         }
         let leaf_level = self.levels - 1;
-        let descriptor = backend.read_entry(table, leaf_level, self.index(leaf_level, virtual_address));
-        let physical = backend.leaf_address(descriptor).ok_or(AddressSpaceError::NotMapped)?;
+        let descriptor =
+            backend.read_entry(table, leaf_level, self.index(leaf_level, virtual_address));
+        let physical = backend
+            .leaf_address(descriptor)
+            .ok_or(AddressSpaceError::NotMapped)?;
         Ok(physical | (virtual_address & 0xfff))
     }
 
@@ -326,7 +333,9 @@ impl AddressSpace {
         virtual_address: u64,
         permissions: Permissions,
     ) -> Result<(), AddressSpaceError> {
-        let slot = self.mapping_slot(virtual_address).ok_or(AddressSpaceError::NotMapped)?;
+        let slot = self
+            .mapping_slot(virtual_address)
+            .ok_or(AddressSpaceError::NotMapped)?;
         let mapping = self.mappings[slot].ok_or(AddressSpaceError::NotMapped)?;
         let mut table = self.root;
         for level in 0..self.levels - 1 {
@@ -361,7 +370,8 @@ impl AddressSpace {
             if backend.entry_kind(descriptor, level) != EntryKind::Table {
                 return Err(AddressSpaceError::InvalidDescriptor);
             }
-            tables[level + 1] = backend.table_address(descriptor, level)
+            tables[level + 1] = backend
+                .table_address(descriptor, level)
                 .ok_or(AddressSpaceError::InvalidDescriptor)?;
         }
         let leaf_level = self.levels - 1;
@@ -409,7 +419,6 @@ impl AddressSpace {
         Ok(())
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -496,11 +505,7 @@ mod tests {
             (descriptor & 3 == 1).then_some(descriptor & !0xfff)
         }
 
-        fn table_descriptor(
-            &self,
-            physical: u64,
-            _level: usize,
-        ) -> Result<u64, AddressSpaceError> {
+        fn table_descriptor(&self, physical: u64, _level: usize) -> Result<u64, AddressSpaceError> {
             if !physical.is_multiple_of(0x1000) {
                 return Err(AddressSpaceError::AddressOutOfRange);
             }
@@ -523,9 +528,10 @@ mod tests {
         }
 
         fn validate_lease(&self, owner: u64, lease: FrameLease) -> bool {
-            self.leases.iter().flatten().any(|(known, holder)| {
-                *known == lease && *holder == owner
-            })
+            self.leases
+                .iter()
+                .flatten()
+                .any(|(known, holder)| *known == lease && *holder == owner)
         }
 
         fn clone_lease(
@@ -541,7 +547,10 @@ mod tests {
                 token: lease.token + 1000,
                 address: lease.address,
             };
-            let slot = self.leases.iter().position(Option::is_none)
+            let slot = self
+                .leases
+                .iter()
+                .position(Option::is_none)
                 .ok_or(AddressSpaceError::TableExhausted)?;
             self.leases[slot] = Some((clone, target_owner));
             Ok(clone)
@@ -552,9 +561,13 @@ mod tests {
             owner: u64,
             lease: FrameLease,
         ) -> Result<(), AddressSpaceError> {
-            let slot = self.leases.iter().position(|entry| {
-                entry.is_some_and(|(known, holder)| known == lease && holder == owner)
-            }).ok_or(AddressSpaceError::InvalidLease)?;
+            let slot = self
+                .leases
+                .iter()
+                .position(|entry| {
+                    entry.is_some_and(|(known, holder)| known == lease && holder == owner)
+                })
+                .ok_or(AddressSpaceError::InvalidLease)?;
             self.leases[slot] = None;
             Ok(())
         }
@@ -574,17 +587,29 @@ mod tests {
     #[test]
     fn maps_walks_protects_and_reclaims_empty_hierarchy() {
         let mut backend = FakeBackend::new(TABLES);
-        let mut space = AddressSpace::create(&mut backend, 7, &[30, 21, 12], &[512, 512, 512]).unwrap();
+        let mut space =
+            AddressSpace::create(&mut backend, 7, &[30, 21, 12], &[512, 512, 512]).unwrap();
         let lease = backend.add_lease(7, 0x8000, 1);
-        space.map_page(&mut backend, 0x4000_1000, lease, USER_RW).unwrap();
+        space
+            .map_page(&mut backend, 0x4000_1000, lease, USER_RW)
+            .unwrap();
         assert_eq!(space.translate(&backend, 0x4000_1abc), Ok(0x8abc));
         assert_eq!(space.mapping_count(), 1);
-        space.protect_page(&mut backend, 0x4000_1000, Permissions {
-            writable: false,
-            ..USER_RW
-        }).unwrap();
+        space
+            .protect_page(
+                &mut backend,
+                0x4000_1000,
+                Permissions {
+                    writable: false,
+                    ..USER_RW
+                },
+            )
+            .unwrap();
         space.unmap_page(&mut backend, 0x4000_1000).unwrap();
-        assert_eq!(space.translate(&backend, 0x4000_1000), Err(AddressSpaceError::NotMapped));
+        assert_eq!(
+            space.translate(&backend, 0x4000_1000),
+            Err(AddressSpaceError::NotMapped)
+        );
         assert_eq!(backend.used.iter().filter(|&&v| v).count(), 1);
         assert!(backend.invalidations >= 3);
         space.destroy(&mut backend).unwrap();
@@ -595,8 +620,11 @@ mod tests {
     fn shared_mapping_clones_and_releases_only_target_lease() {
         let mut backend = FakeBackend::new(TABLES);
         let source = backend.add_lease(11, 0x9000, 2);
-        let mut target = AddressSpace::create(&mut backend, 22, &[20, 12], &[4096, 256]).unwrap();
-        target.map_shared_page(&mut backend, 11, source, 0x2000, USER_RW).unwrap();
+        let mut target =
+            AddressSpace::create(&mut backend, 22, &[20, 12], &[4096, 256]).unwrap();
+        target
+            .map_shared_page(&mut backend, 11, source, 0x2000, USER_RW)
+            .unwrap();
         assert_eq!(target.translate(&backend, 0x2fff), Ok(0x9fff));
         assert!(backend.validate_lease(11, source));
         target.unmap_page(&mut backend, 0x2000).unwrap();
@@ -607,7 +635,8 @@ mod tests {
     #[test]
     fn table_exhaustion_rolls_back_unpublished_path() {
         let mut backend = FakeBackend::new(2);
-        let mut space = AddressSpace::create(&mut backend, 5, &[30, 21, 12], &[512, 512, 512]).unwrap();
+        let mut space =
+            AddressSpace::create(&mut backend, 5, &[30, 21, 12], &[512, 512, 512]).unwrap();
         let lease = backend.add_lease(5, 0xa000, 3);
         assert_eq!(
             space.map_page(&mut backend, 0x4000_0000, lease, USER_RW),
