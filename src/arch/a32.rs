@@ -538,10 +538,20 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
     let Some(end) = address.checked_add(length) else {
         return false;
     };
+    let dynamic_root = crate::kernel::address_space_root(slot);
     let mut page = address & !(PAGE - 1);
     let last = (end - 1) & !(PAGE - 1);
     loop {
-        let descriptor = if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
+        let descriptor = if let Some(root) = dynamic_root {
+            // Walk the managed short-descriptor root. Section mappings are never
+            // accepted as user pages; user memory must be represented by small pages.
+            let l1 = unsafe { *((root as *const u32).add(((page >> 20) & 0xfff) as usize)) };
+            if l1 & 0b11 != 0b01 {
+                return false;
+            }
+            let l2_table = (l1 & 0xffff_fc00) as *const u32;
+            unsafe { *l2_table.add(((page >> 12) & 0xff) as usize) as u64 }
+        } else if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
             .contains(&page)
         {
             let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
@@ -550,15 +560,15 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
             if table.is_null() {
                 return false;
             }
-            unsafe { (*table).0[index] }
+            unsafe { (*table).0[index] as u64 }
         } else if (RAM_BASE..RAM_BASE + MIB).contains(&page) {
             let index = ((page - RAM_BASE) / PAGE) as usize;
             // SAFETY: the kernel serializes address-space mutation and copy validation.
-            unsafe { (*(&raw const L2S))[slot].0[index] }
+            unsafe { (*(&raw const L2S))[slot].0[index] as u64 }
         } else {
             return false;
         };
-        if !pt32::permits(descriptor, write) {
+        if !pt32::permits(descriptor as u32, write) {
             return false;
         }
         if page == last {
