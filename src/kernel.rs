@@ -1027,8 +1027,20 @@ fn release_user_image_locked(slot: usize) {
     }
     // The AddressSpace owns and has released every mapped frame lease.
     unsafe {
+        let owner = PROCESS_IDS[slot];
         let count = USER_ELF_PAGE_COUNT[slot];
         for index in 0..count {
+            let lease = FrameLease {
+                token: USER_ELF_LEASES[slot][index],
+                address: USER_ELF_FRAMES[slot][index],
+            };
+            // Mapped leases were released by AddressSpace::destroy. This catches
+            // allocations recorded before a copy/map failure but never adopted.
+            if frames().validate_lease(owner, lease)
+                && frames().release_lease(owner, lease).is_err()
+            {
+                fatal("unadopted user ELF frame lease is corrupt");
+            }
             USER_ELF_FRAMES[slot][index] = 0;
             USER_ELF_VADDRS[slot][index] = 0;
             USER_ELF_LEASES[slot][index] = 0;
