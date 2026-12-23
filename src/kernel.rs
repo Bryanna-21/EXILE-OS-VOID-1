@@ -278,6 +278,14 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         // SAFETY: allocation has the exact size/alignment of AddressSpace and is
         // exclusively owned until it is published in ADDRESS_SPACES.
         let destination = unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
+        AddressSpace::create_in_place(
+            destination,
+            &mut backend,
+            owner,
+            &[30, 21, 12],
+            &[512, 512, 512],
+        )
+        .map_err(|_| ())?;
         let space = unsafe { &mut *pointer };
         if arch::seed_user_address_space(slot, space.root_physical()).is_err() {
             space.destroy(&mut backend).map_err(|_| ())?;
