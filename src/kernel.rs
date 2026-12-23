@@ -31,6 +31,8 @@ pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
 const MAX_USER_IMAGE_PAGES: usize = 256;
 const MAX_USER_SEGMENTS: usize = 16;
+const USER_VA_MIN: u64 = 0x0000_1000;
+const USER_VA_MAX: u64 = 0xe000_0000;
 const EMBEDDED_INIT_ELF: &[u8] = include_bytes!(env!("NEBULA_INIT_ELF_PATH"));
 const BITMAP_WORDS: usize = (arch::MAX_RAM / PAGE / 64) as usize;
 
@@ -391,6 +393,26 @@ fn map_managed_user_page_locked(
             }
         }
     })
+}
+
+/// Create a managed process root and map its private one-page user stack.
+/// The page immediately below the stack remains an unmapped guard.
+fn initialize_user_stack_locked(slot: usize, owner: u64) -> Option<u64> {
+    let (base, top) = arch::user_stack(slot);
+    if !base.is_multiple_of(PAGE) || top.checked_sub(base) != Some(PAGE) {
+        return None;
+    }
+    create_user_address_space_locked(slot, owner).ok()?;
+    let lease = frames().alloc_owned(owner)?;
+    // SAFETY: this lease uniquely owns the stack page before it is installed.
+    unsafe { core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize) };
+    if map_managed_user_page_locked(slot, base, lease, Kind::UserData).is_err() {
+        if frames().release_lease(owner, lease).is_err() {
+            fatal("user stack frame rollback failed");
+        }
+        return None;
+    }
+    Some(top)
 }
 
 fn unmap_managed_user_page_locked(slot: usize, virtual_address: u64) -> Result<u64, ()> {
@@ -1250,7 +1272,7 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             0
         };
         // SAFETY: IRQs are masked. A reused slot's old thread is Dead and no longer on its
-        // stack, and the new stack is fresh identity-mapped memory.
+        // stack, and the new kernel stack is fresh identity-mapped memory.
         unsafe {
             release_user_image_locked(id);
             let old = KSTACKS[id];
@@ -1267,21 +1289,30 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             PENDING_ADDRESS_SPACE_RELEASE[id] = false;
             IPC_QUEUES[id].clear();
             USER_DATA_MAPPED[id].store(false, SeqCst);
-            if user && arch::map_user_data(id, false).is_err() {
+            OUTCOME[id].store(0, SeqCst);
+        }
+        if user {
+            if arch::map_user_data(id, false).is_err() {
                 fatal("could not reset user data mapping");
             }
-            OUTCOME[id].store(0, SeqCst);
-            let len = STACK_FRAMES * PAGE as usize;
-            core::ptr::write_bytes(stack as usize as *mut u8, 0, len);
-            let fp = stack as usize + len - FRAME_BYTES;
-            let user_sp = if user {
-                let (lo, hi) = arch::user_stack(id);
-                // Never hand a new process what the previous one left behind.
-                core::ptr::write_bytes(lo as usize as *mut u8, 0, (hi - lo) as usize);
-                Some(hi)
-            } else {
-                None
-            };
+        }
+        let user_sp = if user {
+            match initialize_user_stack_locked(id, process_pid) {
+                Some(sp) => Some(sp),
+                None => {
+                    rollback_spawn_locked(id, stack, process_pid, parent_pid);
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        let len = STACK_FRAMES * PAGE as usize;
+        // SAFETY: the stack run is owned by this new thread and is not yet scheduled.
+        unsafe { core::ptr::write_bytes(stack as usize as *mut u8, 0, len) };
+        let fp = stack as usize + len - FRAME_BYTES;
+        // SAFETY: fp is the architecture frame at the top of the fresh kernel stack.
+        unsafe {
             (*(fp as *mut Frame)).init(entry, arg, thread_exit as *const () as usize, user_sp);
             sched().threads[id].sp = fp;
         }
@@ -1325,6 +1356,34 @@ fn release_user_image_locked(slot: usize) {
         USER_ELF_PAGE_COUNT[slot] = 0;
         USER_ELF_SEGMENT_COUNT[slot] = 0;
         USER_ELF_SEGMENTS[slot].fill((0, 0, 0));
+    }
+}
+
+/// Roll back a user slot whose managed root or stack could not be initialized.
+/// The process was never scheduled, so its address space can be destroyed immediately.
+fn rollback_spawn_locked(slot: usize, kernel_stack: u64, pid: u64, parent_pid: u64) {
+    release_user_image_locked(slot);
+    sched().threads[slot].state = ThreadState::Dead;
+    if pid != 0 {
+        if process_table()
+            .transition(pid, ProcessState::Exited(-1))
+            .is_err()
+            || process_table().reap(parent_pid, pid).is_err()
+        {
+            fatal("failed user spawn could not roll back process identity");
+        }
+        handle_table().revoke_all(pid);
+    }
+    unsafe {
+        KSTACKS[slot] = 0;
+        IS_USER[slot] = false;
+        PROCESS_IDS[slot] = 0;
+        PARENT_IDS[slot] = 0;
+        PROCESS_ACCOUNTED_TICKS[slot] = 0;
+        USER_DATA_MAPPED[slot].store(false, SeqCst);
+    }
+    if frames().free_contig(kernel_stack, STACK_FRAMES).is_err() {
+        fatal("failed user spawn could not release its kernel stack");
     }
 }
 
