@@ -30,6 +30,7 @@ use nebula_core::uaccess;
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
 const MAX_USER_IMAGE_PAGES: usize = 256;
+const MAX_USER_MAPPING_RANGE_PAGES: usize = 512;
 const USER_VA_MIN: u64 = 0x0000_1000;
 const USER_VA_MAX: u64 = 0xe000_0000;
 const EMBEDDED_INIT_ELF: &[u8] = include_bytes!(env!("NEBULA_INIT_ELF_PATH"));
@@ -1697,6 +1698,158 @@ pub fn protect_user_page(slot: usize, virtual_address: u64, kind: Kind) -> Resul
             return Err(());
         }
         protect_managed_user_page_locked(slot, virtual_address, kind)
+    })
+}
+
+fn valid_user_page_range(start: u64, page_count: usize) -> bool {
+    if page_count == 0 || page_count > MAX_USER_MAPPING_RANGE_PAGES {
+        return false;
+    }
+    let Some(length) = (page_count as u64).checked_mul(PAGE) else {
+        return false;
+    };
+    valid_user_page_address(start)
+        && start
+            .checked_add(length)
+            .is_some_and(|end| end <= USER_VA_MAX)
+}
+
+/// Atomically map a contiguous user virtual range backed by independently leased pages.
+pub fn map_user_range(
+    slot: usize,
+    virtual_start: u64,
+    page_count: usize,
+    kind: Kind,
+) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_range(virtual_start, page_count)
+        {
+            return Err(());
+        }
+        let mut mapped = 0usize;
+        while mapped < page_count {
+            let address = virtual_start + mapped as u64 * PAGE;
+            if map_user_page(slot, address, kind).is_err() {
+                for rollback in (0..mapped).rev() {
+                    let rollback_address = virtual_start + rollback as u64 * PAGE;
+                    if unmap_user_page(slot, rollback_address).is_err() {
+                        fatal("user range mapping rollback failed");
+                    }
+                }
+                return Err(());
+            }
+            mapped += 1;
+        }
+        Ok(())
+    })
+}
+
+/// Share a contiguous source range at a target range, rolling back all target pages on failure.
+pub fn map_shared_user_range(
+    source_slot: usize,
+    source_start: u64,
+    target_slot: usize,
+    target_start: u64,
+    page_count: usize,
+    kind: Kind,
+) -> Result<(), ()> {
+    locked(|| {
+        if source_slot == 0
+            || target_slot == 0
+            || source_slot >= MAX_THREADS
+            || target_slot >= MAX_THREADS
+            || source_slot == target_slot
+            || !unsafe { IS_USER[source_slot] }
+            || !unsafe { IS_USER[target_slot] }
+            || !valid_user_page_range(source_start, page_count)
+            || !valid_user_page_range(target_start, page_count)
+        {
+            return Err(());
+        }
+        let mut mapped = 0usize;
+        while mapped < page_count {
+            let source_address = source_start + mapped as u64 * PAGE;
+            let target_address = target_start + mapped as u64 * PAGE;
+            if map_shared_user_page(
+                source_slot,
+                source_address,
+                target_slot,
+                target_address,
+                kind,
+            )
+            .is_err()
+            {
+                for rollback in (0..mapped).rev() {
+                    let rollback_address = target_start + rollback as u64 * PAGE;
+                    if unmap_user_page(target_slot, rollback_address).is_err() {
+                        fatal("shared user range rollback failed");
+                    }
+                }
+                return Err(());
+            }
+            mapped += 1;
+        }
+        Ok(())
+    })
+}
+
+/// Unmap a complete user range after verifying every page is present.
+pub fn unmap_user_range(slot: usize, virtual_start: u64, page_count: usize) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_range(virtual_start, page_count)
+        {
+            return Err(());
+        }
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
+            return Err(());
+        }
+        for index in 0..page_count {
+            if unsafe { &*pointer }.mapping_lease(virtual_start + index as u64 * PAGE).is_none() {
+                return Err(());
+            }
+        }
+        for index in (0..page_count).rev() {
+            unmap_user_page(slot, virtual_start + index as u64 * PAGE)?;
+        }
+        Ok(())
+    })
+}
+
+/// Change permissions across a complete mapped user range.
+pub fn protect_user_range(
+    slot: usize,
+    virtual_start: u64,
+    page_count: usize,
+    kind: Kind,
+) -> Result<(), ()> {
+    locked(|| {
+        if slot == 0
+            || slot >= MAX_THREADS
+            || !unsafe { IS_USER[slot] }
+            || !valid_user_page_range(virtual_start, page_count)
+        {
+            return Err(());
+        }
+        let pointer = unsafe { ADDRESS_SPACES[slot] };
+        if pointer.is_null() {
+            return Err(());
+        }
+        for index in 0..page_count {
+            if unsafe { &*pointer }.mapping_lease(virtual_start + index as u64 * PAGE).is_none() {
+                return Err(());
+            }
+        }
+        for index in 0..page_count {
+            protect_user_page(slot, virtual_start + index as u64 * PAGE, kind)?;
+        }
+        Ok(())
     })
 }
 
