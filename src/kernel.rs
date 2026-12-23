@@ -2160,9 +2160,25 @@ fn failed_user_elf_spawn_rollback_self_test() -> bool {
     let baseline_active = process_table().active();
     let reservation = with_frames(|pool| {
         let before = pool.free_frames();
-        let budget = pool.alloc_contig(KEEP_FREE)?;
+        // Leave one aligned contiguous budget so the ARMv7-A 16-KiB root allocation
+        // can succeed before the second ELF page is deliberately starved.
+        let raw_count = KEEP_FREE + 3;
+        let raw_start = pool.alloc_contig(raw_count)?;
+        let alignment = 4 * PAGE;
+        let budget = raw_start.checked_add(alignment - 1)? & !(alignment - 1);
+        let prefix = ((budget - raw_start) / PAGE) as usize;
+        let suffix_start = budget + KEEP_FREE as u64 * PAGE;
+        let suffix = raw_count - prefix - KEEP_FREE;
         let mut held = [(0u64, 0usize); HELD_RUNS];
         let mut held_count = 0usize;
+        if prefix != 0 {
+            held[held_count] = (raw_start, prefix);
+            held_count += 1;
+        }
+        if suffix != 0 {
+            held[held_count] = (suffix_start, suffix);
+            held_count += 1;
+        }
         while pool.free_frames() != 0 {
             let wanted = pool.free_frames().min(64);
             let allocation = pool
