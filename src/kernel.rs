@@ -70,6 +70,7 @@ pub enum Event {
 
 static mut SCHED: Scheduler = Scheduler::new();
 static mut ADDRESS_SPACES: [Option<AddressSpace>; MAX_THREADS] = [const { None }; MAX_THREADS];
+static mut PENDING_ADDRESS_SPACE_RELEASE: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut FRAMES: Option<FramePool<'static>> = None;
 #[cfg(target_arch = "arm")]
 static mut ARMV7_PAGE_TABLE_STATE: Armv7PageTableState = Armv7PageTableState::new();
@@ -991,6 +992,7 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             PROCESS_ACCOUNTED_TICKS[id] = 0;
             SLEEP_REPORT_START[id] = 0;
             SLEEP_REPORT_PENDING[id] = false;
+            PENDING_ADDRESS_SPACE_RELEASE[id] = false;
             IPC_QUEUES[id].clear();
             USER_DATA_MAPPED[id].store(false, SeqCst);
             if user && arch::map_user_data(id, false).is_err() {
@@ -1018,6 +1020,7 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
 /// Reclaim process mappings and their managed address-space tree.
 /// Caller holds the kernel lock and has stopped the process from running.
 fn release_user_image_locked(slot: usize) {
+    unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] = false; }
     if destroy_user_address_space_locked(slot).is_err() {
         fatal("could not destroy managed user address space");
     }
@@ -1049,6 +1052,15 @@ fn release_user_image_locked(slot: usize) {
         USER_ELF_SEGMENT_COUNT[slot] = 0;
         USER_ELF_SEGMENTS[slot].fill((0, 0, 0));
     }
+}
+
+/// Defer destruction when a process is still executing on its own TTBR root.
+/// reschedule() switches to another root before performing the actual teardown.
+fn defer_release_user_image_locked(slot: usize) {
+    if slot == 0 || slot >= MAX_THREADS {
+        fatal("invalid user address-space release slot");
+    }
+    unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] = true; }
 }
 
 /// Map an existing process-owned page into another process with a genuine second
@@ -1379,6 +1391,14 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             ACTIVE_SPACE = space;
         }
     }
+    // The outgoing process is no longer running under its old root. Reclaim deferred
+    // address spaces only after the new TTBR root has been installed.
+    for slot in 1..MAX_THREADS {
+        let pending = unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] };
+        if pending && slot != unsafe { ACTIVE_SPACE } {
+            release_user_image_locked(slot);
+        }
+    }
     sp as *mut Frame
 }
 
@@ -1414,7 +1434,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 if USER_DATA_MAPPED[id].swap(false, SeqCst) {
                     let _ = arch::map_user_data(id, false);
                 }
-                locked(|| release_user_image_locked(id));
+                locked(|| defer_release_user_image_locked(id));
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
                 sched().exit_current_zombie();
                 return reschedule(f);
@@ -1860,7 +1880,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 if USER_DATA_MAPPED[s.current].swap(false, SeqCst) {
                     let _ = arch::map_user_data(s.current, false);
                 }
-                locked(|| release_user_image_locked(s.current));
+                locked(|| defer_release_user_image_locked(s.current));
                 let process_id = unsafe { PROCESS_IDS[s.current] };
                 kprintln!(
                     "process: user pid {:#x} exit({})",
