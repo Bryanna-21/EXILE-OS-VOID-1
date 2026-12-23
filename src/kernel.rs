@@ -4,9 +4,9 @@ use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use nebula_core::address_space::{AddressSpace, AddressSpaceError, Permissions};
 #[cfg(target_arch = "arm")]
-use nebula_core::address_space_a32::Armv7PageTableBackend;
+use nebula_core::address_space_a32::{Armv7PageTableBackend, Armv7PageTableState};
 #[cfg(target_arch = "aarch64")]
-use nebula_core::address_space_a64::Aarch64PageTableBackend;
+use nebula_core::address_space_a64::{Aarch64PageTableBackend, Aarch64PageTableState};
 use nebula_core::boot::{
     AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel, MemoryHandoff, RegionKind,
 };
@@ -68,6 +68,10 @@ pub enum Event {
 
 static mut SCHED: Scheduler = Scheduler::new();
 static mut FRAMES: Option<FramePool<'static>> = None;
+#[cfg(target_arch = "arm")]
+static mut ARMV7_PAGE_TABLE_STATE: Armv7PageTableState = Armv7PageTableState::new();
+#[cfg(target_arch = "aarch64")]
+static mut AARCH64_PAGE_TABLE_STATE: Aarch64PageTableState = Aarch64PageTableState::new();
 static mut KERNEL_HEAP: KernelHeap = KernelHeap::new();
 static mut FRAME_LEASE_STORE: FrameLeaseStore = FrameLeaseStore::new();
 static mut BITMAP: [u64; BITMAP_WORDS] = [0; BITMAP_WORDS];
@@ -686,7 +690,9 @@ fn managed_page_table_backend_self_test() {
         };
         #[cfg(target_arch = "aarch64")]
         {
-            let mut backend = Aarch64PageTableBackend::new(pool);
+            // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
+            let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+            let mut backend = Aarch64PageTableBackend::new(pool, state);
             let mut space =
                 AddressSpace::create(&mut backend, OWNER, &[30, 21, 12], &[512, 512, 512])?;
             space.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
@@ -706,7 +712,9 @@ fn managed_page_table_backend_self_test() {
         }
         #[cfg(target_arch = "arm")]
         {
-            let mut backend = Armv7PageTableBackend::new(pool);
+            // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
+            let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+            let mut backend = Armv7PageTableBackend::new(pool, state);
             let mut space = AddressSpace::create(&mut backend, OWNER, &[20, 12], &[4096, 256])?;
             space.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
             if space.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
