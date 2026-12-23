@@ -510,10 +510,25 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
     let Some(end) = address.checked_add(length) else {
         return false;
     };
+    let dynamic_root = crate::kernel::address_space_root(slot);
     let mut page = address & !(PAGE - 1);
     let last = (end - 1) & !(PAGE - 1);
     loop {
-        let descriptor = if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
+        let descriptor = if let Some(root) = dynamic_root {
+            // Walk the active managed root, which shares only the immutable kernel
+            // upper-level mappings and owns the ELF-window leaf tables.
+            let l0 = unsafe { *((root as *const u64).add(((page >> 30) & 0x1ff) as usize)) };
+            if l0 & 0b11 != 0b11 {
+                return false;
+            }
+            let l1_table = (l0 & pt::ADDR_MASK) as *const u64;
+            let l1 = unsafe { *l1_table.add(((page >> 21) & 0x1ff) as usize) };
+            if l1 & 0b11 != 0b11 {
+                return false;
+            }
+            let l2_table = (l1 & pt::ADDR_MASK) as *const u64;
+            unsafe { *l2_table.add(((page >> 12) & 0x1ff) as usize) }
+        } else if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
             .contains(&page)
         {
             let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
