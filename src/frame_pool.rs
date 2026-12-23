@@ -338,10 +338,19 @@ impl<'a> FramePool<'a> {
         if count == 0 || count > 4 || alignment_pages == 0 || !alignment_pages.is_power_of_two() {
             return None;
         }
-        if self.lease_store.entries.iter().filter(|entry| entry.is_none()).count() < count {
+        if self
+            .lease_store
+            .entries
+            .iter()
+            .filter(|entry| entry.is_none())
+            .count()
+            < count
+        {
             return None;
         }
-        let base = self.allocator.alloc_contig_aligned(count, alignment_pages)?;
+        let base = self
+            .allocator
+            .alloc_contig_aligned(count, alignment_pages)?;
         let mut leases = [None; 4];
         for index in 0..count {
             let address = base + index as u64 * PAGE;
@@ -361,15 +370,15 @@ impl<'a> FramePool<'a> {
                 }
             }
         }
-        Some(FrameRunLease { base, count: count as u8, leases })
+        Some(FrameRunLease {
+            base,
+            count: count as u8,
+            leases,
+        })
     }
 
     /// Release every page lease in a run after validating the complete run first.
-    pub fn release_run_owned(
-        &mut self,
-        owner: u64,
-        run: FrameRunLease,
-    ) -> Result<(), PoolError> {
+    pub fn release_run_owned(&mut self, owner: u64, run: FrameRunLease) -> Result<(), PoolError> {
         let count = run.count as usize;
         if count == 0 || count > 4 || !run.base.is_multiple_of(PAGE) {
             return Err(PoolError::StaleLease);
