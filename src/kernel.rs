@@ -892,6 +892,22 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         heap_backing,
         heap_backing + KERNEL_HEAP_FRAMES * PAGE as usize,
     );
+    kprintln!(
+        "kernel statics: lease_store={:#x}..{:#x} bitmap={:#x}..{:#x} kstacks={:#x}..{:#x}",
+        &raw const FRAME_LEASE_STORE as usize,
+        &raw const FRAME_LEASE_STORE as usize + core::mem::size_of::<FrameLeaseStore>(),
+        &raw const BITMAP as usize,
+        &raw const BITMAP as usize + core::mem::size_of_val(&*(&raw const BITMAP)),
+        &raw const KSTACKS as usize,
+        &raw const KSTACKS as usize + core::mem::size_of_val(&*(&raw const KSTACKS)),
+    );
+    #[cfg(target_arch = "aarch64")]
+    kprintln!(
+        "AArch64 table state: {:#x}..{:#x}",
+        &raw const AARCH64_PAGE_TABLE_STATE as usize,
+        &raw const AARCH64_PAGE_TABLE_STATE as usize
+            + core::mem::size_of::<Aarch64PageTableState>(),
+    );
     // SAFETY: the frame pool owns these 16 contiguous frames; the identity map covers RAM.
     unsafe {
         let heap = &mut *(&raw mut KERNEL_HEAP);
