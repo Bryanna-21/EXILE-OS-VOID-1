@@ -96,7 +96,7 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_, '_> {
         // SAFETY: FramePool returns an exclusive, page-aligned managed frame. The
         // backend owns its lease and the kernel identity map covers managed RAM.
         unsafe {
-            core::ptr::write_bytes(Self::table_ptr(lease.address), 0, PAGE_BYTES);
+            core::ptr::write_bytes(Self::table_ptr(lease.address).cast::<u8>(), 0, PAGE_BYTES);
         }
         self.state.tables[slot] = Some(TableRecord {
             owner,
