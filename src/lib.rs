@@ -4,6 +4,8 @@
 pub mod address_space;
 #[cfg(target_arch = "aarch64")]
 pub mod address_space_a64;
+#[cfg(target_arch = "arm")]
+pub mod address_space_a32;
 pub mod boot;
 pub mod elf;
 pub mod fdt;
