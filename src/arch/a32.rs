@@ -101,7 +101,9 @@ impl Frame {
             }
         }
     }
-    pub fn program_counter(&self) -> u64 { self.pc as u64 }
+    pub fn program_counter(&self) -> u64 {
+        self.pc as u64
+    }
     pub fn syscall_args(&self) -> (u64, u64, u64) {
         (self.r[7] as u64, self.r[0] as u64, self.r[1] as u64)
     }
