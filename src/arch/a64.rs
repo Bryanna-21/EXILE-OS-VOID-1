@@ -630,7 +630,6 @@ pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-
 /// Identity-map only complete usable RAM blocks. Reserved overlays and physical gaps
 /// remain unmapped; the image's first 2 MiB and the private ELF window use leaf tables.
 fn range_contains(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
@@ -865,9 +864,7 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
             }
             for p in 0..512usize {
                 let pa = RAM_BASE + p as u64 * PAGE;
-                if !range_contains(banks, pa, PAGE)
-                    || range_overlaps(reserved, pa, PAGE)
-                {
+                if !range_contains(banks, pa, PAGE) || range_overlaps(reserved, pa, PAGE) {
                     s.l3.0[p] = 0;
                     continue;
                 }
