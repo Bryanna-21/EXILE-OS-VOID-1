@@ -1386,10 +1386,6 @@ fn release_user_image_locked(slot: usize) {
     if destroy_user_address_space_locked(slot).is_err() {
         fatal("could not destroy managed user address space");
     }
-    // Clear the legacy static image table for compatibility with non-managed test paths.
-    if arch::clear_user_image(slot).is_err() {
-        fatal("could not clear legacy user ELF metadata");
-    }
 }
 
 /// Roll back a user slot whose managed root or stack could not be initialized.
