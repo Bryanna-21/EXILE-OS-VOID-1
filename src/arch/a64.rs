@@ -778,12 +778,31 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
     Ok(mapped)
 }
 
+/// Seed a managed root with this slot's established kernel mappings. The user ELF
+/// window's 2-MiB block is cleared so the managed address-space engine can install
+/// its own leaf table there. Static upper-level kernel tables remain borrowed.
+pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS || !root_physical.is_multiple_of(PAGE) {
+        return Err("invalid managed AArch64 root");
+    }
+    // SAFETY: caller owns the new root frame; slot tables are stable and this slot is not active.
+    unsafe {
+        let source = (*(&raw const SPACES))[slot].l1.0.as_ptr();
+        core::ptr::copy_nonoverlapping(source, root_physical as usize as *mut u64, 512);
+        let user_l2_index = ((crate::elf::USER_IMAGE_BASE >> 21) & 0x1ff) as usize;
+        (*(&raw mut SPACES))[slot].l2.0[user_l2_index] = 0;
+        (*(&raw mut USER_L3_PTRS))[slot] = core::ptr::null_mut();
+    }
+    Ok(())
+}
+
 /// Switch to thread slot `n`'s address space (0 = kernel only) and clear the EL0-writable
 /// thread register so it cannot carry data between processes.
 pub fn activate(n: usize) {
     // SAFETY: tables are immutable after mmu_enable; every space maps the kernel identically.
     unsafe {
-        let ttbr = (*(&raw const SPACES))[n].l1.0.as_ptr() as u64;
+        let ttbr = crate::kernel::address_space_root(n)
+            .unwrap_or((*(&raw const SPACES))[n].l1.0.as_ptr() as u64);
         asm!("dsb ish", "msr ttbr0_el1, {0}", "isb", "tlbi vmalle1", "dsb ish", "isb",
              "msr tpidr_el0, xzr", in(reg) ttbr, options(nostack));
     }
