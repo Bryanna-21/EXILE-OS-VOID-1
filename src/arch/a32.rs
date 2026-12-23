@@ -1,7 +1,7 @@
 //! ARMv7-A layer: trap frame, short-descriptor MMU with one address space per thread
 //! slot, generic timer, PSCI.
-use crate::kernel::{Event, FaultKind};
 use crate::frame_pool::{FrameLease, FramePool};
+use crate::kernel::{Event, FaultKind};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
 use nebula_core::fdt::PsciConduit;
@@ -781,20 +781,25 @@ pub fn install_granular_ram_mappings(
     reserved: &[(u64, u64)],
     safe_start: u64,
 ) -> Result<(usize, usize), &'static str> {
-    let aperture_end = RAM_BASE.checked_add(MAX_RAM).ok_or("RAM aperture overflow")?;
+    let aperture_end = RAM_BASE
+        .checked_add(MAX_RAM)
+        .ok_or("RAM aperture overflow")?;
     let mut tables = 0usize;
     let mut pages = 0usize;
     let mut base = RAM_BASE.checked_add(MIB).ok_or("RAM section overflow")?;
     while base < aperture_end {
         let section_end = base.checked_add(MIB).ok_or("RAM section overflow")?;
-        let user_overlap = base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < section_end;
+        let user_overlap =
+            base < nebula_core::elf::USER_MAX && nebula_core::elf::USER_MIN < section_end;
         if !user_overlap
             && (!range_contains32(banks, base, MIB) || range_overlaps32(reserved, base, MIB))
         {
             let mut usable_pages = 0usize;
             for index in 0..(MIB / PAGE) as usize {
                 let physical = base + index as u64 * PAGE;
-                if range_contains32(banks, physical, PAGE) && !range_overlaps32(reserved, physical, PAGE) {
+                if range_contains32(banks, physical, PAGE)
+                    && !range_overlaps32(reserved, physical, PAGE)
+                {
                     usable_pages += 1;
                 }
             }
@@ -813,7 +818,10 @@ pub fn install_granular_ram_mappings(
                         if range_contains32(banks, physical, PAGE)
                             && !range_overlaps32(reserved, physical, PAGE)
                         {
-                            core::ptr::write_volatile(table.add(index), pt32::small_page(physical as u32, Kind::Data));
+                            core::ptr::write_volatile(
+                                table.add(index),
+                                pt32::small_page(physical as u32, Kind::Data),
+                            );
                         }
                     }
                     let leases = &mut *(&raw mut GRANULAR_TABLE_LEASES);
