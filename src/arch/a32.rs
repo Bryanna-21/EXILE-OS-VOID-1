@@ -668,10 +668,33 @@ pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Seed a managed 16-KiB root with the established kernel section mappings.
+/// The user ELF section is cleared so the managed engine can allocate its coarse table.
+pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS || !root_physical.is_multiple_of(16 * 1024)
+        || root_physical > u32::MAX as u64
+    {
+        return Err("invalid managed ARMv7-A root");
+    }
+    // SAFETY: caller owns the new aligned root run; the source slot is inactive and stable.
+    unsafe {
+        let source = (*(&raw const L1S))[slot].0.as_ptr();
+        let destination = root_physical as usize as *mut u32;
+        core::ptr::copy_nonoverlapping(source, destination, 4096);
+        let user_l1_index = ((crate::elf::USER_IMAGE_BASE >> 20) & 0xfff) as usize;
+        core::ptr::write_volatile(destination.add(user_l1_index), 0);
+        (*(&raw mut USER_L2_PTRS))[slot] = core::ptr::null_mut();
+    }
+    Ok(())
+}
+
 /// TTBR0 value: inner/outer write-back write-allocate, shareable table walks.
 fn ttbr(n: usize) -> u32 {
-    // SAFETY: only takes the address of a static.
-    let p = unsafe { (&raw const L1S[n]) as usize as u32 };
+    // SAFETY: only takes the address of a static fallback root.
+    let static_root = unsafe { (&raw const L1S[n]) as usize as u32 };
+    let p = crate::kernel::address_space_root(n)
+        .map(|root| root as u32)
+        .unwrap_or(static_root);
     p | 0x4a
 }
 
