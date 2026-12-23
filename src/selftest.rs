@@ -341,6 +341,7 @@ pub extern "C" fn supervisor(_: usize) {
     check("200 yields return and time is monotonic", ticks() >= before);
     let v = arch::psci(psci_conduit(), 0x8400_0000);
     check("PSCI_VERSION reports >= 1.0", v != u32::MAX && v >> 16 >= 1);
+    let init_frames_before = with_frames(|pool| pool.free_frames());
     let init_pids = (
         crate::kernel::spawn_embedded_init(),
         crate::kernel::spawn_embedded_init(),
@@ -381,6 +382,11 @@ pub extern "C" fn supervisor(_: usize) {
     check(
         "two independently loaded Zig init ELF processes execute and exit cleanly",
         init_results == Some((Some(EXITED), Some(EXITED))),
+    );
+    check(
+        "simultaneous managed ELF address spaces release all frames after reap",
+        init_results == Some((Some(EXITED), Some(EXITED)))
+            && with_frames(|pool| pool.free_frames()) == init_frames_before,
     );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
     kprintln!("-- done: {p} passed, {f} failed --");
