@@ -149,13 +149,21 @@ impl<'a> FrameAlloc<'a> {
         if n == 0 || n > self.free || range_start >= range_end {
             return None;
         }
-        let allocator_end = self.base.checked_add((self.frames as u64).checked_mul(PAGE)?)?;
+        let allocator_end = self
+            .base
+            .checked_add((self.frames as u64).checked_mul(PAGE)?)?;
         let clipped_start = range_start.max(self.base);
         let clipped_end = range_end.min(allocator_end);
         if clipped_start >= clipped_end {
             return None;
         }
-        let start = usize::try_from(clipped_start.checked_add(PAGE - 1)?.checked_sub(self.base)? / PAGE).ok()?;
+        let start = usize::try_from(
+            clipped_start
+                .checked_add(PAGE - 1)?
+                .checked_sub(self.base)?
+                / PAGE,
+        )
+        .ok()?;
         let end = usize::try_from(clipped_end.checked_sub(self.base)? / PAGE).ok()?;
         let last = end.checked_sub(n)?;
         if start > last {
