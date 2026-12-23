@@ -83,7 +83,7 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_, '_> {
         if level >= 3 {
             return None;
         }
-        let slot = self.tables.iter().position(Option::is_none)?;
+        let slot = self.state.tables.iter().position(Option::is_none)?;
         let lease = self.frames.alloc_owned(owner)?;
         if !lease.address.is_multiple_of(PAGE_BYTES as u64) || lease.address & !pt::ADDR_MASK != 0 {
             let _ = self.frames.release_lease(owner, lease);
@@ -94,7 +94,7 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_, '_> {
         unsafe {
             core::ptr::write_bytes(Self::table_ptr(lease.address), 0, PAGE_BYTES);
         }
-        self.tables[slot] = Some(TableRecord {
+        self.state.tables[slot] = Some(TableRecord {
             owner,
             level,
             lease,
@@ -118,11 +118,11 @@ impl PageTableBackend for Aarch64PageTableBackend<'_, '_, '_> {
         if entries.iter().any(|entry| *entry != 0) {
             return Err(AddressSpaceError::Backend);
         }
-        let record = self.tables[slot].ok_or(AddressSpaceError::Backend)?;
+        let record = self.state.tables[slot].ok_or(AddressSpaceError::Backend)?;
         self.frames
             .release_lease(owner, record.lease)
             .map_err(|_| AddressSpaceError::InvalidLease)?;
-        self.tables[slot] = None;
+        self.state.tables[slot] = None;
         Ok(())
     }
 
