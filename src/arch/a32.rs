@@ -1,10 +1,10 @@
 //! ARMv7-A layer: trap frame, short-descriptor MMU with one address space per thread
 //! slot, generic timer, PSCI.
-use nebula_core::frame_pool::{FrameLease, FramePool};
 use crate::kernel::{Event, FaultKind};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
 use nebula_core::fdt::PsciConduit;
+use nebula_core::frame_pool::{FrameLease, FramePool};
 use nebula_core::pt::Kind;
 use nebula_core::pt32;
 use nebula_core::sched::MAX_THREADS;
