@@ -279,38 +279,64 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         unsafe { KSTACKS[slot] },
     );
     #[cfg(target_arch = "aarch64")]
-    let created = with_frames(|pool| -> Result<AddressSpace, ()> {
+    let created = with_frames(|pool| -> Result<(), ()> {
         let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
         let mut backend = Aarch64PageTableBackend::new(pool, state);
-        let space = AddressSpace::create(&mut backend, owner, &[30, 21, 12], &[512, 512, 512])
-            .map_err(|_| ())?;
-        arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
-        Ok(space)
-    });
-    #[cfg(target_arch = "arm")]
-    let created = with_frames(|pool| -> Result<AddressSpace, ()> {
-        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
-        let mut backend = Armv7PageTableBackend::new(pool, state);
-        let space =
-            AddressSpace::create(&mut backend, owner, &[20, 12], &[4096, 256]).map_err(|_| ())?;
-        arch::seed_user_address_space(slot, space.root_physical()).map_err(|_| ())?;
-        Ok(space)
-    });
-    let space = match created {
-        Ok(space) => space,
-        Err(()) => {
-            // SAFETY: this pointer is a fresh allocation with the matching layout.
-            unsafe {
-                (&mut *(&raw mut KERNEL_HEAP))
-                    .deallocate(allocation, layout)
-                    .unwrap_or_else(|_| fatal("address-space metadata rollback failed"));
-            }
+        // SAFETY: allocation has the exact size/alignment of AddressSpace and is
+        // exclusively owned until it is published in ADDRESS_SPACES.
+        let destination = unsafe {
+            &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
+        };
+        AddressSpace::create_in_place(
+            destination,
+            &mut backend,
+            owner,
+            &[30, 21, 12],
+            &[512, 512, 512],
+        )
+        .map_err(|_| ())?;
+        let space = unsafe { &mut *pointer };
+        if arch::seed_user_address_space(slot, space.root_physical()).is_err() {
+            space.destroy(&mut backend).map_err(|_| ())?;
             return Err(());
         }
-    };
-    // SAFETY: caller holds the kernel lock and this heap allocation is uniquely owned.
+        Ok(())
+    });
+    #[cfg(target_arch = "arm")]
+    let created = with_frames(|pool| -> Result<(), ()> {
+        let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+        let mut backend = Armv7PageTableBackend::new(pool, state);
+        // SAFETY: allocation has the exact size/alignment of AddressSpace and is
+        // exclusively owned until it is published in ADDRESS_SPACES.
+        let destination = unsafe {
+            &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
+        };
+        AddressSpace::create_in_place(
+            destination,
+            &mut backend,
+            owner,
+            &[20, 12],
+            &[4096, 256],
+        )
+        .map_err(|_| ())?;
+        let space = unsafe { &mut *pointer };
+        if arch::seed_user_address_space(slot, space.root_physical()).is_err() {
+            space.destroy(&mut backend).map_err(|_| ())?;
+            return Err(());
+        }
+        Ok(())
+    });
+    if created.is_err() {
+        // SAFETY: the heap allocation is exclusively owned here; AddressSpace has no Drop.
+        unsafe {
+            (&mut *(&raw mut KERNEL_HEAP))
+                .deallocate(allocation, layout)
+                .unwrap_or_else(|_| fatal("address-space metadata rollback failed"));
+        }
+        return Err(());
+    }
+    // SAFETY: caller holds the kernel lock and create_in_place initialized the object.
     unsafe {
-        pointer.write(space);
         ADDRESS_SPACES[slot] = pointer;
     }
     Ok(())
