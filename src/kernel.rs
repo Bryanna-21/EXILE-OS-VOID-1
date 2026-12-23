@@ -292,12 +292,16 @@ fn create_user_address_space_locked(slot: usize, owner: u64) -> Result<(), ()> {
         // SAFETY: allocation has the exact size/alignment of AddressSpace and is
         // exclusively owned until it is published in ADDRESS_SPACES.
         let destination = unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
-        AddressSpace::create_in_place(
+        AddressSpace::create_in_place_with_hook(
             destination,
             &mut backend,
             owner,
             &[30, 21, 12],
             &[512, 512, 512],
+            |root| {
+                kprintln!("ELF root allocation: slot={} pa={:#x}", slot, root);
+                log_user_frame_stage(slot, "after-root-allocation");
+            },
         )
         .map_err(|_| ())?;
         log_user_frame_stage(slot, "after-create-in-place");
