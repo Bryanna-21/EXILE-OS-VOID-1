@@ -945,6 +945,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
 /// it deliberately does not activate the test root.
 fn managed_page_table_backend_self_test() {
     let before = with_frames(|pool| pool.free_frames());
+    let layout = Layout::new::<AddressSpace>();
+    let allocation = unsafe { (&mut *(&raw mut KERNEL_HEAP)).allocate(layout) }
+        .unwrap_or_else(|| fatal("managed page-table self-test metadata allocation failed"));
+    let pointer = allocation.as_ptr().cast::<AddressSpace>();
+    let mut initialized = false;
     let result = with_frames(|pool| -> Result<(), AddressSpaceError> {
         const OWNER: u64 = u64::MAX - 17;
         let lease = pool
@@ -961,46 +966,100 @@ fn managed_page_table_backend_self_test() {
             // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
             let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
             let mut backend = Aarch64PageTableBackend::new(pool, state);
-            let mut space =
-                AddressSpace::create(&mut backend, OWNER, &[30, 21, 12], &[512, 512, 512])?;
-            space.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
-            if space.translate(&backend, 0x4000_1abc)? != lease.address + 0xabc {
-                return Err(AddressSpaceError::InvalidDescriptor);
-            }
-            space.protect_page(
+            // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
+            let destination = unsafe {
+                &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
+            };
+            if AddressSpace::create_in_place(
+                destination,
                 &mut backend,
-                0x4000_1000,
-                Permissions {
-                    writable: false,
-                    ..permissions
-                },
-            )?;
-            space.unmap_page(&mut backend, 0x4000_1000)?;
-            space.destroy(&mut backend)?;
+                OWNER,
+                &[30, 21, 12],
+                &[512, 512, 512],
+            )
+            .is_err()
+            {
+                backend.release_lease(OWNER, lease)?;
+                return Err(AddressSpaceError::TableExhausted);
+            }
+            initialized = true;
+            let space = unsafe { &mut *pointer };
+            let operations = (|| {
+                space.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
+                if space.translate(&backend, 0x4000_1abc)? != lease.address + 0xabc {
+                    return Err(AddressSpaceError::InvalidDescriptor);
+                }
+                space.protect_page(
+                    &mut backend,
+                    0x4000_1000,
+                    Permissions {
+                        writable: false,
+                        ..permissions
+                    },
+                )?;
+                space.unmap_page(&mut backend, 0x4000_1000)?;
+                Ok(())
+            })();
+            let teardown = space.destroy(&mut backend);
+            operations?;
+            teardown?;
         }
         #[cfg(target_arch = "arm")]
         {
             // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
             let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
             let mut backend = Armv7PageTableBackend::new(pool, state);
-            let mut space = AddressSpace::create(&mut backend, OWNER, &[20, 12], &[4096, 256])?;
-            space.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
-            if space.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
-                return Err(AddressSpaceError::InvalidDescriptor);
-            }
-            space.protect_page(
+            // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
+            let destination = unsafe {
+                &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
+            };
+            if AddressSpace::create_in_place(
+                destination,
                 &mut backend,
-                0x6000_1000,
-                Permissions {
-                    writable: false,
-                    ..permissions
-                },
-            )?;
-            space.unmap_page(&mut backend, 0x6000_1000)?;
-            space.destroy(&mut backend)?;
+                OWNER,
+                &[20, 12],
+                &[4096, 256],
+            )
+            .is_err()
+            {
+                backend.release_lease(OWNER, lease)?;
+                return Err(AddressSpaceError::TableExhausted);
+            }
+            initialized = true;
+            let space = unsafe { &mut *pointer };
+            let operations = (|| {
+                space.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
+                if space.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
+                    return Err(AddressSpaceError::InvalidDescriptor);
+                }
+                space.protect_page(
+                    &mut backend,
+                    0x6000_1000,
+                    Permissions {
+                        writable: false,
+                        ..permissions
+                    },
+                )?;
+                space.unmap_page(&mut backend, 0x6000_1000)?;
+                Ok(())
+            })();
+            let teardown = space.destroy(&mut backend);
+            operations?;
+            teardown?;
         }
         Ok(())
     });
+    if initialized {
+        // SAFETY: create_in_place initialized the object; destroy completed before this point
+        // on success, and AddressSpace has no Drop implementation.
+        unsafe { core::ptr::drop_in_place(pointer) };
+    }
+    // SAFETY: pointer is the matching heap allocation and is no longer in use.
+    unsafe {
+        (&mut *(&raw mut KERNEL_HEAP))
+            .deallocate(allocation, layout)
+            .unwrap_or_else(|_| fatal("managed page-table self-test metadata deallocation failed"));
+    }
     if result.is_err() {
         fatal("managed page-table backend self-test failed");
     }
