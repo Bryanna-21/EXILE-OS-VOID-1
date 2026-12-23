@@ -1,6 +1,6 @@
 //! ARMv7-A layer: trap frame, short-descriptor MMU with one address space per thread
 //! slot, generic timer, PSCI.
-use crate::frame_pool::{FrameLease, FramePool};
+use nebula_core::frame_pool::{FrameLease, FramePool};
 use crate::kernel::{Event, FaultKind};
 use crate::virt::RAM_BASE;
 use core::arch::{asm, global_asm};
@@ -79,7 +79,6 @@ const MAX_GRANULAR_TABLES: usize = 512;
 const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 32;
 static mut GRANULAR_TABLE_LEASES: [Option<FrameLease>; MAX_GRANULAR_TABLES] =
     [None; MAX_GRANULAR_TABLES];
-static mut GRANULAR_TABLE_COUNT: usize = 0;
 
 #[repr(C)]
 pub struct Frame {
@@ -845,7 +844,6 @@ pub fn install_granular_ram_mappings(
     unsafe {
         core::arch::asm!("dsb ishst", "mcr p15, 0, {zero}, c8, c7, 0", "dsb ish", "isb",
             zero = in(reg) 0u32, options(nostack));
-        GRANULAR_TABLE_COUNT = tables;
     }
     Ok((tables, pages))
 }
