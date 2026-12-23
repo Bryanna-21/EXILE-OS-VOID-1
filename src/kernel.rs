@@ -1901,7 +1901,48 @@ pub fn managed_process_mapping_api_self_test() -> bool {
             }
 
             const RANGE_VA: u64 = TEST_VA + PAGE;
+            const ROLLBACK_VA: u64 = RANGE_VA + 2 * PAGE;
+            map_user_page(SOURCE_SLOT, ROLLBACK_VA + PAGE, Kind::UserData)?;
+            if map_user_range(SOURCE_SLOT, ROLLBACK_VA, 2, Kind::UserData).is_ok() {
+                return Err(());
+            }
+            if unsafe { &*ADDRESS_SPACES[SOURCE_SLOT] }
+                .mapping_lease(ROLLBACK_VA)
+                .is_some()
+                || unsafe { &*ADDRESS_SPACES[SOURCE_SLOT] }
+                    .mapping_lease(ROLLBACK_VA + PAGE)
+                    .is_none()
+            {
+                return Err(());
+            }
+            unmap_user_page(SOURCE_SLOT, ROLLBACK_VA + PAGE)?;
+
             map_user_range(SOURCE_SLOT, RANGE_VA, 2, Kind::UserData)?;
+            const SHARED_ROLLBACK_VA: u64 = ROLLBACK_VA + 2 * PAGE;
+            map_user_page(TARGET_SLOT, SHARED_ROLLBACK_VA + PAGE, Kind::UserData)?;
+            if map_shared_user_range(
+                SOURCE_SLOT,
+                RANGE_VA,
+                TARGET_SLOT,
+                SHARED_ROLLBACK_VA,
+                2,
+                Kind::UserData,
+            )
+            .is_ok()
+            {
+                return Err(());
+            }
+            if unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                .mapping_lease(SHARED_ROLLBACK_VA)
+                .is_some()
+                || unsafe { &*ADDRESS_SPACES[TARGET_SLOT] }
+                    .mapping_lease(SHARED_ROLLBACK_VA + PAGE)
+                    .is_none()
+            {
+                return Err(());
+            }
+            unmap_user_page(TARGET_SLOT, SHARED_ROLLBACK_VA + PAGE)?;
+
             map_shared_user_range(
                 SOURCE_SLOT,
                 RANGE_VA,
