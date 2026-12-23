@@ -137,6 +137,55 @@ impl<'a> FrameAlloc<'a> {
         }
         None
     }
+    /// Allocate a contiguous run wholly inside a caller-designated mapped physical range.
+    /// The range is clipped to the allocator and rounded inward to complete pages. This is
+    /// used for early page-table backing so the kernel never writes through an unmapped alias.
+    pub fn alloc_contig_in_range(
+        &mut self,
+        n: usize,
+        range_start: u64,
+        range_end: u64,
+    ) -> Option<u64> {
+        if n == 0 || n > self.free || range_start >= range_end {
+            return None;
+        }
+        let allocator_end = self.base.checked_add((self.frames as u64).checked_mul(PAGE)?)?;
+        let clipped_start = range_start.max(self.base);
+        let clipped_end = range_end.min(allocator_end);
+        if clipped_start >= clipped_end {
+            return None;
+        }
+        let start = usize::try_from(clipped_start.checked_add(PAGE - 1)?.checked_sub(self.base)? / PAGE).ok()?;
+        let end = usize::try_from(clipped_end.checked_sub(self.base)? / PAGE).ok()?;
+        let last = end.checked_sub(n)?;
+        if start > last {
+            return None;
+        }
+        // Prefer the allocator hint, then wrap once within the permitted range.
+        for pass in 0..2 {
+            let (lo, hi) = if pass == 0 {
+                (start.max(self.hint), last)
+            } else {
+                (start, last.min(self.hint.saturating_sub(1)))
+            };
+            if lo > hi {
+                continue;
+            }
+            for candidate in lo..=hi {
+                let finish = candidate.checked_add(n)?;
+                if (candidate..finish).all(|index| !self.get(index)) {
+                    for index in candidate..finish {
+                        self.set(index, true);
+                    }
+                    self.free -= n;
+                    self.hint = finish % self.frames.max(1);
+                    return Some(self.base + candidate as u64 * PAGE);
+                }
+            }
+        }
+        None
+    }
+
     pub fn alloc(&mut self) -> Option<u64> {
         self.alloc_contig(1)
     }
