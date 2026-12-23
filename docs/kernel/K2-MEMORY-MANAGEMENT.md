@@ -98,10 +98,10 @@ The retained default-boot artifact logs show the AArch64 reserved-overlay case i
 
 ## Remaining K2 completion gates
 
-1. Generalize user mapping and shared-mapping interfaces beyond the fixed ELF virtual window, with validated arbitrary ranges and transactional rollback.
-2. Migrate the remaining per-slot user stack and ELF bookkeeping responsibilities into a unified process memory-map abstraction without breaking the existing userspace ABI.
-3. Increase or dynamically manage the 64-record architecture table-lease registry and the fixed per-address-space mapping metadata capacity, with explicit exhaustion and recovery tests.
-4. Expand resource-pressure tests across fragmented RAM, page-table exhaustion, failed process creation, shared mappings, and repeated teardown.
-5. Continue to pass formatting, lint, all host tests, both architecture builds and boots, Zig userspace, and the complete QEMU acceptance matrix on the final implementation commit.
+1. Add a deterministic failed-process-creation test that forces failure after the managed root and at least one user page have been allocated, then proves address-space tables, mapping leases, kernel stack frames, process identity, and handle state are all rolled back.
+2. Add a repeated spawn/exit/wait/reap pressure test that runs alongside shared mappings and verifies the frame pool, table registries, process slots, and heap return to their baseline capacities.
+3. Decide whether K2 includes a new userspace syscall ABI for arbitrary mapping ranges. The kernel mapping APIs are generalized and tested, but ABI v1 deliberately retains its single fixed compatibility mapping; do not silently change the existing ABI.
+4. Keep the explicit bounded-capacity behavior documented: 512 mappings per address space, 512 managed tables per architecture registry, 512 granular direct-map tables, and 4096 frame leases. These capacities must continue to fail safely and recover cleanly under pressure.
+5. Re-run formatting, lint, all host tests, both architecture builds and boots, Zig userspace, and the complete QEMU acceptance matrix after the final implementation and documentation changes.
 
-**K2 is not complete.** Managed process roots are active, shared mappings have ownership-aware lifetime tests, and fragmented direct-map regions now receive granular page mappings. The remaining limits above must be addressed and validated before K2 can be called complete.
+**K2 is not complete.** The current branch has generalized kernel mapping APIs, transactional range rollback, 512-entry managed-table registries, frame-lease and mapping-capacity tests, and granular fragmented-RAM mappings. The remaining process-failure and repeated-lifecycle pressure tests above are still required before K2 can be called complete.
