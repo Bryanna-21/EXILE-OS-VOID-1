@@ -85,9 +85,7 @@ impl PageTableBackend for Armv7PageTableBackend<'_, '_> {
             _ => return None,
         };
         let run = self.frames.alloc_run_owned(owner, count, alignment_pages)?;
-        if run.base > u32::MAX as u64
-            || (level == 0 && !run.base.is_multiple_of(16 * 1024))
-        {
+        if run.base > u32::MAX as u64 || (level == 0 && !run.base.is_multiple_of(16 * 1024)) {
             let _ = self.frames.release_run_owned(owner, run);
             return None;
         }
@@ -158,15 +156,8 @@ impl PageTableBackend for Armv7PageTableBackend<'_, '_> {
             .then_some(descriptor & 0xffff_fc00)
     }
 
-    fn table_descriptor(
-        &self,
-        physical: u64,
-        level: usize,
-    ) -> Result<u64, AddressSpaceError> {
-        if level != 0
-            || physical > u32::MAX as u64
-            || !physical.is_multiple_of(1024)
-        {
+    fn table_descriptor(&self, physical: u64, level: usize) -> Result<u64, AddressSpaceError> {
+        if level != 0 || physical > u32::MAX as u64 || !physical.is_multiple_of(1024) {
             return Err(AddressSpaceError::AddressOutOfRange);
         }
         Ok(pt32::table(physical as u32) as u64)
