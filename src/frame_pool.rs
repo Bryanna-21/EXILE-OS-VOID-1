@@ -452,6 +452,30 @@ impl<'a> FramePool<'a> {
         Ok(())
     }
 
+    /// Allocate and lease one page from a physical range that the architecture
+    /// guarantees is already identity mapped. Reservations and bank holes remain
+    /// excluded by the underlying allocator.
+    pub fn alloc_owned_in_range(
+        &mut self,
+        owner: u64,
+        range_start: u64,
+        range_end: u64,
+    ) -> Option<FrameLease> {
+        if !self.lease_store.entries.iter().any(Option::is_none) {
+            return None;
+        }
+        let address = self
+            .allocator
+            .alloc_contig_in_range(1, range_start, range_end)?;
+        match self.allocate_lease_slot(address, owner) {
+            Some(lease) => Some(lease),
+            None => {
+                let _ = self.allocator.free_contig(address, 1);
+                None
+            }
+        }
+    }
+
     pub fn alloc(&mut self) -> Option<u64> {
         self.allocator.alloc()
     }
