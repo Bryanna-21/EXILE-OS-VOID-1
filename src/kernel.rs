@@ -2153,7 +2153,7 @@ fn build_two_page_failure_elf() -> [u8; 257] {
 fn failed_user_elf_spawn_rollback_self_test() -> bool {
     const HELD_RUNS: usize = 256;
     #[cfg(target_arch = "aarch64")]
-    const KEEP_FREE: usize = 11;
+    const KEEP_FREE: usize = 10;
     #[cfg(target_arch = "arm")]
     const KEEP_FREE: usize = 12;
 
