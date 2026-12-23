@@ -965,9 +965,8 @@ fn managed_page_table_backend_self_test() {
             let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
             let mut backend = Aarch64PageTableBackend::new(pool, state);
             // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
-            let destination = unsafe {
-                &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>()
-            };
+            let destination =
+                unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
             if AddressSpace::create_in_place(
                 destination,
                 &mut backend,
