@@ -1159,13 +1159,6 @@ pub fn run_user_copy_matrix_test() -> bool {
                 return false;
             }
         };
-        if map_test_page(base + 2 * PAGE, &[]).is_none() {
-            if destroy_user_address_space_locked(SLOT).is_err() {
-                fatal("user-copy matrix address-space rollback failed");
-            }
-            return false;
-        }
-
         let mut ok = true;
         arch::activate(SLOT);
         unsafe { ACTIVE_SPACE = SLOT };
@@ -1202,6 +1195,11 @@ pub fn run_user_copy_matrix_test() -> bool {
         // Add the middle page temporarily to qualify a successful cross-page copy.
         let middle_frame = map_test_page(base + PAGE, &[0x33, 0x44]);
         if let Some(middle_frame) = middle_frame {
+            // SAFETY: the temporary page is still uniquely mapped and owned by this test.
+            unsafe {
+                core::ptr::write_volatile(middle_frame as usize as *mut u8, 0x33);
+                core::ptr::write_volatile((middle_frame + 1) as usize as *mut u8, 0x44);
+            }
             let mut cross_page = [0u8; 4];
             let copied = unsafe {
                 arch::copy_from_user(
@@ -1227,7 +1225,7 @@ pub fn run_user_copy_matrix_test() -> bool {
             ok &= observed == [0xc3, 0xd4];
 
             let unmapped = unmap_managed_user_page_locked(SLOT, base + PAGE);
-            ok &= unmapped == Some(middle_frame);
+            ok &= unmapped == Ok(middle_frame);
         } else {
             ok = false;
         }
