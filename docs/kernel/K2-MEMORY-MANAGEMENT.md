@@ -1,7 +1,7 @@
 # K2 — Memory Management and Address-Space Integration
 
-**Branch:** `kernel/k2-address-space-completion`  
-**Base:** `1dd4bef2f91e30a82ff2a6264faeeee2c3decf49`  
+**Branch:** `kernel/k2-managed-page-table-backends`  
+**Base:** `a07edddd08f2b4e27c05f5726bd2f49d2e7d0d5f`  
 **Status:** In progress; K2 is not complete.
 
 ## Reused baseline
@@ -53,7 +53,29 @@ QEMU validation is required before treating the architecture fixups as accepted.
 
 The continuation branch adds `src/address_space.rs`, an allocation-free address-space engine with a backend contract for architecture table descriptors, managed table-frame allocation, frame-lease validation/cloning/release, and TLB invalidation. It supports configurable level geometry (three levels for AArch64 and two levels for ARMv7-A), page map/translate/protect/unmap, shared-frame lease cloning, transactional contiguous-range mapping, rollback of newly allocated intermediate tables, and bottom-up reclamation of empty tables.
 
-Host tests exercise mapping, translation, permission changes, shared lease lifetime, duplicate/stale-owner rejection, table exhaustion rollback, and table reclamation. The current tests use a test backend. **The engine is not yet connected to the live AArch64 or ARMv7-A MMU backend or process/ELF lifecycle.** It therefore does not yet replace the fixed per-slot roots and architecture-specific ELF-window routines described above, and must not be treated as production hardware page-table integration.
+Host tests exercise mapping, translation, permission changes, shared lease lifetime, duplicate/stale-owner rejection, table exhaustion rollback, and table reclamation.
+
+The current continuation adds two architecture-specific managed-frame backends:
+
+- `src/address_space_a64.rs` allocates and zeroes AArch64 4-KiB translation-table frames from `FramePool`, records owner-bound table leases, encodes stage-1 table/page descriptors, validates leaf leases, clones/releases shared mapping leases, refuses to release non-empty tables, and performs the required per-VA EL1 TLB invalidation sequence.
+- `src/address_space_a32.rs` implements ARMv7-A short descriptors. Its first-level root is allocated as four contiguous 4-KiB frames with a physical 16-KiB alignment guarantee; each coarse second-level table uses a managed frame run. Root/table ownership and release are tracked through `FrameRunLease`.
+- `src/frame.rs` now supports aligned contiguous allocation. `src/frame_pool.rs` provides up-to-four-page owned runs with one lease per page, validates all ownership tokens before release, and tests shared-frame retention while a run is released.
+- Each architecture backend keeps its table-lease registry in a persistent state object so short-lived backend borrows can operate on address spaces across calls. The current registry is deliberately capped at 64 live table records to preserve the ARMv7-A 1-MiB boot-image linker constraint. This is enough for the current bounded process image workload, but it is a documented capacity limit for highly fragmented general address spaces.
+
+**Important integration boundary:** the backends are implemented but are not yet activated by the live architecture switch path. AArch64 `activate()` and ARMv7-A `activate()` still switch to the legacy static per-slot roots; process and ELF operations still use the fixed ELF-window routines and separate mapping lease arrays. The backend modules deliberately document that TTBR activation and migration are still pending. Do not treat this as completed K2 hardware integration.
+
+## Architecture backend self-test
+
+After the managed frame pool and kernel heap are initialized, the boot path now runs the real architecture backend against a temporary, non-activated address space. Both target builds exercise root allocation, intermediate-table allocation, a user-page mapping, translation with a non-zero page offset, permission change, unmap, bottom-up intermediate-table reclamation, root destruction, and a before/after free-frame count check. Any error or frame leak is fatal to boot.
+
+The QEMU run on commit `c3104a04a436caa8fc00f87ed43ca2715a9e493b` logged:
+
+- AArch64: `managed page tables: allocation, walk, protect, unmap and reclamation PASS`; full Nebula self-test PASS.
+- ARMv7-A: the same managed-page-table PASS marker; full Nebula self-test PASS.
+
+The backend table-lease registry is now stored in a persistent architecture state object rather than being embedded in a temporary backend value. The current 64-record cap is shared across all live address spaces on that architecture and must be increased or made dynamically managed before claiming unrestricted fragmented address-space capacity.
+
+This validates the backend's real managed-frame operations on both QEMU architectures. It does **not** validate switching a running process onto the new root: the self-test intentionally never activates it. The production process/ELF path still uses the legacy static per-slot roots and ELF-window helpers.
 
 ## Kernel heap
 
@@ -74,10 +96,13 @@ PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 
 - Code commit `8f623ce5f969acbb21352c7b0c813f1d91acbfeb`: Host checks run **51177084649** passed; Quality run **51177084665** passed; ARM build and QEMU run **51177067152** passed, including both architecture boots and the full QEMU acceptance matrix; Zig userspace U1 run **51177066899** passed on AArch64 and ARMv7-A.
 - Validation references are commit-specific. A later code or documentation commit must have its own complete workflow results before it can be called green.
 
+- Validation for backend/runtime self-test commit `c3104a04a436caa8fc00f87ed43ca2715a9e493b`: Host checks **51315242816**, Quality **51315243125**, Zig userspace U1 **51315242815**, and ARM build/QEMU **51315242752** all passed; both managed-page-table boot self-tests and all QEMU matrix cases passed.
+- Latest validation after persistent backend-state and 64-record ARM32 image-size adjustments, commit `e8b6c9320974731e45b2de917472ec6e698f452b`: Host checks **51316705071**, Quality **51316705031**, Zig userspace U1 **51316705129**, and ARM build/QEMU **51316705011** all passed. Both AArch64 and ARMv7-A builds and boot self-tests passed; all 14 QEMU matrix configurations reported 38/38 passing.
+
 ## Remaining K2 completion gates
 
-1. Connect the new reusable address-space engine to real AArch64 and ARMv7-A page-table backends, then integrate create/map/unmap/protect/shared mappings and destruction into process and ELF teardown. The current engine is host-tested but has no live hardware backend.
-2. Replace the fixed per-slot roots and upper-level tables with managed-frame-backed architecture page-table trees. Validate descriptor alignment/attributes, TLB ordering, root activation, and safe reclamation on both architectures.
+1. Wire the implemented AArch64 and ARMv7-A managed page-table backends into the live architecture address-space switch path. Copy or construct the required kernel mappings safely, install the dynamic root, and validate TTBR/TTBCR/TTBR0 or TTBR/TTBCR-compatible activation and context-switch semantics.
+2. Migrate process creation, ELF mapping, user-copy validation, shared mappings, and process teardown from the fixed ELF-window routines and separate per-slot lease arrays to the reusable address-space object. Preserve kernel mappings while reclaiming only owned dynamic tables.
 3. Replace conservative block quarantine with granular mappings so supported usable RAM pages can be mapped without exposing reserved or absent memory.
 4. Add stronger architecture tests for page-table allocation exhaustion/recovery, map/unmap/remap cycles, address-space destruction, shared-frame lifetime, cross-page and partial-copy faults, and repeated process teardown.
 5. Pass formatting, lint, all host tests, AArch64 build/QEMU, ARMv7-A build/QEMU, Zig userspace, and every repository CI workflow on the final branch commit.

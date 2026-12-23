@@ -86,6 +86,9 @@ impl Frame {
             None => self.spsr = 0x5, // EL1h, interrupts enabled
         }
     }
+    pub fn program_counter(&self) -> u64 {
+        self.elr
+    }
     pub fn syscall_args(&self) -> (u64, u64, u64) {
         (self.x[8], self.x[0], self.x[1])
     }
@@ -510,10 +513,25 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
     let Some(end) = address.checked_add(length) else {
         return false;
     };
+    let dynamic_root = crate::kernel::address_space_root(slot);
     let mut page = address & !(PAGE - 1);
     let last = (end - 1) & !(PAGE - 1);
     loop {
-        let descriptor = if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
+        let descriptor = if let Some(root) = dynamic_root {
+            // Walk the active managed root, which shares only the immutable kernel
+            // upper-level mappings and owns the ELF-window leaf tables.
+            let l0 = unsafe { *((root as *const u64).add(((page >> 30) & 0x1ff) as usize)) };
+            if l0 & 0b11 != 0b11 {
+                return false;
+            }
+            let l1_table = (l0 & pt::ADDR_MASK) as *const u64;
+            let l1 = unsafe { *l1_table.add(((page >> 21) & 0x1ff) as usize) };
+            if l1 & 0b11 != 0b11 {
+                return false;
+            }
+            let l2_table = (l1 & pt::ADDR_MASK) as *const u64;
+            unsafe { *l2_table.add(((page >> 12) & 0x1ff) as usize) }
+        } else if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
             .contains(&page)
         {
             let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
@@ -778,12 +796,58 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
     Ok(mapped)
 }
 
+/// Seed a managed root with this slot's established kernel mappings. The user ELF
+/// window's 2-MiB block is cleared so the managed address-space engine can install
+/// its own leaf table there. Static upper-level kernel tables remain borrowed.
+pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS || !root_physical.is_multiple_of(PAGE) {
+        return Err("invalid managed AArch64 root");
+    }
+    // SAFETY: caller owns the new root frame; slot tables are stable and this slot is not active.
+    unsafe {
+        let source = (*(&raw const SPACES))[slot].l1.0.as_ptr();
+        core::ptr::copy_nonoverlapping(source, root_physical as usize as *mut u64, 512);
+        let user_l2_index = ((nebula_core::elf::USER_MIN >> 21) & 0x1ff) as usize;
+        (*(&raw mut SPACES))[slot].l2.0[user_l2_index] = 0;
+        (*(&raw mut USER_L3_PTRS))[slot] = core::ptr::null_mut();
+    }
+    Ok(())
+}
+
+/// Read the active TTBR0 root for diagnostics.
+pub fn current_ttbr0() -> u64 {
+    let value: u64;
+    // SAFETY: reading TTBR0_EL1 has no side effects.
+    unsafe {
+        asm!("mrs {0}, ttbr0_el1", out(reg) value, options(nomem, nostack, preserves_flags));
+    }
+    value & pt::ADDR_MASK
+}
+
+/// Diagnostic translation through the established kernel identity map for a slot.
+pub fn debug_page_mapping(slot: usize, virtual_address: u64) -> Option<u64> {
+    if slot >= MAX_THREADS || virtual_address < RAM_BASE || virtual_address >= RAM_BASE + (2 << 20)
+    {
+        return None;
+    }
+    let page_index = ((virtual_address - RAM_BASE) / PAGE) as usize;
+    // SAFETY: the static L3 tables are initialized by mmu_enable and remain stable.
+    unsafe {
+        let descriptor = (*(&raw const SPACES))[slot].l3.0[page_index];
+        if descriptor & 0b11 != pt::PAGE_DESC {
+            return None;
+        }
+        Some((descriptor & pt::ADDR_MASK) | (virtual_address & (PAGE - 1)))
+    }
+}
+
 /// Switch to thread slot `n`'s address space (0 = kernel only) and clear the EL0-writable
 /// thread register so it cannot carry data between processes.
 pub fn activate(n: usize) {
     // SAFETY: tables are immutable after mmu_enable; every space maps the kernel identically.
     unsafe {
-        let ttbr = (*(&raw const SPACES))[n].l1.0.as_ptr() as u64;
+        let ttbr = crate::kernel::address_space_root(n)
+            .unwrap_or((*(&raw const SPACES))[n].l1.0.as_ptr() as u64);
         asm!("dsb ish", "msr ttbr0_el1, {0}", "isb", "tlbi vmalle1", "dsb ish", "isb",
              "msr tpidr_el0, xzr", in(reg) ttbr, options(nostack));
     }

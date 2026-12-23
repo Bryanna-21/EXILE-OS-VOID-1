@@ -27,6 +27,14 @@ pub struct FrameLease {
     pub address: u64,
 }
 
+/// Ownership for a small physically contiguous run (currently up to four pages).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameRunLease {
+    pub base: u64,
+    pub count: u8,
+    pub leases: [Option<FrameLease>; 4],
+}
+
 #[derive(Clone, Copy)]
 struct LeaseEntry {
     token: u64,
@@ -53,6 +61,19 @@ impl FrameLeaseStore {
             generations: [1; MAX_FRAME_LEASES],
             active: 0,
         }
+    }
+
+    /// Copy active physical lease addresses for one owner into caller storage.
+    /// Returns the number copied; excess leases are omitted when the output is short.
+    pub fn owner_addresses(&self, owner: u64, output: &mut [u64]) -> usize {
+        let mut count = 0;
+        for entry in self.entries.iter().flatten() {
+            if entry.owner == owner && count < output.len() {
+                output[count] = entry.address;
+                count += 1;
+            }
+        }
+        count
     }
 }
 
@@ -311,6 +332,89 @@ impl<'a> FramePool<'a> {
         Ok(())
     }
 
+    /// Validate that a lease token still names the requested frame and owner.
+    /// This is intentionally read-only so page-table backends can reject stale or
+    /// cross-process ownership before publishing a descriptor.
+    pub fn validate_lease(&self, owner: u64, lease: FrameLease) -> bool {
+        self.lease_slot(lease.token, lease.address)
+            .is_ok_and(|(_, entry)| entry.owner == owner)
+    }
+
+    /// Allocate up to four contiguous pages with physical-start alignment and
+    /// an independent ownership lease for every page in the run.
+    pub fn alloc_run_owned(
+        &mut self,
+        owner: u64,
+        count: usize,
+        alignment_pages: usize,
+    ) -> Option<FrameRunLease> {
+        if count == 0 || count > 4 || alignment_pages == 0 || !alignment_pages.is_power_of_two() {
+            return None;
+        }
+        if self
+            .lease_store
+            .entries
+            .iter()
+            .filter(|entry| entry.is_none())
+            .count()
+            < count
+        {
+            return None;
+        }
+        let base = self
+            .allocator
+            .alloc_contig_aligned(count, alignment_pages)?;
+        let mut leases = [None; 4];
+        for index in 0..count {
+            let address = base + index as u64 * PAGE;
+            match self.allocate_lease_slot(address, owner) {
+                Some(lease) => leases[index] = Some(lease),
+                None => {
+                    for lease in leases.iter().flatten().copied() {
+                        if let Ok((slot, _)) = self.lease_slot(lease.token, lease.address) {
+                            self.lease_store.entries[slot] = None;
+                            self.lease_store.active -= 1;
+                            self.lease_store.generations[slot] =
+                                self.lease_store.generations[slot].wrapping_add(1).max(1);
+                        }
+                    }
+                    let _ = self.allocator.free_contig(base, count);
+                    return None;
+                }
+            }
+        }
+        Some(FrameRunLease {
+            base,
+            count: count as u8,
+            leases,
+        })
+    }
+
+    /// Release every page lease in a run after validating the complete run first.
+    pub fn release_run_owned(&mut self, owner: u64, run: FrameRunLease) -> Result<(), PoolError> {
+        let count = run.count as usize;
+        if count == 0 || count > 4 || !run.base.is_multiple_of(PAGE) {
+            return Err(PoolError::StaleLease);
+        }
+        for index in 0..count {
+            let lease = run.leases[index].ok_or(PoolError::StaleLease)?;
+            if lease.address != run.base + index as u64 * PAGE {
+                return Err(PoolError::StaleLease);
+            }
+            let (_, entry) = self.lease_slot(lease.token, lease.address)?;
+            if entry.owner != owner {
+                return Err(PoolError::WrongOwner);
+            }
+        }
+        if run.leases[count..].iter().any(Option::is_some) {
+            return Err(PoolError::StaleLease);
+        }
+        for lease in run.leases.iter().take(count).flatten().copied() {
+            self.release_lease(owner, lease)?;
+        }
+        Ok(())
+    }
+
     pub fn lease_count(&self, address: u64) -> usize {
         self.lease_store
             .entries
@@ -380,6 +484,11 @@ impl<'a> FramePool<'a> {
         }
         self.allocator.free_contig(addr, count)?;
         Ok(())
+    }
+
+    /// Copy the active physical lease addresses belonging to one process owner.
+    pub fn owner_lease_addresses(&self, owner: u64, output: &mut [u64]) -> usize {
+        self.lease_store.owner_addresses(owner, output)
     }
 
     pub fn free_frames(&self) -> usize {
@@ -483,6 +592,33 @@ mod tests {
         pool.release_lease(20, shared).unwrap();
         assert_eq!(pool.free_frames(), 8);
         assert_eq!(pool.release_lease(20, shared), Err(PoolError::StaleLease));
+    }
+
+    #[test]
+    fn aligned_run_leases_preserve_alignment_and_shared_frame_lifetime() {
+        let mut bits = [0; 1];
+        let mut lease_store = FrameLeaseStore::new();
+        let mut pool = FramePool::new(
+            &mut bits,
+            &mut lease_store,
+            0x1000,
+            16,
+            &[(0x1000, 16 * PAGE)],
+        )
+        .unwrap();
+        let run = pool.alloc_run_owned(41, 4, 4).unwrap();
+        assert_eq!(run.base % (4 * PAGE), 0);
+        assert_eq!(run.count, 4);
+        let first = run.leases[0].unwrap();
+        assert!(pool.validate_lease(41, first));
+        assert!(!pool.validate_lease(42, first));
+        let shared = pool.clone_lease(41, 42, first).unwrap();
+        pool.release_run_owned(41, run).unwrap();
+        assert_eq!(pool.lease_count(first.address), 1);
+        assert_eq!(pool.free_frames(), 15);
+        pool.release_lease(42, shared).unwrap();
+        assert_eq!(pool.free_frames(), 16);
+        assert!(!pool.validate_lease(42, shared));
     }
 
     #[test]

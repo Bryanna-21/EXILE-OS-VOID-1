@@ -94,9 +94,16 @@ impl<'a> FrameAlloc<'a> {
 
     /// Allocate `n` physically contiguous frames; returns the physical address.
     pub fn alloc_contig(&mut self, n: usize) -> Option<u64> {
-        if n == 0 || n > self.free {
+        self.alloc_contig_aligned(n, 1)
+    }
+
+    /// Allocate a contiguous run whose physical start is aligned to `alignment_pages` pages.
+    /// Alignment must be a non-zero power of two.
+    pub fn alloc_contig_aligned(&mut self, n: usize, alignment_pages: usize) -> Option<u64> {
+        if n == 0 || n > self.free || alignment_pages == 0 || !alignment_pages.is_power_of_two() {
             return None;
         }
+        let base_page = self.base / PAGE;
         // Two passes: from hint to end, then from start. Runs never wrap.
         for pass in 0..2 {
             let (lo, hi) = if pass == 0 {
@@ -104,24 +111,25 @@ impl<'a> FrameAlloc<'a> {
             } else {
                 (0, self.frames)
             };
-            let mut run = 0usize;
-            let mut i = lo;
-            while i < hi {
-                if self.get(i) {
-                    run = 0;
-                } else {
-                    run += 1;
-                    if run == n {
-                        let start = i + 1 - n;
-                        for j in start..=i {
-                            self.set(j, true);
-                        }
-                        self.free -= n;
-                        self.hint = (i + 1) % self.frames.max(1);
-                        return Some(self.base + start as u64 * PAGE);
-                    }
+            let mut start = lo;
+            while start < hi {
+                let physical_page = base_page.checked_add(start as u64)?;
+                let aligned_page = physical_page.checked_add(alignment_pages as u64 - 1)?
+                    & !((alignment_pages as u64) - 1);
+                start = usize::try_from(aligned_page.checked_sub(base_page)?).ok()?;
+                let end = start.checked_add(n)?;
+                if end > hi {
+                    break;
                 }
-                i += 1;
+                if (start..end).all(|index| !self.get(index)) {
+                    for index in start..end {
+                        self.set(index, true);
+                    }
+                    self.free -= n;
+                    self.hint = end % self.frames.max(1);
+                    return Some(self.base + start as u64 * PAGE);
+                }
+                start = start.checked_add(alignment_pages)?;
             }
             if self.hint == 0 {
                 break;
@@ -129,7 +137,6 @@ impl<'a> FrameAlloc<'a> {
         }
         None
     }
-
     pub fn alloc(&mut self) -> Option<u64> {
         self.alloc_contig(1)
     }

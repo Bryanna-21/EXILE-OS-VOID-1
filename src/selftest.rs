@@ -40,9 +40,8 @@ extern "C" fn lowprio(_: usize) {
     }
 }
 extern "C" fn sleeper(_: usize) {
-    let t0 = ticks();
-    sleep(10);
-    SLEEP_DELTA.store(ticks() - t0, SeqCst);
+    let elapsed = arch::syscall(SYS_SLEEP_REPORT, 10);
+    SLEEP_DELTA.store(elapsed, SeqCst);
 }
 extern "C" fn brief(_: usize) {}
 #[inline(never)]
@@ -117,6 +116,10 @@ fn user_copy_fault_containment() {
     check(
         "faulted user-copy destination remains unchanged",
         byte == [0x5a],
+    );
+    check(
+        "managed user-copy cross-page and first/middle/final fault matrix",
+        crate::kernel::run_user_copy_matrix_test(),
     );
 }
 
@@ -338,6 +341,7 @@ pub extern "C" fn supervisor(_: usize) {
     check("200 yields return and time is monotonic", ticks() >= before);
     let v = arch::psci(psci_conduit(), 0x8400_0000);
     check("PSCI_VERSION reports >= 1.0", v != u32::MAX && v >> 16 >= 1);
+    let init_frames_before = with_frames(|pool| pool.free_frames());
     let init_pids = (
         crate::kernel::spawn_embedded_init(),
         crate::kernel::spawn_embedded_init(),
@@ -378,6 +382,11 @@ pub extern "C" fn supervisor(_: usize) {
     check(
         "two independently loaded Zig init ELF processes execute and exit cleanly",
         init_results == Some((Some(EXITED), Some(EXITED))),
+    );
+    check(
+        "simultaneous managed ELF address spaces release all frames after reap",
+        init_results == Some((Some(EXITED), Some(EXITED)))
+            && with_frames(|pool| pool.free_frames()) == init_frames_before,
     );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
     kprintln!("-- done: {p} passed, {f} failed --");

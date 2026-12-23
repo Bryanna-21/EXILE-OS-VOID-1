@@ -101,6 +101,9 @@ impl Frame {
             }
         }
     }
+    pub fn program_counter(&self) -> u64 {
+        self.pc as u64
+    }
     pub fn syscall_args(&self) -> (u64, u64, u64) {
         (self.r[7] as u64, self.r[0] as u64, self.r[1] as u64)
     }
@@ -538,10 +541,20 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
     let Some(end) = address.checked_add(length) else {
         return false;
     };
+    let dynamic_root = crate::kernel::address_space_root(slot);
     let mut page = address & !(PAGE - 1);
     let last = (end - 1) & !(PAGE - 1);
     loop {
-        let descriptor = if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
+        let descriptor = if let Some(root) = dynamic_root {
+            // Walk the managed short-descriptor root. Section mappings are never
+            // accepted as user pages; user memory must be represented by small pages.
+            let l1 = unsafe { *((root as *const u32).add(((page >> 20) & 0xfff) as usize)) };
+            if l1 & 0b11 != 0b01 {
+                return false;
+            }
+            let l2_table = (l1 & 0xffff_fc00) as *const u32;
+            unsafe { *l2_table.add(((page >> 12) & 0xff) as usize) as u64 }
+        } else if (USER_IMAGE_BASE..USER_IMAGE_BASE + USER_IMAGE_PAGES as u64 * PAGE)
             .contains(&page)
         {
             let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
@@ -550,15 +563,15 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
             if table.is_null() {
                 return false;
             }
-            unsafe { (*table).0[index] }
+            unsafe { (*table).0[index] as u64 }
         } else if (RAM_BASE..RAM_BASE + MIB).contains(&page) {
             let index = ((page - RAM_BASE) / PAGE) as usize;
             // SAFETY: the kernel serializes address-space mutation and copy validation.
-            unsafe { (*(&raw const L2S))[slot].0[index] }
+            unsafe { (*(&raw const L2S))[slot].0[index] as u64 }
         } else {
             return false;
         };
-        if !pt32::permits(descriptor, write) {
+        if !pt32::permits(descriptor as u32, write) {
             return false;
         }
         if page == last {
@@ -668,10 +681,35 @@ pub fn map_user_data(slot: usize, enabled: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Seed a managed 16-KiB root with the established kernel section mappings.
+/// The user ELF section is cleared so the managed engine can allocate its coarse table.
+pub fn seed_user_address_space(slot: usize, root_physical: u64) -> Result<(), &'static str> {
+    if slot == 0
+        || slot >= MAX_THREADS
+        || !root_physical.is_multiple_of(16 * 1024)
+        || root_physical > u32::MAX as u64
+    {
+        return Err("invalid managed ARMv7-A root");
+    }
+    // SAFETY: caller owns the new aligned root run; the source slot is inactive and stable.
+    unsafe {
+        let source = (*(&raw const L1S))[slot].0.as_ptr();
+        let destination = root_physical as usize as *mut u32;
+        core::ptr::copy_nonoverlapping(source, destination, 4096);
+        let user_l1_index = ((nebula_core::elf::USER_MIN >> 20) & 0xfff) as usize;
+        core::ptr::write_volatile(destination.add(user_l1_index), 0);
+        (*(&raw mut USER_L2_PTRS))[slot] = core::ptr::null_mut();
+    }
+    Ok(())
+}
+
 /// TTBR0 value: inner/outer write-back write-allocate, shareable table walks.
 fn ttbr(n: usize) -> u32 {
-    // SAFETY: only takes the address of a static.
-    let p = unsafe { (&raw const L1S[n]) as usize as u32 };
+    // SAFETY: only takes the address of a static fallback root.
+    let static_root = unsafe { (&raw const L1S[n]) as usize as u32 };
+    let p = crate::kernel::address_space_root(n)
+        .map(|root| root as u32)
+        .unwrap_or(static_root);
     p | 0x4a
 }
 
