@@ -954,24 +954,28 @@ fn managed_page_table_backend_self_test() {
         #[cfg(target_arch = "aarch64")]
         {
             // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
-            let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
-            let mut backend = Aarch64PageTableBackend::new(pool, state);
-            // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
-            let destination =
-                unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
-            if AddressSpace::create_in_place(
-                destination,
-                &mut backend,
-                OWNER,
-                &[30, 21, 12],
-                &[512, 512, 512],
-            )
-            .is_err()
-            {
-                backend.release_lease(OWNER, lease)?;
-                return Err(AddressSpaceError::TableExhausted);
+            let create_result = {
+                let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+                let mut backend = Aarch64PageTableBackend::new(pool, state);
+                // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
+                let destination =
+                    unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
+                AddressSpace::create_in_place(
+                    destination,
+                    &mut backend,
+                    OWNER,
+                    &[30, 21, 12],
+                    &[512, 512, 512],
+                )
+            };
+            if let Err(error) = create_result {
+                pool.release_lease(OWNER, lease)
+                    .map_err(|_| AddressSpaceError::Backend)?;
+                return Err(error);
             }
             initialized = true;
+            let state = unsafe { &mut *(&raw mut AARCH64_PAGE_TABLE_STATE) };
+            let mut backend = Aarch64PageTableBackend::new(pool, state);
             let space = unsafe { &mut *pointer };
             let operations = (|| {
                 space.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
@@ -996,24 +1000,28 @@ fn managed_page_table_backend_self_test() {
         #[cfg(target_arch = "arm")]
         {
             // SAFETY: boot self-test runs with IRQs masked before any process can use this registry.
-            let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
-            let mut backend = Armv7PageTableBackend::new(pool, state);
-            // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
-            let destination =
-                unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
-            if AddressSpace::create_in_place(
-                destination,
-                &mut backend,
-                OWNER,
-                &[20, 12],
-                &[4096, 256],
-            )
-            .is_err()
-            {
-                backend.release_lease(OWNER, lease)?;
-                return Err(AddressSpaceError::TableExhausted);
+            let create_result = {
+                let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+                let mut backend = Armv7PageTableBackend::new(pool, state);
+                // SAFETY: pointer refers to a heap allocation with AddressSpace layout/alignment.
+                let destination =
+                    unsafe { &mut *pointer.cast::<core::mem::MaybeUninit<AddressSpace>>() };
+                AddressSpace::create_in_place(
+                    destination,
+                    &mut backend,
+                    OWNER,
+                    &[20, 12],
+                    &[4096, 256],
+                )
+            };
+            if let Err(error) = create_result {
+                pool.release_lease(OWNER, lease)
+                    .map_err(|_| AddressSpaceError::Backend)?;
+                return Err(error);
             }
             initialized = true;
+            let state = unsafe { &mut *(&raw mut ARMV7_PAGE_TABLE_STATE) };
+            let mut backend = Armv7PageTableBackend::new(pool, state);
             let space = unsafe { &mut *pointer };
             let operations = (|| {
                 space.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
