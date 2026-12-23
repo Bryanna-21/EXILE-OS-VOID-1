@@ -2217,12 +2217,17 @@ fn failed_user_elf_spawn_rollback_self_test() -> bool {
         Some((held, held_count, before))
     });
     let Some((held, held_count, before)) = reservation else {
+        kprintln!("ELF rollback probe: could not reserve an aligned frame budget");
         return false;
     };
 
     let image = build_two_page_failure_elf();
     let outcome = spawn_user_elf_detailed(&image, 7);
-    let late_failure = matches!(outcome, Err(mapped_pages) if mapped_pages == 1);
+    let mapped_pages = match outcome {
+        Err(mapped_pages) => mapped_pages,
+        Ok(_) => usize::MAX,
+    };
+    let late_failure = mapped_pages == 1;
     if let Ok(slot) = outcome {
         locked(|| {
             let (stack, pid, parent) =
@@ -2248,6 +2253,15 @@ fn failed_user_elf_spawn_rollback_self_test() -> bool {
         }
         released && pool.free_frames() == before
     });
+    kprintln!(
+        "ELF rollback probe: mapped={} late={} slot={} budget={} identity={} all_frames={}",
+        mapped_pages,
+        late_failure,
+        slot_clean,
+        budget_recovered,
+        identity_recovered,
+        all_frames_recovered
+    );
     late_failure && slot_clean && budget_recovered && identity_recovered && all_frames_recovered
 }
 
