@@ -1095,22 +1095,12 @@ pub fn map_shared_user_page(
                 USER_ELF_FRAMES[source_slot][index],
             )
         };
-        let had_table = unsafe { USER_PT_FRAMES[target_slot] != 0 };
         let shared = frames()
             .clone_lease(source_pid, target_pid, source_lease)
             .map_err(|_| ())?;
-        if ensure_user_image_table_locked(target_slot, target_pid).is_err() {
-            if frames().release_lease(target_pid, shared).is_err() {
-                fatal("failed to roll back shared-frame lease after table allocation failure");
-            }
-            return Err(());
-        }
-        if arch::map_user_image_page(target_slot, target_address, physical, kind).is_err() {
+        if map_managed_user_page_locked(target_slot, target_address, shared, kind).is_err() {
             if frames().release_lease(target_pid, shared).is_err() {
                 fatal("failed to roll back shared-frame lease");
-            }
-            if !had_table {
-                release_user_image_locked(target_slot);
             }
             return Err(());
         }
