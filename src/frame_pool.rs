@@ -62,22 +62,36 @@ impl Default for FrameLeaseStore {
     }
 }
 
+const MAX_POOL_BANKS: usize = 32;
+const MAX_POOL_RESERVATIONS: usize = 128;
+
+#[derive(Clone, Copy)]
+struct PoolRange {
+    start: u64,
+    end: u64,
+}
+
+impl PoolRange {
+    const EMPTY: Self = Self { start: 0, end: 0 };
+}
+
 pub struct FramePool<'a> {
     allocator: FrameAlloc<'a>,
-    managed: &'a mut [u64],
-    reserved: &'a mut [u64],
     lease_store: &'a mut FrameLeaseStore,
     base: u64,
     frames: usize,
+    banks: [PoolRange; MAX_POOL_BANKS],
+    bank_count: usize,
+    reserved: [PoolRange; MAX_POOL_RESERVATIONS],
+    reserved_count: usize,
 }
 
 impl<'a> FramePool<'a> {
-    /// Creates a pool over the address span, enabling only complete pages covered by
-    /// usable ranges. Ranges may be discontiguous; gaps remain permanently unavailable.
+    /// Creates a pool over a span, enabling only complete pages covered by usable banks.
+    /// The allocator bitmap itself marks gaps and all later reservations as permanently used;
+    /// compact range metadata replaces per-frame managed/reserved bitmaps.
     pub fn new(
         bits: &'a mut [u64],
-        managed: &'a mut [u64],
-        reserved: &'a mut [u64],
         lease_store: &'a mut FrameLeaseStore,
         base: u64,
         frames: usize,
@@ -87,7 +101,7 @@ impl<'a> FramePool<'a> {
             return Err(PoolError::Frame(FrameError::Unaligned));
         }
         let words = frames.checked_add(63).ok_or(PoolError::BitmapTooSmall)? / 64;
-        if bits.len() < words || managed.len() < words || reserved.len() < words {
+        if bits.len() < words {
             return Err(PoolError::BitmapTooSmall);
         }
         let span = (frames as u64)
@@ -95,8 +109,7 @@ impl<'a> FramePool<'a> {
             .ok_or(PoolError::InvalidRegion)?;
         let end = base.checked_add(span).ok_or(PoolError::InvalidRegion)?;
 
-        // Validate every bank before touching allocator metadata. Duplicate or overlapping
-        // FDT banks are malformed input, not a harmless second contribution to the pool.
+        // Validate every bank before touching allocator metadata.
         for (index, &(region_base, region_size)) in usable.iter().enumerate() {
             if region_size == 0 {
                 return Err(PoolError::InvalidRegion);
@@ -113,17 +126,10 @@ impl<'a> FramePool<'a> {
                 }
             }
         }
-        managed.fill(0);
-        reserved.fill(0);
-        lease_store.entries.fill(None);
-        lease_store.generations.fill(1);
-        lease_store.active = 0;
-        let mut allocator = FrameAlloc::new_reserved(bits, base, frames)?;
 
+        let mut banks = [PoolRange::EMPTY; MAX_POOL_BANKS];
+        let mut bank_count = 0usize;
         for &(region_base, region_size) in usable {
-            if region_size == 0 {
-                return Err(PoolError::InvalidRegion);
-            }
             let region_end = region_base
                 .checked_add(region_size)
                 .ok_or(PoolError::InvalidRegion)?;
@@ -140,43 +146,74 @@ impl<'a> FramePool<'a> {
             if aligned_start >= aligned_end {
                 continue;
             }
-            let first = ((aligned_start - base) / PAGE) as usize;
-            let last = ((aligned_end - base) / PAGE) as usize;
-            let mut run_start = None;
-            for index in first..last {
-                if !Self::bit(managed, index) {
-                    Self::set_bit(managed, index, true);
-                    if run_start.is_none() {
-                        run_start = Some(index);
-                    }
-                } else if let Some(start) = run_start.take() {
-                    allocator.free_contig(base + start as u64 * PAGE, index - start)?;
-                }
+            if bank_count == MAX_POOL_BANKS {
+                return Err(PoolError::InvalidRegion);
             }
-            if let Some(start) = run_start {
-                allocator.free_contig(base + start as u64 * PAGE, last - start)?;
-            }
+            banks[bank_count] = PoolRange {
+                start: aligned_start,
+                end: aligned_end,
+            };
+            bank_count += 1;
         }
+
+        lease_store.entries.fill(None);
+        lease_store.generations.fill(1);
+        lease_store.active = 0;
+        let mut allocator = FrameAlloc::new_reserved(bits, base, frames)?;
+        for bank in banks.iter().take(bank_count) {
+            let count = ((bank.end - bank.start) / PAGE) as usize;
+            allocator.free_contig(bank.start, count)?;
+        }
+
         Ok(Self {
             allocator,
-            managed,
-            reserved,
             lease_store,
             base,
             frames,
+            banks,
+            bank_count,
+            reserved: [PoolRange::EMPTY; MAX_POOL_RESERVATIONS],
+            reserved_count: 0,
         })
     }
 
-    fn bit(map: &[u64], index: usize) -> bool {
-        map[index / 64] & (1u64 << (index % 64)) != 0
+    fn is_managed_page(&self, address: u64) -> bool {
+        self.banks.iter().take(self.bank_count).any(|range| {
+            range.start <= address
+                && address
+                    .checked_add(PAGE)
+                    .is_some_and(|end| end <= range.end)
+        })
     }
 
-    fn set_bit(map: &mut [u64], index: usize, value: bool) {
-        if value {
-            map[index / 64] |= 1u64 << (index % 64);
-        } else {
-            map[index / 64] &= !(1u64 << (index % 64));
+    fn is_reserved_page(&self, address: u64) -> bool {
+        self.reserved
+            .iter()
+            .take(self.reserved_count)
+            .any(|range| range.start <= address && address < range.end)
+    }
+
+    fn add_reserved_range(&mut self, start: u64, end: u64) -> Result<(), PoolError> {
+        let mut merged = PoolRange { start, end };
+        let mut index = 0usize;
+        while index < self.reserved_count {
+            let current = self.reserved[index];
+            if current.start <= merged.end && merged.start <= current.end {
+                merged.start = merged.start.min(current.start);
+                merged.end = merged.end.max(current.end);
+                self.reserved_count -= 1;
+                self.reserved[index] = self.reserved[self.reserved_count];
+                self.reserved[self.reserved_count] = PoolRange::EMPTY;
+            } else {
+                index += 1;
+            }
         }
+        if self.reserved_count == MAX_POOL_RESERVATIONS {
+            return Err(PoolError::InvalidRegion);
+        }
+        self.reserved[self.reserved_count] = merged;
+        self.reserved_count += 1;
+        Ok(())
     }
 
     fn indices(&self, addr: u64, count: usize) -> Result<(usize, usize), PoolError> {
@@ -224,8 +261,7 @@ impl<'a> FramePool<'a> {
 
     /// Allocate one frame and bind its first lease to a process or kernel owner.
     pub fn alloc_owned(&mut self, owner: u64) -> Option<FrameLease> {
-        let slot_available = self.lease_store.entries.iter().any(Option::is_none);
-        if !slot_available {
+        if !self.lease_store.entries.iter().any(Option::is_none) {
             return None;
         }
         let address = self.allocator.alloc()?;
@@ -253,8 +289,7 @@ impl<'a> FramePool<'a> {
             .ok_or(PoolError::Owned)
     }
 
-    /// Release one owner's lease. The physical frame returns to the pool only after the
-    /// final lease is released; stale and cross-owner releases are rejected.
+    /// Release one owner's lease. The physical frame returns only after its final lease.
     pub fn release_lease(&mut self, owner: u64, lease: FrameLease) -> Result<(), PoolError> {
         let (slot, entry) = self.lease_slot(lease.token, lease.address)?;
         if entry.owner != owner {
@@ -297,32 +332,18 @@ impl<'a> FramePool<'a> {
         if lo >= hi {
             return Ok(());
         }
-        let first = ((lo - self.base) / PAGE) as usize;
-        let last = (((hi - self.base)
-            .checked_add(PAGE - 1)
-            .ok_or(PoolError::InvalidRegion)?)
-            / PAGE)
-            .min(self.frames as u64) as usize;
-        for index in first..last {
-            if Self::bit(self.managed, index) {
-                let address = self.base + index as u64 * PAGE;
-                if self.lease_store.active != 0
-                    && self
-                        .lease_store
-                        .entries
-                        .iter()
-                        .flatten()
-                        .any(|entry| entry.address == address)
-                {
-                    return Err(PoolError::Owned);
-                }
-            }
+        let rounded_start = lo & !(PAGE - 1);
+        let rounded_end = hi.checked_add(PAGE - 1).ok_or(PoolError::InvalidRegion)? & !(PAGE - 1);
+        if self
+            .lease_store
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.address >= rounded_start && entry.address < rounded_end)
+        {
+            return Err(PoolError::Owned);
         }
-        for index in first..last {
-            if Self::bit(self.managed, index) {
-                Self::set_bit(self.reserved, index, true);
-            }
-        }
+        self.add_reserved_range(rounded_start, rounded_end)?;
         self.allocator.reserve(addr, len);
         Ok(())
     }
@@ -339,13 +360,13 @@ impl<'a> FramePool<'a> {
     pub fn free_contig(&mut self, addr: u64, count: usize) -> Result<(), PoolError> {
         let (start, end) = self.indices(addr, count)?;
         for index in start..end {
-            if !Self::bit(self.managed, index) {
+            let address = self.base + index as u64 * PAGE;
+            if !self.is_managed_page(address) {
                 return Err(PoolError::NotManaged);
             }
-            if Self::bit(self.reserved, index) {
+            if self.is_reserved_page(address) {
                 return Err(PoolError::Reserved);
             }
-            let address = self.base + index as u64 * PAGE;
             if self.lease_store.active != 0
                 && self
                     .lease_store
@@ -370,19 +391,11 @@ impl<'a> FramePool<'a> {
     }
 
     pub fn is_managed(&self, addr: u64) -> bool {
-        if !addr.is_multiple_of(PAGE) || addr < self.base {
-            return false;
-        }
-        let index = ((addr - self.base) / PAGE) as usize;
-        index < self.frames && Self::bit(self.managed, index)
+        addr.is_multiple_of(PAGE) && self.is_managed_page(addr)
     }
 
     pub fn is_reserved(&self, addr: u64) -> bool {
-        if !addr.is_multiple_of(PAGE) || addr < self.base {
-            return false;
-        }
-        let index = ((addr - self.base) / PAGE) as usize;
-        index < self.frames && Self::bit(self.reserved, index)
+        addr.is_multiple_of(PAGE) && self.is_reserved_page(addr)
     }
 }
 
@@ -392,19 +405,10 @@ mod tests {
 
     #[test]
     fn discontiguous_banks_never_allocate_the_gap() {
-        let (mut bits, mut managed, mut reserved) = ([0; 2], [0; 2], [0; 2]);
+        let mut bits = [0; 2];
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 3 * PAGE), (0x6000, 2 * PAGE)];
-        let mut pool = FramePool::new(
-            &mut bits,
-            &mut managed,
-            &mut reserved,
-            &mut lease_store,
-            0x1000,
-            8,
-            &banks,
-        )
-        .unwrap();
+        let mut pool = FramePool::new(&mut bits, &mut lease_store, 0x1000, 8, &banks).unwrap();
         assert_eq!(pool.free_frames(), 5);
         let mut allocated = [0; 5];
         for address in &mut allocated {
@@ -420,12 +424,10 @@ mod tests {
 
     #[test]
     fn reservation_cannot_be_released_and_is_idempotent() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -443,12 +445,10 @@ mod tests {
 
     #[test]
     fn non_ram_gaps_and_unaligned_edges_are_not_releasable() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -462,12 +462,10 @@ mod tests {
 
     #[test]
     fn frame_leases_enforce_owner_and_reclaim_only_after_last_release() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -489,12 +487,10 @@ mod tests {
 
     #[test]
     fn leases_cannot_be_reserved_while_owned() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let mut pool = FramePool::new(
             &mut bits,
-            &mut managed,
-            &mut reserved,
             &mut lease_store,
             0x1000,
             8,
@@ -510,39 +506,21 @@ mod tests {
 
     #[test]
     fn overlapping_banks_are_rejected() {
-        let (mut bits, mut managed, mut reserved) = ([0; 2], [0; 2], [0; 2]);
+        let mut bits = [0; 2];
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 3 * PAGE), (0x3000, 2 * PAGE)];
         assert_eq!(
-            FramePool::new(
-                &mut bits,
-                &mut managed,
-                &mut reserved,
-                &mut lease_store,
-                0x1000,
-                8,
-                &banks,
-            )
-            .err(),
+            FramePool::new(&mut bits, &mut lease_store, 0x1000, 8, &banks,).err(),
             Some(PoolError::OverlappingRegion)
         );
     }
 
     #[test]
     fn adjacent_banks_are_valid_and_exhaustion_is_deterministic() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 2 * PAGE), (0x3000, 2 * PAGE)];
-        let mut pool = FramePool::new(
-            &mut bits,
-            &mut managed,
-            &mut reserved,
-            &mut lease_store,
-            0x1000,
-            4,
-            &banks,
-        )
-        .unwrap();
+        let mut pool = FramePool::new(&mut bits, &mut lease_store, 0x1000, 4, &banks).unwrap();
         assert_eq!(pool.free_frames(), 4);
         for _ in 0..4 {
             assert!(pool.alloc().is_some());
@@ -552,32 +530,14 @@ mod tests {
 
     #[test]
     fn malformed_regions_and_metadata_capacity_are_rejected() {
-        let (mut bits, mut managed, mut reserved) = ([0; 1], [0; 1], [0; 1]);
+        let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
         assert_eq!(
-            FramePool::new(
-                &mut bits,
-                &mut managed,
-                &mut reserved,
-                &mut lease_store,
-                0x1000,
-                8,
-                &[(u64::MAX - 3, 8)]
-            )
-            .err(),
+            FramePool::new(&mut bits, &mut lease_store, 0x1000, 8, &[(u64::MAX - 3, 8)]).err(),
             Some(PoolError::InvalidRegion)
         );
         assert_eq!(
-            FramePool::new(
-                &mut bits[..0],
-                &mut managed,
-                &mut reserved,
-                &mut lease_store,
-                0x1000,
-                8,
-                &[],
-            )
-            .err(),
+            FramePool::new(&mut bits[..0], &mut lease_store, 0x1000, 8, &[],).err(),
             Some(PoolError::BitmapTooSmall)
         );
     }

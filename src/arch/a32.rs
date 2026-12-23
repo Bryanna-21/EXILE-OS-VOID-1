@@ -10,10 +10,64 @@ use nebula_core::sched::MAX_THREADS;
 
 global_asm!(include_str!("a32_boot.S"), options(raw));
 global_asm!(include_str!("a32_user.S"), options(raw));
+global_asm!(
+    r#"
+    .syntax unified
+    .arch armv7-a
+    .arm
+    .section .text.uaccess, "ax"
+    .balign 4
+    .global __uaccess_copy_from_start
+    .global __uaccess_copy_from_fixup
+    .global __uaccess_copy_from_end
+__uaccess_copy_from_start:
+    push {r4, r5, lr}
+    mov r4, #0
+.Luaccess_from_loop:
+    cmp r4, r2
+    bhs .Luaccess_from_done
+    ldrb r5, [r1, r4]
+    strb r5, [r0, r4]
+    add r4, r4, #1
+    b .Luaccess_from_loop
+.Luaccess_from_done:
+    mov r0, r4
+    pop {r4, r5, pc}
+__uaccess_copy_from_fixup:
+    mov r0, r4
+    pop {r4, r5, pc}
+__uaccess_copy_from_end:
+
+    .balign 4
+    .global __uaccess_copy_to_start
+    .global __uaccess_copy_to_fixup
+    .global __uaccess_copy_to_end
+__uaccess_copy_to_start:
+    push {r4, r5, lr}
+    mov r4, #0
+.Luaccess_to_loop:
+    cmp r4, r2
+    bhs .Luaccess_to_done
+    ldrb r5, [r1, r4]
+    strb r5, [r0, r4]
+    add r4, r4, #1
+    b .Luaccess_to_loop
+.Luaccess_to_done:
+    mov r0, r4
+    pop {r4, r5, pc}
+__uaccess_copy_to_fixup:
+    mov r0, r4
+    pop {r4, r5, pc}
+__uaccess_copy_to_end:
+    .previous
+    "#,
+    options(raw)
+);
 
 pub const NAME: &str = "ARMv7-A";
 pub const FRAME_BYTES: usize = 72;
-pub const MAX_RAM: u64 = 1 << 30;
+pub const MAX_RAM: u64 = 2 << 30;
+pub const MMU_BLOCK_SIZE: u64 = 1 << 20;
 /// Encoding of `bx lr`, used by the execute-from-data probe.
 pub const RETURN_INSN: u32 = 0xe12f_ff1e;
 const PAGE: u64 = 4096;
@@ -111,7 +165,78 @@ pub extern "C" fn trap_entry(f: *mut Frame, kind: usize) -> *mut Frame {
     };
     // SAFETY: f is the frame the vector stub just pushed.
     let from_user = unsafe { (*f).cpsr } & 0x1f == 0x10;
+    // Unexpected faults in the copy loops are recoverable; unrelated kernel faults
+    // continue through the normal fatal-kernel path.
+    if !from_user && matches!(&ev, Event::Fault(_)) {
+        // SAFETY: f points to the exception frame saved by the vector stub.
+        if unsafe { recover_uaccess_fault(&mut *f) } {
+            return f;
+        }
+    }
     crate::kernel::on_trap(f, ev, from_user)
+}
+
+unsafe extern "C" {
+    fn __uaccess_copy_from_start(dst: *mut u8, src: *const u8, len: usize) -> usize;
+    fn __uaccess_copy_to_start(dst: *mut u8, src: *const u8, len: usize) -> usize;
+    static __uaccess_copy_from_end: u8;
+    static __uaccess_copy_from_fixup: u8;
+    static __uaccess_copy_to_end: u8;
+    static __uaccess_copy_to_fixup: u8;
+}
+
+/// Copy at SVC while recovering only data aborts in the dedicated copy loop.
+/// Returns the successfully copied prefix length.
+///
+/// # Safety
+/// The kernel destination/source pointer must be valid for len bytes.
+pub unsafe fn copy_from_user(dst: *mut u8, src: *const u8, len: usize) -> usize {
+    // SAFETY: the assembly routine preserves callee-saved registers and returns its
+    // successfully copied prefix through a dedicated exception fixup.
+    unsafe { __uaccess_copy_from_start(dst, src, len) }
+}
+
+/// Copy into user memory and return the successfully copied prefix length.
+///
+/// # Safety
+/// The kernel source pointer must be valid for len bytes.
+pub unsafe fn copy_to_user(dst: *mut u8, src: *const u8, len: usize) -> usize {
+    // SAFETY: see copy_from_user.
+    unsafe { __uaccess_copy_to_start(dst, src, len) }
+}
+
+unsafe fn recover_uaccess_fault(frame: &mut Frame) -> bool {
+    let pc = frame.pc as usize;
+    let from_start = __uaccess_copy_from_start as *const () as usize;
+    let from_end = core::ptr::addr_of!(__uaccess_copy_from_end) as usize;
+    let to_start = __uaccess_copy_to_start as *const () as usize;
+    let to_end = core::ptr::addr_of!(__uaccess_copy_to_end) as usize;
+    let fault_address: u32;
+    // SAFETY: DFAR is a read-only register identifying the data-abort address.
+    unsafe {
+        asm!(
+            "mrc p15, 0, {0}, c6, c0, 0",
+            out(reg) fault_address,
+            options(nomem, nostack)
+        );
+    }
+    if (from_start..from_end).contains(&pc) {
+        let expected = frame.r[1].checked_add(frame.r[4]);
+        if expected != Some(fault_address) {
+            return false;
+        }
+        frame.pc = core::ptr::addr_of!(__uaccess_copy_from_fixup) as usize as u32;
+        true
+    } else if (to_start..to_end).contains(&pc) {
+        let expected = frame.r[0].checked_add(frame.r[4]);
+        if expected != Some(fault_address) {
+            return false;
+        }
+        frame.pc = core::ptr::addr_of!(__uaccess_copy_to_fixup) as usize as u32;
+        true
+    } else {
+        false
+    }
 }
 
 pub fn privilege() -> u64 {
@@ -245,7 +370,7 @@ struct L1([u32; 4096]);
 struct L2([u32; 256]);
 static mut L1S: [L1; MAX_THREADS] = [L1([0; 4096]); MAX_THREADS];
 static mut L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
-static mut USER_L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
+static mut USER_L2_PTRS: [*mut L2; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
 
 #[repr(C, align(4096))]
 struct UserStacks([[u8; 4096]; MAX_THREADS]);
@@ -291,6 +416,56 @@ pub fn user_data_window() -> (u64, u64) {
     )
 }
 
+/// Install a frame-backed ARMv7 second-level table for one process.
+pub fn install_user_image_table(slot: usize, physical_address: u64) -> Result<(), &'static str> {
+    if slot == 0
+        || slot >= MAX_THREADS
+        || !physical_address.is_multiple_of(PAGE)
+        || physical_address > u32::MAX as u64
+    {
+        return Err("invalid user page-table frame");
+    }
+    let index = (USER_IMAGE_BASE / MIB) as usize;
+    // SAFETY: caller holds the single-CPU kernel lock; the allocated frame is identity-mapped.
+    unsafe {
+        let pointers = &mut *(&raw mut USER_L2_PTRS);
+        if !pointers[slot].is_null() {
+            return Err("user page table already installed");
+        }
+        let table = physical_address as usize as *mut L2;
+        core::ptr::write_bytes(table as *mut u8, 0, PAGE as usize);
+        (*(&raw mut L1S))[slot].0[index] = pt32::table(physical_address as u32);
+        pointers[slot] = table;
+        asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
+            zero = in(reg) 0u32, options(nostack));
+    }
+    Ok(())
+}
+
+/// Unlink an empty frame-backed user table before releasing its ownership lease.
+pub fn remove_user_image_table(slot: usize) -> Result<(), &'static str> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return Err("invalid user address-space slot");
+    }
+    let index = (USER_IMAGE_BASE / MIB) as usize;
+    // SAFETY: caller serializes edits and has already removed all leaf mappings.
+    unsafe {
+        let pointers = &mut *(&raw mut USER_L2_PTRS);
+        let table = pointers[slot];
+        if table.is_null() {
+            return Ok(());
+        }
+        if (*table).0.iter().any(|entry| entry & 0b10 != 0) {
+            return Err("cannot release a non-empty user page table");
+        }
+        (*(&raw mut L1S))[slot].0[index] = 0;
+        pointers[slot] = core::ptr::null_mut();
+        asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
+            zero = in(reg) 0u32, options(nostack));
+    }
+    Ok(())
+}
+
 /// Map one private user-image page in the fixed 1 MiB ELF window.
 pub fn map_user_image_page(
     slot: usize,
@@ -309,15 +484,14 @@ pub fn map_user_image_page(
         return Err("invalid user ELF page mapping");
     }
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
-    // SAFETY: caller serializes page-table edits with IRQs masked; USER_L2S is per-slot.
+    // SAFETY: caller serializes edits; the process owns the frame-backed table.
     unsafe {
-        pt32::map_page(
-            &mut (*(&raw mut USER_L2S))[slot].0,
-            index,
-            physical_address,
-            kind,
-        )
-        .map_err(|_| "user ELF mapping rejected")?;
+        let table = (*(&raw const USER_L2_PTRS))[slot];
+        if table.is_null() {
+            return Err("user page table is not installed");
+        }
+        pt32::map_page(&mut (*table).0, index, physical_address, kind)
+            .map_err(|_| "user ELF mapping rejected")?;
         invalidate_user_page(virtual_address);
     }
     Ok(())
@@ -349,12 +523,11 @@ pub fn translate_user_image_address(slot: usize, virtual_address: u64) -> Option
     }
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: page-table reads are serialized with updates by the kernel lock.
-    pt32::walk_page(
-        unsafe { &(*(&raw const USER_L2S))[slot].0 },
-        index,
-        virtual_address & (PAGE - 1),
-    )
-    .ok()
+    let table = unsafe { (*(&raw const USER_L2_PTRS))[slot] };
+    if table.is_null() {
+        return None;
+    }
+    pt32::walk_page(unsafe { &(*table).0 }, index, virtual_address & (PAGE - 1)).ok()
 }
 
 /// Validate every page and PL0 permission for a user buffer in the active process space.
@@ -373,7 +546,11 @@ pub fn user_range_access_ok(slot: usize, address: u64, length: u64, write: bool)
         {
             let index = ((page - USER_IMAGE_BASE) / PAGE) as usize;
             // SAFETY: the kernel serializes address-space mutation and copy validation.
-            unsafe { (*(&raw const USER_L2S))[slot].0[index] }
+            let table = unsafe { (*(&raw const USER_L2_PTRS))[slot] };
+            if table.is_null() {
+                return false;
+            }
+            unsafe { (*table).0[index] }
         } else if (RAM_BASE..RAM_BASE + MIB).contains(&page) {
             let index = ((page - RAM_BASE) / PAGE) as usize;
             // SAFETY: the kernel serializes address-space mutation and copy validation.
@@ -407,8 +584,12 @@ pub fn unmap_user_image_page(slot: usize, virtual_address: u64) -> Result<u64, &
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
-        let table = &mut (*(&raw mut USER_L2S))[slot].0;
-        let physical = pt32::unmap_page(table, index).map_err(|_| "user ELF page is not mapped")?;
+        let table = (*(&raw const USER_L2_PTRS))[slot];
+        if table.is_null() {
+            return Err("user page table is not installed");
+        }
+        let physical =
+            pt32::unmap_page(&mut (*table).0, index).map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
         Ok(physical as u64)
     }
@@ -431,8 +612,12 @@ pub fn protect_user_image_page(
     let index = ((virtual_address - USER_IMAGE_BASE) / PAGE) as usize;
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
-        let table = &mut (*(&raw mut USER_L2S))[slot].0;
-        pt32::protect_page(table, index, kind).map_err(|_| "user ELF page is not mapped")?;
+        let table = (*(&raw const USER_L2_PTRS))[slot];
+        if table.is_null() {
+            return Err("user page table is not installed");
+        }
+        pt32::protect_page(&mut (*table).0, index, kind)
+            .map_err(|_| "user ELF page is not mapped")?;
         invalidate_user_page(virtual_address);
     }
     Ok(())
@@ -445,7 +630,10 @@ pub fn clear_user_image(slot: usize) -> Result<(), &'static str> {
     }
     // SAFETY: caller serializes page-table edits with IRQs masked.
     unsafe {
-        (*(&raw mut USER_L2S))[slot].0.fill(0);
+        let table = (*(&raw const USER_L2_PTRS))[slot];
+        if !table.is_null() {
+            (*table).0.fill(0);
+        }
         asm!("dsb", "mcr p15, 0, {zero}, c8, c7, 0", "dsb", "isb",
             zero = in(reg) 0u32, options(nostack));
     }
@@ -487,16 +675,49 @@ fn ttbr(n: usize) -> u32 {
     p | 0x4a
 }
 
-/// Identity map: 0..1 GiB Device sections, RAM Normal. The first 1 MiB of RAM (the image)
-/// uses 4 KiB pages: text R-X, rodata R--, user text read-only at PL0, everything else RW-.
-pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
-    if mem_base != RAM_BASE {
-        return Err("unsupported RAM base");
+/// Identity-map complete usable RAM sections only. Reserved overlays and bank gaps
+/// are left unmapped; the boot section uses 4 KiB leaves for fine-grained permissions.
+fn range_contains32(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
+    let Some(end) = base.checked_add(size) else {
+        return false;
+    };
+    regions.iter().any(|&(start, len)| {
+        start
+            .checked_add(len)
+            .is_some_and(|region_end| start <= base && end <= region_end)
+    })
+}
+
+fn range_overlaps32(regions: &[(u64, u64)], base: u64, size: u64) -> bool {
+    let Some(end) = base.checked_add(size) else {
+        return true;
+    };
+    regions.iter().any(|&(start, len)| {
+        start
+            .checked_add(len)
+            .is_none_or(|region_end| base < region_end && start < end)
+    })
+}
+
+pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, &'static str> {
+    if banks.is_empty() {
+        return Err("no usable RAM banks");
     }
-    let size = mem_size.min(MAX_RAM) & !(MIB - 1);
-    if size < 4 * MIB {
-        return Err("RAM too small");
+    let aperture_end = RAM_BASE
+        .checked_add(MAX_RAM)
+        .ok_or("RAM aperture overflow")?;
+    let mut highest = RAM_BASE;
+    for &(base, size) in banks {
+        let end = base.checked_add(size).ok_or("RAM bank overflow")?;
+        if size == 0 || base < RAM_BASE || end > aperture_end || end > u32::MAX as u64 + 1 {
+            return Err("RAM bank outside ARMv7 supported identity-map aperture");
+        }
+        highest = highest.max(end);
     }
+    if !range_contains32(banks, RAM_BASE, PAGE) {
+        return Err("kernel boot RAM does not include the image base");
+    }
+    let mapped = highest - RAM_BASE;
     let (ts, te) = (sym(&raw const __text_start), sym(&raw const __text_end));
     let (rs, re) = (sym(&raw const __rodata_start), sym(&raw const __rodata_end));
     let (us, ue) = user_text();
@@ -507,28 +728,31 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
         let l2s = &mut *(&raw mut L2S);
         for n in 0..MAX_THREADS {
             let l2 = &mut l2s[n].0;
-            for (i, e) in l1s[n].0.iter_mut().enumerate() {
-                let pa = i as u64 * MIB;
-                *e = if pa < RAM_BASE {
-                    pt32::section(pa as u32, Kind::Device)
-                } else if pa == RAM_BASE {
+            for (i, entry) in l1s[n].0.iter_mut().enumerate() {
+                let base = i as u64 * MIB;
+                let user_window = base == USER_IMAGE_BASE;
+                *entry = if base < RAM_BASE {
+                    pt32::section(base as u32, Kind::Device)
+                } else if user_window {
+                    0
+                } else if base == RAM_BASE {
                     pt32::table(l2.as_ptr() as usize as u32)
-                } else if pa < RAM_BASE + size {
-                    pt32::section(pa as u32, Kind::Data)
+                } else if range_contains32(banks, base, MIB)
+                    && !range_overlaps32(reserved, base, MIB)
+                {
+                    pt32::section(base as u32, Kind::Data)
                 } else {
                     0
                 };
             }
-            if n != 0 {
-                let user_l2 = &mut (*(&raw mut USER_L2S))[n].0;
-                l1s[n].0[(USER_IMAGE_BASE / MIB) as usize] =
-                    pt32::table(user_l2.as_ptr() as usize as u32);
-            }
             let own = user_stack(n).0;
-            for (p, e) in l2.iter_mut().enumerate() {
+            for (p, entry) in l2.iter_mut().enumerate() {
                 let pa = RAM_BASE + p as u64 * PAGE;
-                if pa >= uds && pa < ude && n != 0 {
-                    *e = 0;
+                if !range_contains32(banks, pa, PAGE)
+                    || range_overlaps32(reserved, pa, PAGE)
+                    || (pa >= uds && pa < ude && n != 0)
+                {
+                    *entry = 0;
                     continue;
                 }
                 let kind = if pa >= ts && pa < te {
@@ -542,17 +766,17 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
                 } else {
                     Kind::Data
                 };
-                *e = pt32::small_page(pa as u32, kind);
+                *entry = pt32::small_page(pa as u32, kind);
             }
         }
         asm!(
             "dsb",
-            "mcr p15, 0, {zero}, c2, c0, 2",  // TTBCR
-            "mcr p15, 0, {ttbr}, c2, c0, 0",  // TTBR0
-            "mcr p15, 0, {dacr}, c3, c0, 0",  // DACR: domain 0 client
-            "mcr p15, 0, {zero}, c8, c7, 0",  // TLBIALL
-            "mcr p15, 0, {zero}, c7, c5, 0",  // ICIALLU
-            "mcr p15, 0, {zero}, c7, c5, 6",  // BPIALL
+            "mcr p15, 0, {zero}, c2, c0, 2",
+            "mcr p15, 0, {ttbr}, c2, c0, 0",
+            "mcr p15, 0, {dacr}, c3, c0, 0",
+            "mcr p15, 0, {zero}, c8, c7, 0",
+            "mcr p15, 0, {zero}, c7, c5, 0",
+            "mcr p15, 0, {zero}, c7, c5, 6",
             "dsb",
             "isb",
             "mrc p15, 0, {t}, c1, c0, 0",
@@ -562,12 +786,12 @@ pub fn mmu_enable(mem_base: u64, mem_size: u64) -> Result<u64, &'static str> {
             zero = in(reg) 0u32,
             ttbr = in(reg) ttbr(0),
             dacr = in(reg) 1u32,
-            bits = in(reg) (1u32 | 1 << 2 | 1 << 11 | 1 << 12 | 1 << 19 | 1 << 20), // M C Z I WXN UWXN
+            bits = in(reg) (1u32 | 1 << 2 | 1 << 11 | 1 << 12 | 1 << 19 | 1 << 20),
             t = out(reg) _,
             options(nostack)
         );
     }
-    Ok(size)
+    Ok(mapped)
 }
 
 /// Switch to thread slot `n`'s address space and clear the PL0-writable thread register.

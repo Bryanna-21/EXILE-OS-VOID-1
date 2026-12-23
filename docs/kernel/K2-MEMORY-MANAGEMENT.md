@@ -1,43 +1,78 @@
-# K2 — Memory Management
+# K2 — Memory Management and Address-Space Integration
 
-**Branch:** `kernel/k2-memory-management-completion`  
-**Base:** `16b91784d0c4b12752161edeb9e9d618c36f8d82`
+**Branch:** `kernel/k2-final-architecture-integration`  
+**Base:** `f0fefcbf1b4b9c551e9b70cb1fb46ee87acc3c37`  
+**Status:** In progress; K2 is not complete.
 
-## Existing K2 foundation inherited from main
+## Reused baseline
 
-The current main baseline already contains managed frame pools with discontiguous-range support, generational owner-bound frame leases, AArch64/ARMv7 leaf mapping helpers, and page-by-page user-buffer permission validation. These facilities are reused; this branch does not introduce parallel replacements.
+This branch preserves the merged K1/K2 implementation and PR #18 heap. It builds on the existing `FramePool`, owner-bound `FrameLease`, ELF loader, per-slot process model, AArch64/ARMv7 descriptor helpers, and syscall ABI v1. It does not add a second frame allocator or alter the Zig userspace ABI.
 
-## New implementation in this branch
+## Multi-bank boot memory
 
-- `FramePool::new` now validates the complete usable-bank list before mutating allocator metadata. Zero-length and overflowing banks are rejected, and overlapping or duplicate bank ranges return `PoolError::OverlappingRegion` rather than being silently coalesced.
-- Added host regressions for overlapping-bank rejection, adjacent-bank acceptance and deterministic allocator exhaustion. Existing discontiguous-bank/gap tests remain in place.
+- Boot now consumes every populated FDT `memory_banks` entry instead of rejecting `memory_count != 1`.
+- The boot memory handoff checks each bank and reservation for zero size, arithmetic overflow, duplicate/overlapping ranges, and conflicts with the kernel image, DTB, or MMIO ranges.
+- The full bank slice is passed to `FramePool::new`. The pool uses one allocation bitmap plus compact bank and reserved-range metadata; only complete pages inside usable banks are freed into the allocator. Physical holes remain marked unavailable, and allocator runs cannot bridge an unmanaged gap.
+- The supported direct-map aperture is 2 GiB above `RAM_BASE`. AArch64 uses a second L2 table for the high 1 GiB; ARMv7-A uses its existing L1 section map across the expanded range.
+- AArch64 and ARMv7-A MMU setup receive the bank and reserved-region lists. Complete RAM blocks are mapped as Normal memory only when covered by a usable bank and not overlapped by a reservation. The boot granule uses leaf mappings so individual reserved pages can remain unmapped.
+- Because the current direct-map page-table layout uses 2 MiB AArch64 blocks and 1 MiB ARMv7-A sections outside the boot granule, any partially covered or reserved block is conservatively quarantined from frame allocation. This prevents returning a frame whose identity address is not mapped. It also means some otherwise usable edge pages are intentionally not allocated yet; a fully granular direct map is still needed before claiming every usable page is available.
+- The 2 GiB QEMU configuration is included in the acceptance matrix. The fault-containment self-test probes `0xC0000000`, the first address beyond the expanded aperture, so it remains unmapped in the 2 GiB configuration.
 
-## Existing K2 foundation
+The existing `FramePool` overlap validation remains a second line of defense. FDT bank duplicates and overlaps are also rejected by the boot memory handoff before MMU setup.
 
-- The managed frame pool retains usable-page membership and boot reservation tracking, and now adds generational frame leases. A frame can have multiple owner-bound leases; it is returned to the allocator only after the last lease is released.
-- Direct frees and reservation changes reject frames with live leases. Stale lease tokens and cross-owner release attempts are rejected.
-- Lease metadata is held in a dedicated static `FrameLeaseStore`, not embedded in the boot-local allocator object. The table supports 2,048 leases, enough for the fixed user-slot/page limit. Process ELF image pages are allocated with the process PID as owner and reclaimed through their recorded lease. The legacy allocator remains available for kernel stacks and existing boot users.
-- AArch64 and ARMv7 leaf-table helpers now implement checked 4 KiB map, walk, permission update and unmap operations. The architecture mapping paths use those helpers and perform per-VA TLB invalidation.
-- User-buffer validation now checks the complete permitted range and walks every covered page for user access permissions before copy-in or copy-out. This includes cross-page buffers and write-permission checks.
+## Dynamic process page-table ownership
 
-## Still incomplete
+- The process-private ELF leaf table is now allocated from managed RAM instead of being embedded in every static architecture `Space`.
+- The table frame is allocated with `FramePool::alloc_owned(process_id)`; its `FrameLease` is retained for the lifetime of that process address space.
+- AArch64 links the frame as the user-window L3 table; ARMv7-A links it as the corresponding L2 table. Both paths initialize the frame before publishing the parent descriptor and invalidate stale translations after linking.
+- ELF page mappings are installed only after the table exists. Failed ELF loads clear the table and release all recorded page leases.
+- Teardown clears all leaf entries, unlinks the now-empty table from its parent, invalidates translations, and only then releases the table-frame lease. The architecture layer refuses to unlink a non-empty table.
 
-- Boot explicitly rejects `memory_count != 1` and currently accepts only one contiguous FDT RAM bank. The pool's discontiguous-range host coverage does not establish multi-bank runtime support.
-- Per-process page-table storage is still statically preallocated in fixed architecture tables. Dynamic page-table frame allocation, table reclamation, general-purpose address-space creation/destruction, and general map ranges are not implemented.
-- There is no kernel heap or general allocation API. The early boot stack was expanded to 288 KiB after QEMU exposed stack exhaustion during the enlarged allocator initialization.
-- User copies validate mappings and permissions before touching user virtual addresses, but there is no architecture exception-table/fixup mechanism to recover from an unexpected hardware fault during the copy.
-- Shared frame leases are implemented as an ownership primitive; a general cross-process shared-memory mapping API is not yet connected.
-- Address-space separation remains constrained to the existing per-slot layout and ELF window.
+**Remaining limitation:** upper-level kernel page-table structures and the fixed process roots remain statically allocated. The implementation currently provides a managed, reclaimable process ELF leaf table, not a fully dynamic arbitrary-depth page-table tree. General empty-intermediate-table reclamation and unrestricted virtual-address ranges remain outstanding.
 
-## Validation
+## Address-space lifecycle and shared mappings
 
-Host tests cover frame ownership, shared lease lifetime, stale/cross-owner release, reservation conflicts, AArch64 and ARMv7 leaf mapping operations, permission checks, and existing allocator boundary behavior. Host checks run `51146523440` and Quality run `51146523465` passed on commit `9837a21aefca475c1f9e25581c1375c2de6dedd8`. Both AArch64 and ARMv7-A QEMU boot tests passed in run `51146523442`. QEMU boot is not physical-device qualification.
+The existing per-slot process lifecycle and fixed 1 MiB ELF virtual window remain in place. ELF page frames and the new leaf-table frame use genuine owner-bound leases, and the current loader rolls back mappings and frame ownership on failure.
 
-**Status:** Partially implemented. K2 is not complete until dynamic table allocation/reclamation, full address-space lifecycle, heap support, fault-contained user access, multi-bank boot mapping and stress/pressure tests are implemented and validated.
+The kernel now has internal page-level `map_shared_user_page`, `unmap_user_page`, and `protect_user_page` operations within the existing fixed ELF window. Shared mapping clones the source frame's owner-bound lease for the target process, records the target mapping, and rolls back the cloned lease if table installation or mapping fails. Teardown releases each mapping lease independently, so a shared physical frame is returned only after its final owner releases it.
 
+A reusable general-purpose address-space object is still not complete. General create/destroy APIs, arbitrary validated map/unmap ranges beyond the fixed ELF window, permission transitions across arbitrary ranges, and process/ELF lifecycle integration through a single address-space abstraction remain required. Existing process identifiers, ELF loading rules, syscall ABI v1, and userspace compatibility are preserved.
 
-## Completion status
+## Fault-contained user access
 
-**K2 remains incomplete.** This branch currently contains a focused allocator-validation improvement only. Boot still rejects multiple FDT banks and passes only the first bank to the allocator. Architecture MMU setup still maps a single contiguous RAM bank; page-table trees remain statically allocated; no reusable address-space lifecycle or kernel heap has been added; and user copies have no hardware fault-fixup path. These are explicit remaining implementation requirements, not documentation-only exclusions.
+- Full-range validation and per-page user permission checks remain in front of normal syscall copy-in/copy-out.
+- AArch64 and ARMv7-A now use small assembly copy loops with explicit exception fixup labels. A synchronous hardware fault is recoverable only when the saved fault PC is inside one of those copy loops.
+- The fixup returns the number of bytes copied successfully. This defines short-copy behavior as a copied prefix: kernel callers treat any short copy as failure and must not consume partially filled kernel input buffers. A copy-to-user may have written a prefix before a later fault; the syscall reports failure rather than claiming the whole buffer was transferred.
+- Faults outside the copy-loop address ranges continue through the ordinary kernel-fault path and are not converted into user-copy errors.
+- The boot self-test now probes unexpected read and write faults at the unmapped top of the supported RAM aperture.
 
-Validation for the new commit is pending: `d49df6e4fbe923394d99d9b9cdaa309c9440a59d`. Do not treat queued workflows as passing.
+QEMU validation is required before treating the architecture fixups as accepted. The self-test does not establish physical-device qualification.
+
+## Kernel heap
+
+PR #18's bounded kernel heap remains in use. Its 64 KiB arena is allocated from 16 managed frames after the frame pool is initialized, avoiding growth of the ARMv7 boot image's statically linked BSS. Allocation is single-CPU serialized; SMP remains disabled and the heap is not claimed to be SMP-safe. Existing heap tests cover alignment, splitting, coalescing, reuse, and exhaustion. General allocation interfaces must continue to document ownership and failure behavior.
+
+## Regression coverage
+
+- New `boot.rs` host tests cover discontiguous RAM banks, holes, reserved overlays, duplicate/overlapping bank rejection, and end-address overflow.
+- Existing `FramePool` tests cover bank gaps, reservations, ownership leases, shared lease lifetime, stale tokens, wrong-owner release, exhaustion, and recovery.
+- Existing heap and leaf-descriptor tests remain enabled.
+- Architecture self-tests now exercise recoverable unexpected user-copy read/write faults. The QEMU boot workflow must pass on both AArch64 and ARMv7-A before these paths are accepted.
+- Repeated process/ELF load and teardown behavior must continue to pass the repository's boot self-tests and CI acceptance matrix.
+
+## Validation record
+
+- Base commit `f0fefcbf1b4b9c551e9b70cb1fb46ee87acc3c37`: Host checks and Quality passed; ARM/QEMU run on that baseline was cancelled when the implementation branch was created.
+- Implementation commit `acbb4749a472dcbfc8ca2230a1345b6b3d00f920`: Host checks run **51172682253** passed. Quality run **51172682245**, ARM build/QEMU run **51172682209**, and Zig userspace run **51172682216** did not complete before subsequent commits superseded that SHA.
+- Code commit `8f623ce5f969acbb21352c7b0c813f1d91acbfeb`: Host checks run **51177084649** passed; Quality run **51177084665** passed; ARM build and QEMU run **51177067152** passed, including both architecture boots and the full QEMU acceptance matrix; Zig userspace U1 run **51177066899** passed on AArch64 and ARMv7-A.
+- Validation references are commit-specific. A later code or documentation commit must have its own complete workflow results before it can be called green.
+
+## Remaining K2 completion gates
+
+1. Finish a reusable address-space abstraction with create, map/unmap, permission update, shared-frame lease mapping, rollback, and destruction integrated into process and ELF teardown.
+2. Generalize page-table allocation beyond the single per-process ELF leaf table, including ownership tracking and reclamation of empty intermediate tables.
+3. Replace conservative block quarantine with granular mappings so supported usable RAM pages can be mapped without exposing reserved or absent memory.
+4. Add stronger architecture tests for page-table allocation exhaustion/recovery, map/unmap/remap cycles, address-space destruction, shared-frame lifetime, cross-page and partial-copy faults, and repeated process teardown.
+5. Pass formatting, lint, all host tests, AArch64 build/QEMU, ARMv7-A build/QEMU, Zig userspace, and every repository CI workflow on the final branch commit.
+
+**K2 is not complete.** The work above is a substantive integration step, but it does not satisfy the completion criteria until every remaining gate is implemented and validated. No PR is opened and nothing is merged while those gates remain outstanding.

@@ -98,6 +98,28 @@ fn run_user(name: &str, entry: unsafe extern "C" fn(), arg: u64, want: u64) {
     check(name, ok);
 }
 
+fn user_copy_fault_containment() {
+    let mut byte = [0x5au8; 1];
+    // The top of the supported RAM aperture is intentionally unmapped on both targets.
+    // These calls bypass pre-validation to exercise the hardware exception fixup itself.
+    let from = unsafe {
+        arch::copy_from_user(byte.as_mut_ptr(), 0xc000_0000usize as *const u8, byte.len())
+    };
+    check(
+        "unexpected user read abort returns a zero-length copy",
+        from == 0,
+    );
+    let to = unsafe { arch::copy_to_user(0xc000_0000usize as *mut u8, byte.as_ptr(), byte.len()) };
+    check(
+        "unexpected user write abort returns a zero-length copy",
+        to == 0,
+    );
+    check(
+        "faulted user-copy destination remains unchanged",
+        byte == [0x5a],
+    );
+}
+
 fn memory_protection() {
     check("MMU and W^X controls are enabled", arch::protection_ok());
     expect_fault(
@@ -304,6 +326,7 @@ fn user_mode() {
 pub extern "C" fn supervisor(_: usize) {
     kprintln!("-- self-test --");
     memory_protection();
+    user_copy_fault_containment();
     physical_memory();
     scheduling();
     reclamation();

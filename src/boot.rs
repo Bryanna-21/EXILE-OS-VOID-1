@@ -277,3 +277,68 @@ impl CpuTopology {
         self.len == 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discontiguous_banks_preserve_the_hole() {
+        let mut map = MemoryHandoff::new();
+        map.push(0x4000_0000, 0x0200_0000, RegionKind::UsableRam)
+            .unwrap();
+        map.push(0x4400_0000, 0x0100_0000, RegionKind::UsableRam)
+            .unwrap();
+
+        let first = AddressRange::from_base_size(0x4000_1000, PAGE_SIZE).unwrap();
+        let gap = AddressRange::from_base_size(0x4300_0000, PAGE_SIZE).unwrap();
+        let second = AddressRange::from_base_size(0x4400_1000, PAGE_SIZE).unwrap();
+
+        assert!(map.is_usable(first));
+        assert!(!map.is_in_ram(gap));
+        assert!(!map.is_usable(gap));
+        assert!(map.is_usable(second));
+    }
+
+    #[test]
+    fn reserved_overlay_is_not_allocatable_ram() {
+        let mut map = MemoryHandoff::new();
+        map.push(0x4000_0000, 0x0400_0000, RegionKind::UsableRam)
+            .unwrap();
+        map.push(0x4100_0000, 0x0020_0000, RegionKind::ReservedRam)
+            .unwrap();
+
+        let before = AddressRange::from_base_size(0x40ff_f000, PAGE_SIZE).unwrap();
+        let reserved = AddressRange::from_base_size(0x4100_0000, PAGE_SIZE).unwrap();
+        let after = AddressRange::from_base_size(0x4120_0000, PAGE_SIZE).unwrap();
+
+        assert!(map.is_usable(before));
+        assert!(map.is_in_ram(reserved));
+        assert!(!map.is_usable(reserved));
+        assert!(map.is_usable(after));
+    }
+
+    #[test]
+    fn duplicate_and_overlapping_banks_are_rejected() {
+        let mut map = MemoryHandoff::new();
+        map.push(0x4000_0000, 0x0100_0000, RegionKind::UsableRam)
+            .unwrap();
+        assert_eq!(
+            map.push(0x4000_0000, 0x0100_0000, RegionKind::UsableRam),
+            Err(BootError::RegionOverlap)
+        );
+        assert_eq!(
+            map.push(0x40f0_0000, 0x0020_0000, RegionKind::UsableRam),
+            Err(BootError::RegionOverlap)
+        );
+    }
+
+    #[test]
+    fn region_end_overflow_is_rejected() {
+        let mut map = MemoryHandoff::new();
+        assert_eq!(
+            map.push(u64::MAX - 0xfff, 0x2000, RegionKind::UsableRam),
+            Err(BootError::AddressOverflow)
+        );
+    }
+}
