@@ -858,6 +858,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         .unwrap_or_else(|| fatal("kernel heap backing allocation failed"));
     let heap_backing = usize::try_from(heap_backing)
         .unwrap_or_else(|_| fatal("kernel heap backing address is not representable"));
+    kprintln!(
+        "kernel heap backing: {:#x}..{:#x}",
+        heap_backing,
+        heap_backing + KERNEL_HEAP_FRAMES * PAGE as usize,
+    );
     // SAFETY: the frame pool owns these 16 contiguous frames; the identity map covers RAM.
     unsafe {
         let heap = &mut *(&raw mut KERNEL_HEAP);
