@@ -1352,11 +1352,6 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
             USER_DATA_MAPPED[id].store(false, SeqCst);
             OUTCOME[id].store(0, SeqCst);
         }
-        if user {
-            if arch::map_user_data(id, false).is_err() {
-                fatal("could not reset user data mapping");
-            }
-        }
         let user_sp = if user {
             match initialize_user_stack_locked(id, process_pid) {
                 Some(sp) if verify_user_stack_isolation_locked(id) => Some(sp),
@@ -1386,6 +1381,7 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
 fn release_user_image_locked(slot: usize) {
     unsafe {
         PENDING_ADDRESS_SPACE_RELEASE[slot] = false;
+        USER_DATA_MAPPED[slot].store(false, SeqCst);
     }
     if destroy_user_address_space_locked(slot).is_err() {
         fatal("could not destroy managed user address space");
@@ -2231,7 +2227,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                     fr.describe();
                 }
                 if USER_DATA_MAPPED[id].swap(false, SeqCst) {
-                    let _ = arch::map_user_data(id, false);
+                    USER_DATA_MAPPED[id].store(false, SeqCst);
                 }
                 locked(|| defer_release_user_image_locked(id));
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
@@ -2477,7 +2473,9 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let mapped = locked(|| {
-            if USER_DATA_MAPPED[slot].load(SeqCst) || arch::map_user_data(slot, true).is_err() {
+            if USER_DATA_MAPPED[slot].load(SeqCst)
+                || map_user_page(slot, arch::user_data_window().0, Kind::UserData).is_err()
+            {
                 return false;
             }
             USER_DATA_MAPPED[slot].store(true, SeqCst);
@@ -2497,7 +2495,9 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         let unmapped = locked(|| {
-            if !USER_DATA_MAPPED[slot].load(SeqCst) || arch::map_user_data(slot, false).is_err() {
+            if !USER_DATA_MAPPED[slot].load(SeqCst)
+                || unmap_user_page(slot, arch::user_data_window().0).is_err()
+            {
                 return false;
             }
             USER_DATA_MAPPED[slot].store(false, SeqCst);
@@ -2648,7 +2648,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         SYS_EXIT => {
             if from_user {
                 if USER_DATA_MAPPED[s.current].swap(false, SeqCst) {
-                    let _ = arch::map_user_data(s.current, false);
+                    USER_DATA_MAPPED[s.current].store(false, SeqCst);
                 }
                 locked(|| defer_release_user_image_locked(s.current));
                 let process_id = unsafe { PROCESS_IDS[s.current] };
