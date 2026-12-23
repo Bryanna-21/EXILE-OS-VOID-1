@@ -311,15 +311,14 @@ impl AddressSpace {
         {
             return Err(AddressSpaceError::InvalidRange);
         }
-        let pages = leases.len();
-        for index in 0..pages {
+        for (index, &lease) in leases.iter().enumerate() {
             let offset = (index as u64)
                 .checked_mul(4096)
                 .ok_or(AddressSpaceError::InvalidRange)?;
             let address = virtual_start
                 .checked_add(offset)
                 .ok_or(AddressSpaceError::InvalidRange)?;
-            if let Err(error) = self.map_page(backend, address, leases[index], permissions) {
+            if let Err(error) = self.map_page(backend, address, lease, permissions) {
                 for rollback in (0..index).rev() {
                     let rollback_address = virtual_start + rollback as u64 * 4096;
                     if self.unmap_page(backend, rollback_address).is_err() {
