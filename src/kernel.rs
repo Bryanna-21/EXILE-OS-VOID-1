@@ -1487,19 +1487,22 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
         Machine::Arm
     };
     let plan = elf::validate(bytes, machine).ok()?;
-    let slot = spawn(plan.entry as usize, 0, prio, true)?;
-    let frame_pointer = sched().threads[slot].sp;
-    // SAFETY: the scheduler slot retains ownership of this stack until the
-    // process is reaped; the frame pointer was installed by spawn().
-    let initial_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
-    kprintln!(
-        "ELF spawn: slot={} entry={:#x} initial_pc={:#x}",
-        slot,
-        plan.entry,
-        initial_pc,
-    );
-    if load_user_elf_pages(slot, bytes, &plan).is_err() {
-        locked(|| {
+
+    // Keep the new thread unrunnable until its managed root and every ELF page
+    // are installed. spawn() and load_user_elf_pages() take nested locks; the
+    // outer lock keeps IRQ-driven scheduling from observing a half-built process.
+    locked(|| {
+        let slot = spawn(plan.entry as usize, 0, prio, true)?;
+        let frame_pointer = sched().threads[slot].sp;
+        // SAFETY: the scheduler slot retains ownership of this stack until reap.
+        let initial_pc = unsafe { (*(frame_pointer as *const Frame)).program_counter() };
+        kprintln!(
+            "ELF spawn: slot={} entry={:#x} initial_pc={:#x}",
+            slot,
+            plan.entry,
+            initial_pc,
+        );
+        if load_user_elf_pages(slot, bytes, &plan).is_err() {
             release_user_image_locked(slot);
             sched().threads[slot].state = ThreadState::Dead;
             let pid = unsafe { PROCESS_IDS[slot] };
@@ -1520,10 +1523,15 @@ pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
                 PARENT_IDS[slot] = 0;
                 PROCESS_ACCOUNTED_TICKS[slot] = 0;
             }
-        });
-        return None;
-    }
-    Some(slot)
+            return None;
+        }
+        kprintln!(
+            "ELF ready: slot={} root={:#x}",
+            slot,
+            address_space_root(slot).unwrap_or(0),
+        );
+        Some(slot)
+    })
 }
 
 /// Spawn the build-integrated Zig init executable. Returns its process identifier.
