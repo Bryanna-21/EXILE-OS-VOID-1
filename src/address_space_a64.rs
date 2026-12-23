@@ -12,8 +12,8 @@ use crate::pt;
 
 const PAGE_BYTES: usize = 4096;
 const ENTRIES_PER_TABLE: usize = 512;
-// Bounded static registry keeps the ARMv7-A boot image within its 1-MiB linker window.
-const MAX_MANAGED_TABLES: usize = 64;
+// Bounded static registry for dynamically managed translation tables.
+const MAX_MANAGED_TABLES: usize = 512;
 
 #[derive(Clone, Copy)]
 struct TableRecord {
@@ -33,6 +33,16 @@ impl Aarch64PageTableState {
         Self {
             tables: [None; MAX_MANAGED_TABLES],
         }
+    }
+}
+
+impl Aarch64PageTableState {
+    pub const fn registry_capacity(&self) -> usize {
+        MAX_MANAGED_TABLES
+    }
+
+    pub fn live_tables(&self) -> usize {
+        self.tables.iter().filter(|record| record.is_some()).count()
     }
 }
 
