@@ -684,10 +684,9 @@ mod tests {
         assert!(pool.is_managed(second.address));
         assert!(!pool.is_reserved(first.address));
         assert!(!pool.is_reserved(second.address));
-        assert_eq!(pool.alloc_owned_in_range(77, 0x3000, 0x8000), Some(FrameLease {
-            token: pool.alloc_owned_in_range(77, 0x3000, 0x8000).map_or(0, |lease| lease.token),
-            address: 0,
-        }));
+        assert_eq!(pool.alloc_owned_in_range(77, 0x11000, 0x13000), None);
+        pool.release_lease(77, first).unwrap();
+        pool.release_lease(77, second).unwrap();
     }
 
     #[test]
