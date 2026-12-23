@@ -25,12 +25,12 @@ struct TableRecord {
 
 /// AArch64 backend using FramePool ownership leases for every translation table
 /// and every mapped leaf. No heap allocation is required.
-pub struct Aarch64PageTableBackend<'a> {
-    frames: &'a mut FramePool<'a>,
+pub struct Aarch64PageTableBackend<'pool, 'memory> {
+    frames: &'pool mut FramePool<'memory>,
     tables: [Option<TableRecord>; MAX_MANAGED_TABLES],
 }
 
-impl<'a> Aarch64PageTableBackend<'a> {
+impl<'pool, 'memory> Aarch64PageTableBackend<'pool, 'memory> {
     pub fn new(frames: &'a mut FramePool<'a>) -> Self {
         Self {
             frames,
@@ -73,7 +73,7 @@ impl<'a> Aarch64PageTableBackend<'a> {
     }
 }
 
-impl PageTableBackend for Aarch64PageTableBackend<'_> {
+impl PageTableBackend for Aarch64PageTableBackend<'_, '_> {
     fn allocate_table(&mut self, owner: u64, level: usize) -> Option<u64> {
         if level >= 3 {
             return None;
