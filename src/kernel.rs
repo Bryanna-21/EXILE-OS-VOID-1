@@ -2,6 +2,11 @@
 use crate::arch::{self, FRAME_BYTES, Frame};
 use crate::virt::{self, Gic, RAM_BASE, TIMER_PPI};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use nebula_core::address_space::{AddressSpace, AddressSpaceError, Permissions};
+#[cfg(target_arch = "aarch64")]
+use nebula_core::address_space_a64::Aarch64PageTableBackend;
+#[cfg(target_arch = "arm")]
+use nebula_core::address_space_a32::Armv7PageTableBackend;
 use nebula_core::boot::{
     AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel, MemoryHandoff, RegionKind,
 };
@@ -623,6 +628,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         }
     }
     kprintln!("kernel heap: 64 KiB initialized from managed frames (single-CPU serialized)");
+    managed_page_table_backend_self_test();
     let free = with_frames(|f| f.free_frames());
     kprintln!("frames: {} free ({} MiB)", free, (free as u64 * PAGE) >> 20);
 
@@ -659,6 +665,75 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         arch::wfi(); // thread 0 is the idle thread
         run_deferred_work(4);
     }
+}
+
+/// Exercise the real managed-frame page-table backend on the boot CPU before
+/// user processes are enabled. This validates allocation, descriptor walking,
+/// permissions, unmap, intermediate-table reclamation and final frame release;
+/// it deliberately does not activate the test root.
+fn managed_page_table_backend_self_test() {
+    let before = with_frames(|pool| pool.free_frames());
+    let result = with_frames(|pool| -> Result<(), AddressSpaceError> {
+        const OWNER: u64 = u64::MAX - 17;
+        let lease = pool
+            .alloc_owned(OWNER)
+            .ok_or(AddressSpaceError::TableExhausted)?;
+        let permissions = Permissions {
+            user: true,
+            writable: true,
+            executable: false,
+            device: false,
+        };
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut backend = Aarch64PageTableBackend::new(pool);
+            let mut space =
+                AddressSpace::create(&mut backend, OWNER, &[30, 21, 12], &[512, 512, 512])?;
+            space.map_page(&mut backend, 0x4000_1000, lease, permissions)?;
+            if space.translate(&backend, 0x4000_1abc)? != lease.address + 0xabc {
+                return Err(AddressSpaceError::InvalidDescriptor);
+            }
+            space.protect_page(
+                &mut backend,
+                0x4000_1000,
+                Permissions {
+                    writable: false,
+                    ..permissions
+                },
+            )?;
+            space.unmap_page(&mut backend, 0x4000_1000)?;
+            space.destroy(&mut backend)?;
+        }
+        #[cfg(target_arch = "arm")]
+        {
+            let mut backend = Armv7PageTableBackend::new(pool);
+            let mut space =
+                AddressSpace::create(&mut backend, OWNER, &[20, 12], &[4096, 256])?;
+            space.map_page(&mut backend, 0x6000_1000, lease, permissions)?;
+            if space.translate(&backend, 0x6000_1abc)? != lease.address + 0xabc {
+                return Err(AddressSpaceError::InvalidDescriptor);
+            }
+            space.protect_page(
+                &mut backend,
+                0x6000_1000,
+                Permissions {
+                    writable: false,
+                    ..permissions
+                },
+            )?;
+            space.unmap_page(&mut backend, 0x6000_1000)?;
+            space.destroy(&mut backend)?;
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        fatal("managed page-table backend self-test failed");
+    }
+    let after = with_frames(|pool| pool.free_frames());
+    if before != after {
+        fatal("managed page-table backend leaked frames during teardown");
+    }
+    kprintln!("managed page tables: allocation, walk, protect, unmap and reclamation PASS");
 }
 
 // ---- threads and processes ----------------------------------------------------------
