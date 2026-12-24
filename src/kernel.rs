@@ -12,13 +12,13 @@ use nebula_core::address_space_a64::{Aarch64PageTableBackend, Aarch64PageTableSt
 use nebula_core::boot::{
     AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel, MemoryHandoff, RegionKind,
 };
+use nebula_core::drivers::framework::{
+    DeviceResources, DeviceState, DriverDescriptor, DriverRegistry,
+};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
-use nebula_core::drivers::framework::{
-    DeviceResources, DeviceState, DriverDescriptor, DriverRegistry,
-};
 use nebula_core::handles::{HandleTable, ObjectType, RIGHT_READ, RIGHT_WRITE};
 use nebula_core::heap::KernelHeap;
 use nebula_core::interrupt::{
@@ -953,7 +953,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     driver_registry()
         .register_driver(DriverDescriptor::new("virtio-mmio-block", None, 2))
         .unwrap_or_else(|error| {
-            kprintln!("driver registry: block driver registration failed: {:?}", error);
+            kprintln!(
+                "driver registry: block driver registration failed: {:?}",
+                error
+            );
             fatal("could not register the VirtIO block driver");
         });
     for device in info.virtio.iter().flatten() {
@@ -976,16 +979,19 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                 let handle = driver_registry()
                     .discover(found.vendor_id, found.device_id, resources)
                     .unwrap_or_else(|error| {
-                        kprintln!("driver registry: rejected {:?} at {:#x}: {:?}", found.kind, found.base, error);
+                        kprintln!(
+                            "driver registry: rejected {:?} at {:#x}: {:?}",
+                            found.kind,
+                            found.base,
+                            error
+                        );
                         fatal("device resource claim rejected");
                     });
                 if let crate::virtio::DeviceKind::Block = found.kind {
-                    let driver = driver_registry()
-                        .bind(handle)
-                        .unwrap_or_else(|error| {
-                            kprintln!("driver registry: block device match failed: {:?}", error);
-                            fatal("no driver matched the discovered block device");
-                        });
+                    let driver = driver_registry().bind(handle).unwrap_or_else(|error| {
+                        kprintln!("driver registry: block device match failed: {:?}", error);
+                        fatal("no driver matched the discovered block device");
+                    });
                     if driver_registry().begin_probe(handle).is_err() {
                         fatal("invalid VirtIO block driver probe transition");
                     }
