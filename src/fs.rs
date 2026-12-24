@@ -386,7 +386,7 @@ pub mod vfs;
 // K6.2: bridge the existing on-disk NebulaFS to the shared storage and VFS contracts.
 use crate::drivers::storage::{BlockDevice as SectorDevice, SECTOR};
 use crate::error::KernelError;
-use crate::fs::vfs::{self, FileSystem, Node};
+use crate::fs::vfs::{FileSystem, Node};
 
 struct StorageAdapter<D>(D);
 
@@ -429,7 +429,7 @@ fn root_name(path: &str) -> Result<&[u8], KernelError> {
         return Ok(&[]);
     }
     let name = path.strip_prefix('/').ok_or(KernelError::InvalidArgument)?;
-    if name.is_empty() || name.contains('/') || name.as_bytes().len() > NAME_BYTES {
+    if name.is_empty() || name.contains('/') || name.len() > NAME_BYTES {
         return Err(KernelError::InvalidArgument);
     }
     if !name
