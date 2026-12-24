@@ -1101,12 +1101,13 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     }
     let clock = Timekeeper::new(freq, arch::counter())
         .unwrap_or_else(|_| fatal("invalid architectural timer frequency"));
+    let first_tick_ns = clock.now_ns().saturating_add(1_000_000_000 / HZ);
     // SAFETY: single-threaded boot.
     unsafe {
         *(&raw mut GIC) = Some(gic);
         *(&raw mut TIMEKEEPER) = Some(clock);
         TICK_RELOAD = freq / HZ;
-        NEXT_TICK_NS = clock.now_ns().saturating_add(1_000_000_000 / HZ);
+        NEXT_TICK_NS = first_tick_ns;
     }
     kprintln!(
         "timer: {} Hz counter, {} Hz tick; gic: dist {:#x} cpu {:#x}",
