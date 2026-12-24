@@ -154,10 +154,7 @@ impl DriverRegistry {
         }
     }
 
-    pub fn register_driver(
-        &mut self,
-        descriptor: DriverDescriptor,
-    ) -> Result<usize, DriverError> {
+    pub fn register_driver(&mut self, descriptor: DriverDescriptor) -> Result<usize, DriverError> {
         if descriptor.name.is_empty() || descriptor.device_id == 0 {
             return Err(DriverError::InvalidResources);
         }
@@ -235,9 +232,7 @@ impl DriverRegistry {
         if slot >= MAX_DEVICES || generation == 0 || self.generations[slot] != generation {
             return Err(DriverError::StaleHandle);
         }
-        self.devices[slot]
-            .as_mut()
-            .ok_or(DriverError::StaleHandle)
+        self.devices[slot].as_mut().ok_or(DriverError::StaleHandle)
     }
 
     pub fn bind(&mut self, handle: DeviceHandle) -> Result<&'static str, DriverError> {
@@ -253,7 +248,9 @@ impl DriverRegistry {
             })
             .ok_or(DriverError::NoDriver)?;
         let driver = self.drivers[driver_slot].ok_or(DriverError::NoDriver)?;
-        let target = self.devices[slot].as_mut().ok_or(DriverError::StaleHandle)?;
+        let target = self.devices[slot]
+            .as_mut()
+            .ok_or(DriverError::StaleHandle)?;
         target.driver_slot = Some(driver_slot);
         target.state = DeviceState::Bound;
         Ok(driver.name)
@@ -352,16 +349,24 @@ mod tests {
         registry
             .register_driver(DriverDescriptor::new("virtio-block", None, 2))
             .unwrap();
-        let handle = registry.discover(0x554d_4551, 2, resources(0x0a00_0000, 32)).unwrap();
+        let handle = registry
+            .discover(0x554d_4551, 2, resources(0x0a00_0000, 32))
+            .unwrap();
         assert_eq!(registry.bind(handle), Ok("virtio-block"));
         assert_eq!(registry.snapshot(handle).unwrap().state, DeviceState::Bound);
         registry.begin_probe(handle).unwrap();
-        assert_eq!(registry.snapshot(handle).unwrap().state, DeviceState::Probing);
+        assert_eq!(
+            registry.snapshot(handle).unwrap().state,
+            DeviceState::Probing
+        );
         registry.activate(handle).unwrap();
         assert_eq!(registry.active_count(), 1);
         registry.begin_remove(handle).unwrap();
         registry.finish_remove(handle).unwrap();
-        assert_eq!(registry.snapshot(handle).unwrap().state, DeviceState::Removed);
+        assert_eq!(
+            registry.snapshot(handle).unwrap().state,
+            DeviceState::Removed
+        );
         assert_eq!(registry.active_count(), 0);
     }
 
@@ -378,7 +383,16 @@ mod tests {
             Err(DriverError::ResourceConflict)
         );
         assert_eq!(
-            registry.discover(1, 3, DeviceResources { mmio_base: 0x3001, mmio_size: 0x200, irq: None, irq_shared: false }),
+            registry.discover(
+                1,
+                3,
+                DeviceResources {
+                    mmio_base: 0x3001,
+                    mmio_size: 0x200,
+                    irq: None,
+                    irq_shared: false,
+                }
+            ),
             Err(DriverError::InvalidResources)
         );
     }
@@ -386,7 +400,9 @@ mod tests {
     #[test]
     fn stale_handles_and_failed_probe_cleanup_are_generation_safe() {
         let mut registry = DriverRegistry::new();
-        registry.register_driver(DriverDescriptor::new("virtio-block", None, 2)).unwrap();
+        registry
+            .register_driver(DriverDescriptor::new("virtio-block", None, 2))
+            .unwrap();
         let old = registry.discover(1, 2, resources(0x1000, 40)).unwrap();
         registry.bind(old).unwrap();
         registry.begin_probe(old).unwrap();
@@ -404,7 +420,10 @@ mod tests {
         let mut registry = DriverRegistry::new();
         let handle = registry.discover(1, 1, resources(0x1000, 40)).unwrap();
         assert_eq!(registry.bind(handle), Err(DriverError::NoDriver));
-        assert_eq!(registry.snapshot(handle).unwrap().state, DeviceState::Discovered);
+        assert_eq!(
+            registry.snapshot(handle).unwrap().state,
+            DeviceState::Discovered
+        );
         let mut full = DriverRegistry::new();
         let names = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"];
         for (slot, name) in names.iter().enumerate() {
@@ -427,15 +446,17 @@ mod tests {
         };
         registry.discover(1, 2, shared).unwrap();
         assert_eq!(
-            registry.discover(
-                1,
-                3,
-                DeviceResources {
-                    mmio_base: 0x2000,
-                    irq_shared: false,
-                    ..shared
-                }
-            ).unwrap_err(),
+            registry
+                .discover(
+                    1,
+                    3,
+                    DeviceResources {
+                        mmio_base: 0x2000,
+                        irq_shared: false,
+                        ..shared
+                    }
+                )
+                .unwrap_err(),
             DriverError::ResourceConflict
         );
         let second = DeviceResources {
