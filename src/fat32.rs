@@ -636,8 +636,12 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     fn validate_chain_for_free(&mut self, first: u32) -> Result<()> {
-        if first == 0 { return Ok(()); }
-        if !self.cluster_valid(first) { return Err(KernelError::Corrupt); }
+        if first == 0 {
+            return Ok(());
+        }
+        if !self.cluster_valid(first) {
+            return Err(KernelError::Corrupt);
+        }
         let mut current = first;
         for _ in 0..self.geometry.cluster_count {
             match self.next_cluster(current)? {
@@ -650,7 +654,9 @@ impl<D: BlockDevice> Fat32<D> {
 
     fn mark_entry_deleted(&mut self, id: u64) -> Result<()> {
         let mut raw = self.directory_entry_at(id)?;
-        if raw[0] == 0 || raw[0] == 0xe5 { return Err(KernelError::NotFound); }
+        if raw[0] == 0 || raw[0] == 0xe5 {
+            return Err(KernelError::NotFound);
+        }
         raw[0] = 0xe5;
         self.write_directory_entry(id, &raw)
     }
@@ -718,8 +724,14 @@ fn encode_short_name(path: &[u8], output: &mut [u8]) -> Result<()> {
 
 fn short_name_to_path(short: &[u8; 11]) -> [u8; 12] {
     let mut path = [0u8; 12];
-    let base_end = short[..8].iter().rposition(|b| *b != b' ').map_or(0, |i| i + 1);
-    let ext_end = short[8..].iter().rposition(|b| *b != b' ').map_or(0, |i| i + 1);
+    let base_end = short[..8]
+        .iter()
+        .rposition(|b| *b != b' ')
+        .map_or(0, |i| i + 1);
+    let ext_end = short[8..]
+        .iter()
+        .rposition(|b| *b != b' ')
+        .map_or(0, |i| i + 1);
     path[..base_end].copy_from_slice(&short[..base_end]);
     let mut len = base_end;
     if ext_end != 0 {
@@ -853,7 +865,19 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
     fn mkdir(&mut self, path: &str) -> Result<Node> {
         let (parent, short) = self.parent_and_name(path)?;
         let mut cursor = 0;
-        if self.directory_entry(parent, Some(short_name_to_path(&short).split(|b| *b == 0).next().unwrap_or_default()), &mut cursor)?.is_some() {
+        if self
+            .directory_entry(
+                parent,
+                Some(
+                    short_name_to_path(&short)
+                        .split(|b| *b == 0)
+                        .next()
+                        .unwrap_or_default(),
+                ),
+                &mut cursor,
+            )?
+            .is_some()
+        {
             return Err(KernelError::AlreadyExists);
         }
         let child = self.allocate_cluster()?;
@@ -897,9 +921,13 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
 
     fn unlink(&mut self, path: &str) -> Result<()> {
         let node = self.lookup_path(path)?;
-        if node.is_dir { return Err(KernelError::IsDirectory); }
+        if node.is_dir {
+            return Err(KernelError::IsDirectory);
+        }
         let raw = self.directory_entry_at(node.entry)?;
-        if raw[11] & ATTR_READ_ONLY != 0 { return Err(KernelError::PermissionDenied); }
+        if raw[11] & ATTR_READ_ONLY != 0 {
+            return Err(KernelError::PermissionDenied);
+        }
         // Remove the namespace reference first. A later FAT write failure leaks
         // clusters rather than leaving a live file pointing at released storage.
         self.mark_entry_deleted(node.entry)?;
@@ -908,10 +936,16 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
 
     fn rmdir(&mut self, path: &str) -> Result<()> {
         let node = self.lookup_path(path)?;
-        if !node.is_dir { return Err(KernelError::NotDirectory); }
+        if !node.is_dir {
+            return Err(KernelError::NotDirectory);
+        }
         let raw = self.directory_entry_at(node.entry)?;
-        if raw[11] & ATTR_READ_ONLY != 0 { return Err(KernelError::PermissionDenied); }
-        if !self.chain_is_empty(node.start)? { return Err(KernelError::Busy); }
+        if raw[11] & ATTR_READ_ONLY != 0 {
+            return Err(KernelError::PermissionDenied);
+        }
+        if !self.chain_is_empty(node.start)? {
+            return Err(KernelError::Busy);
+        }
         self.mark_entry_deleted(node.entry)?;
         self.free_chain(node.start)
     }
@@ -919,13 +953,24 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
     fn rename(&mut self, from: &str, to: &str) -> Result<()> {
         let (source_parent, _source_short) = self.parent_and_name(from)?;
         let (target_parent, target_short) = self.parent_and_name(to)?;
-        if source_parent != target_parent { return Err(KernelError::Unsupported); }
+        if source_parent != target_parent {
+            return Err(KernelError::Unsupported);
+        }
         let source = self.lookup_path(from)?;
         let mut cursor = 0;
-        if let Some((target_id, _)) =
-            self.directory_entry(target_parent, Some(short_name_to_path(&target_short).split(|b| *b == 0).next().unwrap_or_default()), &mut cursor)?
-        {
-            if target_id != source.entry { return Err(KernelError::AlreadyExists); }
+        if let Some((target_id, _)) = self.directory_entry(
+            target_parent,
+            Some(
+                short_name_to_path(&target_short)
+                    .split(|b| *b == 0)
+                    .next()
+                    .unwrap_or_default(),
+            ),
+            &mut cursor,
+        )? {
+            if target_id != source.entry {
+                return Err(KernelError::AlreadyExists);
+            }
         }
         let mut raw = self.directory_entry_at(source.entry)?;
         if raw[11] & ATTR_READ_ONLY != 0 { return Err(KernelError::PermissionDenied); }
@@ -1123,7 +1168,10 @@ mod tests {
         assert_eq!(fs.lookup("/HELLO.TXT"), Err(KernelError::NotFound));
         assert_eq!(fs.lookup("/greet.txt").unwrap().size, 5);
         fs.mkdir("/OTHER").unwrap();
-        assert_eq!(fs.rename("/GREET.TXT", "/OTHER/GREET.TXT"), Err(KernelError::Unsupported));
+        assert_eq!(
+            fs.rename("/GREET.TXT", "/OTHER/GREET.TXT"),
+            Err(KernelError::Unsupported)
+        );
     }
 
     #[test]
