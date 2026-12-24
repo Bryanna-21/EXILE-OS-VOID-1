@@ -57,7 +57,6 @@ impl<D: BlockDevice> Fat32<D> {
                 }
             }
         }
-        if has_mbr && candidate.is_none() { return Err(KernelError::BadFormat); }
         let (start, limit) = candidate.unwrap_or((0, device.sector_count()));
         let geometry = Self::parse_geometry(&mut device, start, limit)?;
         Ok(Self { device, geometry })
@@ -422,6 +421,18 @@ mod tests {
         let mut out = [0u8; 8];
         let count = fs.read(&node, 0, &mut out).unwrap();
         assert_eq!(&out[..count], b"hello");
+    }
+
+    #[test]
+    fn shared_vfs_mount_detects_fat32_and_lists_files() {
+        use crate::fs::vfs::O_RDONLY;
+        let mut mounted = crate::fs::NebulaVfs::mount(fixture()).unwrap();
+        let fd = mounted.open(9, "/", O_RDONLY).unwrap();
+        let entry = mounted.read_dir(9, fd).unwrap().unwrap();
+        assert_eq!(entry.name(), b"HELLO.TXT");
+        assert_eq!(entry.node.size, 5);
+        assert!(mounted.read_dir(9, fd).unwrap().is_none());
+        mounted.close(9, fd).unwrap();
     }
 
     #[test]
