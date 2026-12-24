@@ -16,9 +16,7 @@ use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
-use nebula_core::handles::{
-    HandleTable, ObjectType, RIGHT_READ, RIGHT_WRITE,
-};
+use nebula_core::handles::{HandleTable, ObjectType, RIGHT_READ, RIGHT_WRITE};
 use nebula_core::heap::KernelHeap;
 use nebula_core::interrupt::{
     DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
@@ -2562,7 +2560,10 @@ pub fn spawn_embedded_init() -> Option<u64> {
     if grant.is_err() {
         fatal("could not grant embedded init its block-device capability");
     }
-    kprintln!("capability: granted block read/write to init pid={:#x}", pid);
+    kprintln!(
+        "capability: granted block read/write to init pid={:#x}",
+        pid
+    );
     Some(pid)
 }
 
@@ -3103,7 +3104,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         if !process_has_block_right(slot, RIGHT_READ) {
-            kprintln!("security: denied block read for pid={:#x}", process_id(slot));
+            kprintln!(
+                "security: denied block read for pid={:#x}",
+                process_id(slot)
+            );
             fr.set_ret(ERR);
             return f;
         }
@@ -3143,7 +3147,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let slot = sched().current;
         if !process_has_block_right(slot, RIGHT_WRITE) {
-            kprintln!("security: denied block write for pid={:#x}", process_id(slot));
+            kprintln!(
+                "security: denied block write for pid={:#x}",
+                process_id(slot)
+            );
             fr.set_ret(ERR);
             return f;
         }
