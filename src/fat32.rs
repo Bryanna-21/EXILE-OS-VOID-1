@@ -542,7 +542,9 @@ impl<D: BlockDevice> Fat32<D> {
         loop {
             let base = self.cluster_sector(cluster)?;
             for sector_index in 0..self.geometry.sectors_per_cluster {
-                let sector_no = base.checked_add(u64::from(sector_index)).ok_or(KernelError::Corrupt)?;
+                let sector_no = base
+                    .checked_add(u64::from(sector_index))
+                    .ok_or(KernelError::Corrupt)?;
                 let mut sector = [0u8; SECTOR];
                 self.device.read(sector_no, &mut sector)?;
                 for slot in 0..16usize {
@@ -552,7 +554,10 @@ impl<D: BlockDevice> Fat32<D> {
                         end_seen = true;
                     }
                     if free {
-                        let id = sector_no.checked_mul(16).and_then(|v| v.checked_add(slot as u64)).ok_or(KernelError::Corrupt)?;
+                        let id = sector_no
+                            .checked_mul(16)
+                            .and_then(|v| v.checked_add(slot as u64))
+                            .ok_or(KernelError::Corrupt)?;
                         if run_len == 0 {
                             run_start = Some(id);
                         }
@@ -591,7 +596,11 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(false)
     }
 
-    fn prepare_long_name(&mut self, directory: u32, name: &str) -> Result<([u8; 11], [[u8; 32]; 2], usize)> {
+    fn prepare_long_name(
+        &mut self,
+        directory: u32,
+        name: &str,
+    ) -> Result<([u8; 11], [[u8; 32]; 2], usize)> {
         if !valid_lfn_component(name) {
             return Err(KernelError::InvalidArgument);
         }
@@ -635,7 +644,9 @@ impl<D: BlockDevice> Fat32<D> {
                     value /= 10;
                 }
                 let digits = &digit_buffer[6 - digit_count..];
-                let prefix_len = 8usize.checked_sub(digit_count + 1).ok_or(KernelError::NoSpace)?;
+                let prefix_len = 8usize
+                    .checked_sub(digit_count + 1)
+                    .ok_or(KernelError::NoSpace)?;
                 alias[..8].fill(b' ');
                 let copy_len = stem_len.min(prefix_len);
                 alias[..copy_len].copy_from_slice(&clean_stem[..copy_len]);
@@ -662,7 +673,10 @@ impl<D: BlockDevice> Fat32<D> {
             return Err(KernelError::InvalidArgument);
         }
         let mut cursor = 0;
-        if self.directory_entry(directory, Some(name.as_bytes()), &mut cursor)?.is_some() {
+        if self
+            .directory_entry(directory, Some(name.as_bytes()), &mut cursor)?
+            .is_some()
+        {
             return Err(KernelError::AlreadyExists);
         }
         let (alias, records, lfn_count) = self.prepare_long_name(directory, name)?;
@@ -678,7 +692,9 @@ impl<D: BlockDevice> Fat32<D> {
             }
             written += 1;
         }
-        let short_id = first.checked_add(lfn_count as u64).ok_or(KernelError::Corrupt)?;
+        let short_id = first
+            .checked_add(lfn_count as u64)
+            .ok_or(KernelError::Corrupt)?;
         if let Err(error) = self.write_directory_entry(short_id, &raw) {
             for rollback in 0..written {
                 let _ = self.mark_entry_deleted(first + rollback as u64);
@@ -1358,7 +1374,10 @@ mod tests {
             &fs.directory_entry_at(second.entry).unwrap()[..11]
         );
         assert_eq!(fs.lookup("/Long filename.txt").unwrap().entry, first.entry);
-        assert_eq!(fs.lookup("/Long filename 2.txt").unwrap().entry, second.entry);
+        assert_eq!(
+            fs.lookup("/Long filename 2.txt").unwrap().entry,
+            second.entry
+        );
         let mut cursor = 0;
         let root = Node {
             start: fs.geometry.root_cluster,
@@ -1380,7 +1399,10 @@ mod tests {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let directory = fs.mkdir("/Documents and Notes").unwrap();
         assert!(directory.is_dir);
-        assert_eq!(fs.lookup("/Documents and Notes").unwrap().entry, directory.entry);
+        assert_eq!(
+            fs.lookup("/Documents and Notes").unwrap().entry,
+            directory.entry
+        );
     }
 
     #[test]
