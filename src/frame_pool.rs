@@ -486,25 +486,45 @@ impl<'a> FramePool<'a> {
 
     /// Release only frames that belong to a usable bank and were not reserved by boot.
     pub fn free_contig(&mut self, addr: u64, count: usize) -> Result<(), PoolError> {
-        let (start, end) = self.indices(addr, count)?;
-        for index in start..end {
-            let address = self.base + index as u64 * PAGE;
-            if !self.is_managed_page(address) {
+        self.indices(addr, count)?;
+        let span = (count as u64)
+            .checked_mul(PAGE)
+            .ok_or(PoolError::Frame(FrameError::OutOfRange))?;
+        let range_end = addr
+            .checked_add(span)
+            .ok_or(PoolError::Frame(FrameError::OutOfRange))?;
+        // Walk bank intervals once; adjacent usable banks may jointly cover the range.
+        let mut cursor = addr;
+        while cursor < range_end {
+            let Some(bank) = self
+                .banks
+                .iter()
+                .take(self.bank_count)
+                .find(|bank| bank.start <= cursor && cursor < bank.end)
+            else {
                 return Err(PoolError::NotManaged);
-            }
-            if self.is_reserved_page(address) {
-                return Err(PoolError::Reserved);
-            }
-            if self.lease_store.active != 0
-                && self
-                    .lease_store
-                    .entries
-                    .iter()
-                    .flatten()
-                    .any(|entry| entry.address == address)
-            {
-                return Err(PoolError::Owned);
-            }
+            };
+            cursor = bank.end.min(range_end);
+        }
+        if self
+            .reserved
+            .iter()
+            .take(self.reserved_count)
+            .any(|range| range.start < range_end && addr < range.end)
+        {
+            return Err(PoolError::Reserved);
+        }
+        // Check the bounded lease registry once for the whole range, rather than
+        // rescanning all lease slots for every page in a large contiguous release.
+        if self.lease_store.active != 0
+            && self
+                .lease_store
+                .entries
+                .iter()
+                .flatten()
+                .any(|entry| entry.address >= addr && entry.address < range_end)
+        {
+            return Err(PoolError::Owned);
         }
         self.allocator.free_contig(addr, count)?;
         Ok(())
@@ -620,6 +640,26 @@ mod tests {
     }
 
     #[test]
+    fn contiguous_free_rejects_a_lease_anywhere_inside_the_range() {
+        let mut bits = [0u64; 1];
+        let mut leases = FrameLeaseStore::new();
+        let mut pool =
+            FramePool::new(&mut bits, &mut leases, 0x1000, 8, &[(0x1000, 8 * PAGE)]).unwrap();
+        let first = pool.alloc_contig(1).unwrap();
+        let owned = pool.alloc_owned(7).unwrap();
+        let tail = pool.alloc_contig(2).unwrap();
+        assert_eq!(first, 0x1000);
+        assert_eq!(owned.address, 0x2000);
+        assert_eq!(tail, 0x3000);
+        assert_eq!(pool.free_contig(first, 4), Err(PoolError::Owned));
+        assert_eq!(pool.free_frames(), 4);
+        pool.release_lease(7, owned).unwrap();
+        pool.free_contig(first, 1).unwrap();
+        pool.free_contig(tail, 2).unwrap();
+        assert_eq!(pool.free_frames(), 8);
+    }
+
+    #[test]
     fn frame_leases_enforce_owner_and_reclaim_only_after_last_release() {
         let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
@@ -732,6 +772,10 @@ mod tests {
         let mut lease_store = FrameLeaseStore::new();
         let banks = [(0x1000, 2 * PAGE), (0x3000, 2 * PAGE)];
         let mut pool = FramePool::new(&mut bits, &mut lease_store, 0x1000, 4, &banks).unwrap();
+        assert_eq!(pool.free_frames(), 4);
+        let adjacent_run = pool.alloc_contig(4).unwrap();
+        assert_eq!(adjacent_run, 0x1000);
+        pool.free_contig(adjacent_run, 4).unwrap();
         assert_eq!(pool.free_frames(), 4);
         for _ in 0..4 {
             assert!(pool.alloc().is_some());

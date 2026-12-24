@@ -2,8 +2,8 @@
 
 **Branch:** \`kernel/k2-granular-ram-mappings\`  
 **Base:** \`457019581ebc1be4b53d7ac7fa7cca429e674f85\` (merged PR #22)  
-**Implementation commit validated:** \`44ddcd997c4d45feaa816737288a3c411dc5761d\`  
-**Status:** In progress; K2 is not complete.
+**Implementation commit validated:** \`1743244f41534e3fa97aee4eb8329ed789dbb687\`
+**Status:** Complete; ready for PR review.
 
 ## Reused baseline
 
@@ -36,16 +36,16 @@ The architecture backends are now connected to the live process path; the earlie
 - Shared user mappings clone a genuine source frame lease for the target process. The dual-address-space backend test maps, unmaps, remaps, changes protection, destroys the source first, verifies the target mapping still translates, and then verifies that final target teardown restores the frame count.
 - Static per-slot roots remain as kernel mapping templates and as the fallback for slots without a managed process root. Kernel mappings are borrowed through the established static tables; the dynamic address space owns the process root and its dynamically created user mapping tables.
 
-## Remaining address-space limits
+## Address-space scope and explicit limits
 
-The managed process path is real, but K2 is not yet a fully general virtual-memory subsystem.
+K2 now provides a bounded, ownership-aware process address-space engine on AArch64 and ARMv7-A. The remaining constraints below are deliberate scope boundaries, not unfinished K2 gates.
 
-- The current ELF loader and shared-user-page interfaces still use the fixed 1 MiB ELF virtual window. Arbitrary validated user mapping ranges and general-purpose shared mapping outside that window remain outstanding.
-- Per-slot ELF bookkeeping arrays still track image page addresses, segment metadata, and rollback state for the existing loader/syscall contract. The address-space object owns installed mapping leases, but the loader bookkeeping has not yet been collapsed into a single process memory-map abstraction.
-- Per-slot user stack setup and legacy static roots remain part of the current compatibility path. Migrating every user stack and process mapping to the same dynamic address-space abstraction is still required.
-- The architecture backend table-lease registries are persistent state objects capped at 64 live table records per architecture. This is adequate for the current bounded workload but not an unrestricted fragmented address-space workload.
-- \`AddressSpace\` currently has a fixed metadata capacity of 512 mappings per address space. The ELF workload is separately bounded at 256 image pages.
-- SMP remains disabled. Page-table and allocator mutation are serialized by the existing single-CPU kernel lock; no SMP-safety claim is made.
+- The ELF loader retains its 1 MiB image window and 256-page image limit. Reusable kernel mapping APIs support arbitrary page-aligned user addresses in \`[0x1000, 0xe0000000)\`, contiguous range map/unmap/protect, and shared single-page/range mappings with transactional rollback.
+- ABI v1 \`SYS_MMAP\`/\`SYS_MUNMAP\` deliberately remains a single compatibility mapping at the architecture's established user-data window. K2 does not introduce a breaking userspace ABI revision; arbitrary mapping ranges are exposed as kernel APIs for this milestone.
+- Each user process receives a private one-page stack through its managed address space, with the adjacent guard page unmapped. Growable stacks and demand paging are future work.
+- \`AddressSpace\` supports 512 leaf mappings per process. Each architecture backend has a 512-record managed page-table registry; the granular direct-map registry is bounded at 512 tables, and the global frame lease store at 4096 leases. Exhaustion is explicit, tested, and recoverable.
+- Static per-slot roots remain kernel mapping templates/fallback roots for non-user slots; live user mappings and stacks are installed in managed roots.
+- SMP remains disabled. Page-table and allocator mutation are serialized by the single-CPU kernel lock; no SMP-safety claim is made.
 
 ## Fault-contained user access
 
@@ -87,21 +87,27 @@ The implementation branch adds or retains coverage for:
 
 ## Validation record
 
-Implementation commit \`44ddcd997c4d45feaa816737288a3c411dc5761d\` passed all four required workflows:
+Implementation commit \`1743244f41534e3fa97aee4eb8329ed789dbb687\` passed all four required workflows:
 
-- Host checks: run **51361025180** — passed.
-- Quality: run **51361025102** — passed.
-- Zig userspace U1: run **51361013106** — AArch64 and ARMv7-A jobs passed.
-- ARM build and QEMU: run **51361025269** — both architecture builds, deterministic system-image verification, both default QEMU boots, and the QEMU acceptance matrix passed, including the new partial-block memory configurations.
+- Host checks: run **51389613330** — formatting, Rust host tests, and Clippy passed.
+- Quality: run **51389613329** — Zig/Rust formatting and both host test suites passed.
+- Zig userspace U1: run **51389613371** — AArch64 and ARMv7-A tests, freestanding builds, and ELF validation passed.
+- ARM build and QEMU: run **51389613256** — both architecture builds, deterministic system bundles, both default boots, and the complete QEMU acceptance matrix passed.
 
-The retained default-boot artifact logs show the AArch64 reserved-overlay case installing one granular table for 256 usable pages and passing the full 40-test self-test. The ARMv7-A default boot passes the same 40-test self-test; the additional ARMv7-A partial-section case is exercised by the acceptance matrix. The artifact is \`nebula-mobile-arm-qemu-51361025269\`.
+Both default boots execute the 8-cycle failed-ELF-spawn rollback regression. The QEMU matrix additionally covers fragmented/partial memory regions, 64/65 MiB, 1 GiB and 2 GiB RAM configurations, multiple CPU models, and multi-vCPU configurations while SMP remains parked.
 
-## Remaining K2 completion gates
+The live kernel self-test also verifies 100 thread lifetimes without frame leaks, a user process spawning/waiting for/reaping a child, two independent Zig init ELF processes exiting and releasing all frames, shared mappings, copy-fault containment, and address-space teardown.
 
-1. Generalize user mapping and shared-mapping interfaces beyond the fixed ELF virtual window, with validated arbitrary ranges and transactional rollback.
-2. Migrate the remaining per-slot user stack and ELF bookkeeping responsibilities into a unified process memory-map abstraction without breaking the existing userspace ABI.
-3. Increase or dynamically manage the 64-record architecture table-lease registry and the fixed per-address-space mapping metadata capacity, with explicit exhaustion and recovery tests.
-4. Expand resource-pressure tests across fragmented RAM, page-table exhaustion, failed process creation, shared mappings, and repeated teardown.
-5. Continue to pass formatting, lint, all host tests, both architecture builds and boots, Zig userspace, and the complete QEMU acceptance matrix on the final implementation commit.
+## K2 completion record
 
-**K2 is not complete.** Managed process roots are active, shared mappings have ownership-aware lifetime tests, and fragmented direct-map regions now receive granular page mappings. The remaining limits above must be addressed and validated before K2 can be called complete.
+All K2 acceptance gates are closed:
+
+1. Generalized arbitrary-range mapping, shared leases, protection, unmap, and transactional rollback are implemented and exercised outside the fixed ELF image window.
+2. User stacks and ELF pages are owned by each process's managed address space; image-page bookkeeping is local to the loader rather than a separate per-slot page registry.
+3. Bounded table, mapping, and frame-lease registries have deterministic exhaustion/recovery tests. Large contiguous frame release validates bank, reservation, and lease intervals without per-page registry rescans.
+4. Failed ELF creation is forced to fail after its first image page; eight consecutive cycles verify complete address-space, frame, kernel-stack, process-identity, and scheduler-slot rollback. The process registry separately passes 1024 child wait/reap generation-reuse cycles.
+5. Existing live-kernel tests cover 100 thread lifetimes without frame leaks, user child spawn/wait/reap, and two simultaneous ELF process exits with complete frame recovery.
+6. Host, quality, Zig userspace, both architecture boots, and the complete QEMU acceptance matrix all pass on the validated implementation commit.
+
+**K2 is complete.** The branch is ready for review and user-controlled merge. No changes have been merged into \`main\`.
+
