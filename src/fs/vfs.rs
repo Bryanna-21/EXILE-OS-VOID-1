@@ -210,9 +210,27 @@ impl<F: FileSystem> Vfs<F> {
         self.fs.mkdir(path)
     }
     pub fn unlink(&mut self, path: &str) -> Result<()> {
+        let node = self.fs.lookup(path)?;
+        if self
+            .files
+            .iter()
+            .flatten()
+            .any(|file| file.node.entry == node.entry)
+        {
+            return Err(KernelError::Busy);
+        }
         self.fs.unlink(path)
     }
     pub fn rmdir(&mut self, path: &str) -> Result<()> {
+        let node = self.fs.lookup(path)?;
+        if self
+            .files
+            .iter()
+            .flatten()
+            .any(|file| file.node.entry == node.entry)
+        {
+            return Err(KernelError::Busy);
+        }
         self.fs.rmdir(path)
     }
     pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
