@@ -132,3 +132,21 @@ Rollback is best-effort. A device may fail during restoration, and power loss
 can still interrupt a multi-sector operation. This is not journaling, durable
 ordering, or crash atomicity; a failed rollback can leave directory metadata
 inconsistent. The block-device flush limitation is unchanged.
+
+
+### K6.15 — interruption and recovery qualification
+
+K6.15 adds a power-loss fault device that stops accepting every write after a
+configured number of successful writes, including attempted rollback writes.
+The FAT-mirror interruption test demonstrates a real limitation: if power is
+lost after the primary FAT sector is written but before the secondary copy,
+the copies can diverge. A subsequent mount currently reads the primary FAT and
+does not reconcile or repair the secondary copy. This is a test-backed
+limitation, not a recovery feature. Applications must not treat a successful
+remount as proof that all metadata copies are consistent.
+
+The test models sector writes and abrupt loss at the block-device boundary; it
+does not model controller caches, torn physical-sector writes, flush ordering,
+or phone storage hardware. FAT32 still has no journal, transaction log, or
+power-loss atomicity guarantee. The existing best-effort rollback only applies
+when the device remains writable after reporting an error.
