@@ -77,3 +77,19 @@ transaction; a failure during old-entry cleanup can leave two directory links
 to the same file. Cross-directory directory moves remain unsupported because
 they require coordinated `..` updates and cycle checks. Same-directory
 directory rename is supported.
+
+
+### K6.12 mirrored FAT write-error rollback
+
+Mirrored FAT entry updates retain the existing safe write ordering: allocation and
+link operations update the primary FAT first, while frees update secondary copies
+before the primary. If a later copy write reports an I/O error, the implementation
+now attempts to restore every earlier sector written by that same operation, in
+reverse order, preserving the complete original sector contents and reserved high
+nibbles. A fault-injection host test fails the second mirror write and verifies
+that the first copy is restored.
+
+This is best-effort rollback for a reported runtime I/O error only. If restoration
+also fails, or power is lost between sector writes, FAT copies can still diverge.
+There is no journal, durable ordering guarantee, or crash-atomic transaction; the
+underlying block device's flush support remains unchanged.

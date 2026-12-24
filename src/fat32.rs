@@ -1,9 +1,10 @@
 //! Bounded FAT32 reader/writer for the shared VFS contract.
 //!
-//! K6.6 adds directory traversal, short-name file creation, mirrored FAT
-//! allocation, and file growth. K6.7 adds mkdir/rmdir, unlink, and same-directory
-//! rename. VFAT long names, cross-directory moves, journaling, and crash-atomic
-//! metadata updates remain unsupported.
+//! K6.6 adds directory traversal, file creation/growth, and mirrored FAT
+//! allocation. K6.7 adds directory operations; K6.8–K6.10 add bounded VFAT
+//! long-name support; K6.11 adds rename and regular-file moves. K6.12 adds
+//! best-effort rollback for reported partial mirrored-FAT write failures. No
+//! journaling or crash-atomic metadata guarantee is provided.
 use crate::drivers::storage::{BlockDevice, SECTOR};
 use crate::error::{KernelError, Result};
 use crate::fat32_lfn;
@@ -349,6 +350,10 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     /// Update every FAT copy while preserving each entry's reserved high nibble.
+    ///
+    /// If a later mirror write fails, restore already-written sectors in reverse
+    /// order. This is best-effort error rollback, not a power-loss transaction:
+    /// a failed rollback or sudden reset can still leave divergent FAT copies.
     fn set_fat_entry(&mut self, cluster: u32, value: u32) -> Result<()> {
         if !self.cluster_valid(cluster) || value > 0x0fff_ffff {
             return Err(KernelError::Corrupt);
@@ -361,10 +366,12 @@ impl<D: BlockDevice> Fat32<D> {
             return Err(KernelError::Corrupt);
         }
         let offset = (byte % SECTOR as u64) as usize;
-        // The first FAT is authoritative for allocation scans. For allocation
-        // and linking, update it first so a mirror failure cannot leave a newly
-        // allocated cluster looking free. For freeing, update mirrors first and
-        // the primary last so a partial failure leaks space rather than reuses it.
+        let mut sectors = [0u64; 2];
+        let mut originals = [[0u8; SECTOR]; 2];
+        let mut written = 0usize;
+
+        // Keep the primary-first allocation/link ordering and mirror-first
+        // freeing order: a partial free should leak rather than reuse a cluster.
         for index in 0..self.geometry.fat_count {
             let copy = if value == 0 {
                 self.geometry.fat_count - 1 - index
@@ -384,8 +391,19 @@ impl<D: BlockDevice> Fat32<D> {
                     .try_into()
                     .map_err(|_| KernelError::Corrupt)?,
             );
+            originals[written] = block;
+            sectors[written] = sector;
             block[offset..offset + 4].copy_from_slice(&((old & 0xf000_0000) | value).to_le_bytes());
-            self.device.write(sector, &block)?;
+            if let Err(error) = self.device.write(sector, &block) {
+                // A one-shot I/O failure can often be recovered immediately.
+                // Never hide the original write error if rollback also fails.
+                while written > 0 {
+                    written -= 1;
+                    let _ = self.device.write(sectors[written], &originals[written]);
+                }
+                return Err(error);
+            }
+            written += 1;
         }
         Ok(())
     }
@@ -1338,6 +1356,33 @@ mod tests {
         }
     }
 
+    struct FaultDisk {
+        inner: MemDisk,
+        writes_before_failure: usize,
+        failed: bool,
+    }
+
+    impl BlockDevice for FaultDisk {
+        fn sector_count(&self) -> u64 {
+            self.inner.sector_count()
+        }
+
+        fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
+            self.inner.read(sector, out)
+        }
+
+        fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
+            if !self.failed {
+                if self.writes_before_failure == 0 {
+                    self.failed = true;
+                    return Err(KernelError::Io);
+                }
+                self.writes_before_failure -= 1;
+            }
+            self.inner.write(sector, data)
+        }
+    }
+
     fn fixture() -> MemDisk {
         const RESERVED: usize = 32;
         const FAT_SECTORS: usize = 512;
@@ -1377,6 +1422,36 @@ mod tests {
         disk.sectors[data_start][28..32].copy_from_slice(&5u32.to_le_bytes());
         disk.sectors[data_start + 1][..5].copy_from_slice(b"hello");
         disk
+    }
+
+    #[test]
+    fn mirrored_fat_update_rolls_back_primary_when_secondary_write_fails() {
+        let mut disk = fixture();
+        // Distinct reserved high nibbles make sure rollback restores full sectors.
+        disk.sectors[32][16..20].copy_from_slice(&0xa000_0000u32.to_le_bytes());
+        disk.sectors[544][16..20].copy_from_slice(&0xb000_0000u32.to_le_bytes());
+        let fault = FaultDisk {
+            inner: disk,
+            writes_before_failure: 1,
+            failed: false,
+        };
+        let mut fs = Fat32::mount(fault).unwrap();
+        assert_eq!(fs.set_fat_entry(4, 0x0fff_ffff), Err(KernelError::Io));
+        let disk = fs.into_device();
+        assert!(disk.failed);
+        let mut primary = [0u8; SECTOR];
+        let mut mirror = [0u8; SECTOR];
+        let mut inner = disk.inner;
+        inner.read(32, &mut primary).unwrap();
+        inner.read(544, &mut mirror).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(primary[16..20].try_into().unwrap()),
+            0xa000_0000
+        );
+        assert_eq!(
+            u32::from_le_bytes(mirror[16..20].try_into().unwrap()),
+            0xb000_0000
+        );
     }
 
     #[test]
