@@ -90,6 +90,18 @@ pub struct FatDirectoryAuditReport {
     pub reached_end_marker: bool,
 }
 
+/// Read-only comparison of advisory FSInfo hints with the primary FAT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatFsInfoAuditReport {
+    pub sector_present: bool,
+    pub signatures_valid: bool,
+    pub recorded_free_clusters: Option<u32>,
+    pub actual_free_clusters: u32,
+    pub free_count_matches: Option<bool>,
+    pub next_free_cluster: Option<u32>,
+    pub next_free_is_free: Option<bool>,
+}
+
 pub struct Fat32<D: BlockDevice> {
     device: D,
     geometry: Geometry,
@@ -275,6 +287,92 @@ impl<D: BlockDevice> Fat32<D> {
             }
         }
         Ok(report)
+    }
+
+    /// Compare FSInfo's advisory counters with the authoritative primary FAT.
+    ///
+    /// This operation is read-only. Unknown or invalid FSInfo hints are reported
+    /// as absent/unknown; they never override FAT contents.
+    pub fn audit_fsinfo(&mut self) -> Result<FatFsInfoAuditReport> {
+        let Some(relative) = self.geometry.fsinfo_sector else {
+            let table = self.audit_primary_fat()?;
+            return Ok(FatFsInfoAuditReport {
+                sector_present: false,
+                signatures_valid: false,
+                recorded_free_clusters: None,
+                actual_free_clusters: table.free_clusters,
+                free_count_matches: None,
+                next_free_cluster: None,
+                next_free_is_free: None,
+            });
+        };
+        let sector = self
+            .geometry
+            .volume_start
+            .checked_add(u64::from(relative))
+            .ok_or(KernelError::Corrupt)?;
+        let mut block = [0u8; SECTOR];
+        self.device.read(sector, &mut block)?;
+        let lead = u32::from_le_bytes(block[0..4].try_into().map_err(|_| KernelError::Corrupt)?);
+        let structure = u32::from_le_bytes(
+            block[484..488]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let trail = u32::from_le_bytes(
+            block[508..512]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let signatures_valid = lead == FSINFO_LEAD_SIGNATURE
+            && structure == FSINFO_STRUCT_SIGNATURE
+            && trail == FSINFO_TRAIL_SIGNATURE;
+        let table = self.audit_primary_fat()?;
+        if !signatures_valid {
+            return Ok(FatFsInfoAuditReport {
+                sector_present: true,
+                signatures_valid: false,
+                recorded_free_clusters: None,
+                actual_free_clusters: table.free_clusters,
+                free_count_matches: None,
+                next_free_cluster: None,
+                next_free_is_free: None,
+            });
+        }
+        let raw_free = u32::from_le_bytes(
+            block[488..492]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let recorded_free_clusters =
+            if raw_free == FSINFO_UNKNOWN || raw_free > self.geometry.cluster_count {
+                None
+            } else {
+                Some(raw_free)
+            };
+        let next = u32::from_le_bytes(
+            block[492..496]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let next_free_cluster = if self.cluster_valid(next) {
+            Some(next)
+        } else {
+            None
+        };
+        let next_free_is_free = match next_free_cluster {
+            Some(cluster) => Some(self.fat_entry(cluster)? == 0),
+            None => None,
+        };
+        Ok(FatFsInfoAuditReport {
+            sector_present: true,
+            signatures_valid: true,
+            recorded_free_clusters,
+            actual_free_clusters: table.free_clusters,
+            free_count_matches: recorded_free_clusters.map(|value| value == table.free_clusters),
+            next_free_cluster,
+            next_free_is_free,
+        })
     }
 
     /// Audit one allocated cluster chain without changing the volume.
@@ -2115,6 +2213,33 @@ mod tests {
         assert_eq!(report.reserved_entries, 0);
         assert_eq!(report.invalid_entries, 0);
         assert_eq!(report.first_invalid_cluster, None);
+    }
+
+    #[test]
+    fn fsinfo_audit_compares_hints_with_fat_without_writing() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_523, 4);
+        let before = disk.sectors[1];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_fsinfo().unwrap();
+        assert!(report.sector_present);
+        assert!(report.signatures_valid);
+        assert_eq!(report.recorded_free_clusters, Some(65_523));
+        assert_eq!(report.actual_free_clusters, 65_523);
+        assert_eq!(report.free_count_matches, Some(true));
+        assert_eq!(report.next_free_cluster, Some(4));
+        assert_eq!(report.next_free_is_free, Some(true));
+        assert_eq!(fs.into_device().sectors[1], before);
+    }
+
+    #[test]
+    fn fsinfo_audit_reports_stale_count_and_allocated_hint() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 7, 3);
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_fsinfo().unwrap();
+        assert_eq!(report.free_count_matches, Some(false));
+        assert_eq!(report.next_free_is_free, Some(false));
     }
 
     #[test]

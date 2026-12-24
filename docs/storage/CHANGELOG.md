@@ -74,3 +74,10 @@ or perform repairs.
 Added a read-only audit for one FAT32 directory chain, including directory-slot
 counts, VFAT sequence validation, short-entry attribute and cluster-reference
 checks, and explicit end-marker reporting. No repair or mount-time scan occurs.
+
+
+## 2026-12-25 — K6.20
+
+Added a read-only FSInfo consistency audit. It compares valid advisory free
+cluster and next-free hints against the primary FAT, reports absent or invalid
+FSInfo signatures and stale hints, and performs no repairs or mount-time scan.
