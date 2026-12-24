@@ -258,7 +258,16 @@ fn wake_thread_deadline(argument: u64) {
 
 /// Schedule a generation-safe wakeup for a blocked or sleeping scheduler slot.
 pub fn schedule_thread_wakeup(slot: usize, at_ns: u64) -> Result<TimerId, TimeError> {
-    let generation = locked(|| sched().generation(slot).ok_or(TimeError::InvalidTimer))?;
+    let generation = locked(|| {
+        if slot == 0 || slot >= MAX_THREADS {
+            return Err(TimeError::InvalidTimer);
+        }
+        let thread = &sched().threads[slot];
+        if !matches!(thread.state, ThreadState::Blocked | ThreadState::Sleeping(_)) {
+            return Err(TimeError::InvalidTimer);
+        }
+        sched().generation(slot).ok_or(TimeError::InvalidTimer)
+    })?;
     let argument = ((generation as u64) << 8) | slot as u64;
     schedule_deadline_callback(at_ns, wake_thread_deadline, argument)
 }
