@@ -137,6 +137,7 @@ impl ProcessTable {
                 | (ProcessState::Running, ProcessState::Runnable)
                 | (ProcessState::Running, ProcessState::Blocked)
                 | (ProcessState::Blocked, ProcessState::Runnable)
+                | (ProcessState::Blocked, ProcessState::Running)
                 | (ProcessState::Running, ProcessState::Exited(_))
                 | (ProcessState::Runnable, ProcessState::Exited(_))
                 | (ProcessState::Blocked, ProcessState::Exited(_))
@@ -214,6 +215,8 @@ mod tests {
         let child = table.reserve(parent, 2).unwrap();
         table.transition(child, ProcessState::Runnable).unwrap();
         assert_eq!(table.wait_child(parent, child), Ok(None));
+        table.transition(child, ProcessState::Running).unwrap();
+        table.transition(child, ProcessState::Blocked).unwrap();
         table.transition(child, ProcessState::Running).unwrap();
         table.transition(child, ProcessState::Exited(23)).unwrap();
         assert_eq!(table.wait_child(parent, child), Ok(Some(23)));

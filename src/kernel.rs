@@ -24,6 +24,7 @@ use nebula_core::interrupt::{
 use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler, State as ThreadState};
+use nebula_core::sync::WaitQueue;
 use nebula_core::time::{DeadlineHandler, DeadlineQueue, TimeError, Timekeeper, TimerId};
 use nebula_core::uaccess;
 
@@ -94,6 +95,10 @@ static mut SLEEP_REPORT_START: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut SLEEP_REPORT_PENDING: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
+static mut IPC_WAITERS: [WaitQueue; MAX_THREADS] = [const { WaitQueue::new() }; MAX_THREADS];
+static mut CHILD_WAITERS: [WaitQueue; MAX_THREADS] = [const { WaitQueue::new() }; MAX_THREADS];
+static mut WAIT_CHILD_PID: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut WAIT_SYSCALL_FRAMES: [*mut Frame; MAX_THREADS] = [core::ptr::null_mut(); MAX_THREADS];
 static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
     [const { AtomicBool::new(false) }; MAX_THREADS];
 static USER_STACK_ISOLATION_TESTED: AtomicBool = AtomicBool::new(false);
@@ -2556,7 +2561,9 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
                 Some(ProcessState::Runnable)
             }
             (ThreadState::Running, Ok(ProcessState::Runnable)) => Some(ProcessState::Running),
+            (ThreadState::Running, Ok(ProcessState::Blocked)) => Some(ProcessState::Running),
             (ThreadState::Sleeping(_), Ok(ProcessState::Running)) => Some(ProcessState::Blocked),
+            (ThreadState::Blocked, Ok(ProcessState::Running)) => Some(ProcessState::Blocked),
             (
                 ThreadState::Zombie,
                 Ok(ProcessState::Running | ProcessState::Runnable | ProcessState::Blocked),
@@ -2568,6 +2575,9 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
         if let Some(next) = next {
             if process_table().transition(pid, next).is_err() {
                 fatal("scheduler/process registry state mismatch");
+            }
+            if matches!(next, ProcessState::Exited(_)) {
+                wake_child_waiter_locked(s, slot);
             }
         }
         let ran = s.threads[slot].ran_ticks;
@@ -2682,6 +2692,12 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 USER_DATA_MAPPED[id].store(false, SeqCst);
                 locked(|| defer_release_user_image_locked(id));
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
+                locked(|| unsafe {
+                    IPC_WAITERS[id].clear();
+                    CHILD_WAITERS[id].clear();
+                    WAIT_CHILD_PID[id] = 0;
+                    WAIT_SYSCALL_FRAMES[id] = core::ptr::null_mut();
+                });
                 sched().exit_current_zombie();
                 return reschedule(f);
             }
@@ -2706,44 +2722,94 @@ fn process_id(slot: usize) -> u64 {
 
 /// Return Some(0) while a child is still running, its encoded exit result when reaped,
 /// and None when the PID is not a live child of this caller.
-pub fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
-    locked(|| {
-        // SAFETY: single CPU; the lock masks IRQs while the process table is inspected.
-        unsafe {
-            let parent_pid = PROCESS_IDS[parent_slot];
-            for child in 1..MAX_THREADS {
-                if PROCESS_IDS[child] != pid || PARENT_IDS[child] != parent_pid || !IS_USER[child] {
-                    continue;
-                }
-                match sched().threads[child].state {
-                    ThreadState::Zombie => {
-                        if !matches!(process_table().wait_child(parent_pid, pid), Ok(Some(_))) {
-                            return None;
-                        }
-                        let result = OUTCOME[child].load(SeqCst);
-                        kprintln!("process: wait reaped pid {:#x} outcome {:#x}", pid, result);
-                        release_user_image_locked(child);
-                        if process_table().reap(parent_pid, pid).is_err() {
-                            fatal("process registry refused child reap");
-                        }
-                        handle_table().revoke_all(pid);
-                        sched().threads[child].state = ThreadState::Dead;
-                        PROCESS_IDS[child] = 0;
-                        PARENT_IDS[child] = 0;
-                        IPC_QUEUES[child].clear();
-                        USER_DATA_MAPPED[child].store(false, SeqCst);
-                        PROCESS_ACCOUNTED_TICKS[child] = 0;
-                        return Some(result);
-                    }
-                    nebula_core::sched::State::Ready
-                    | nebula_core::sched::State::Running
-                    | nebula_core::sched::State::Sleeping(_) => return Some(0),
-                    _ => return None,
-                }
+fn wait_child_locked(parent_slot: usize, pid: u64) -> Option<u64> {
+    // SAFETY: caller holds the IRQ-masked single-CPU kernel lock.
+    unsafe {
+        let parent_pid = PROCESS_IDS[parent_slot];
+        for child in 1..MAX_THREADS {
+            if PROCESS_IDS[child] != pid || PARENT_IDS[child] != parent_pid || !IS_USER[child] {
+                continue;
             }
-            None
+            match sched().threads[child].state {
+                ThreadState::Zombie => {
+                    if !matches!(process_table().wait_child(parent_pid, pid), Ok(Some(_))) {
+                        return None;
+                    }
+                    let result = OUTCOME[child].load(SeqCst);
+                    kprintln!("process: wait reaped pid {:#x} outcome {:#x}", pid, result);
+                    release_user_image_locked(child);
+                    if process_table().reap(parent_pid, pid).is_err() {
+                        fatal("process registry refused child reap");
+                    }
+                    handle_table().revoke_all(pid);
+                    sched().threads[child].state = ThreadState::Dead;
+                    PROCESS_IDS[child] = 0;
+                    PARENT_IDS[child] = 0;
+                    IPC_QUEUES[child].clear();
+                    IPC_WAITERS[child].clear();
+                    CHILD_WAITERS[child].clear();
+                    WAIT_CHILD_PID[child] = 0;
+                    WAIT_SYSCALL_FRAMES[child] = core::ptr::null_mut();
+                    USER_DATA_MAPPED[child].store(false, SeqCst);
+                    PROCESS_ACCOUNTED_TICKS[child] = 0;
+                    return Some(result);
+                }
+                ThreadState::Ready
+                | ThreadState::Running
+                | ThreadState::Sleeping(_)
+                | ThreadState::Blocked => return Some(0),
+                _ => return None,
+            }
         }
-    })
+        None
+    }
+}
+
+pub fn wait_child(parent_slot: usize, pid: u64) -> Option<u64> {
+    locked(|| wait_child_locked(parent_slot, pid))
+}
+
+/// Wake the next live waiter and rewind its saved trap frame so the syscall retries.
+fn wake_one_waiter_locked(queue: &mut WaitQueue, scheduler: &mut Scheduler) -> bool {
+    while let Some(key) = queue.wake_one() {
+        let slot = key.slot as usize;
+        if !scheduler.wake_key(key) {
+            continue;
+        }
+        // SAFETY: each blocked slot's saved trap frame remains on its kernel stack until resumed.
+        unsafe {
+            let frame = WAIT_SYSCALL_FRAMES[slot];
+            if !frame.is_null() {
+                (*frame).retry_syscall();
+            }
+            WAIT_SYSCALL_FRAMES[slot] = core::ptr::null_mut();
+        }
+        return true;
+    }
+    false
+}
+
+/// Notify a parent waiting for this exact child PID. Called during scheduler transition
+/// while the single-CPU kernel lock is held.
+fn wake_child_waiter_locked(scheduler: &mut Scheduler, child_slot: usize) {
+    // SAFETY: caller serializes process and scheduler state with IRQs masked.
+    unsafe {
+        let child_pid = PROCESS_IDS[child_slot];
+        let parent_pid = PARENT_IDS[child_slot];
+        if child_pid == 0 || parent_pid == 0 {
+            return;
+        }
+        let Some(parent_slot) = (1..MAX_THREADS).find(|&slot| PROCESS_IDS[slot] == parent_pid)
+        else {
+            return;
+        };
+        if WAIT_CHILD_PID[parent_slot] != child_pid {
+            return;
+        }
+        if wake_one_waiter_locked(&mut CHILD_WAITERS[parent_slot], scheduler) {
+            WAIT_CHILD_PID[parent_slot] = 0;
+        }
+    }
 }
 
 /// Reap a user process from kernel self-tests after observing its zombie state.
@@ -2769,6 +2835,10 @@ pub fn reap_user_for_test(id: usize) -> bool {
             PARENT_IDS[id] = 0;
             PROCESS_ACCOUNTED_TICKS[id] = 0;
             IPC_QUEUES[id].clear();
+            IPC_WAITERS[id].clear();
+            CHILD_WAITERS[id].clear();
+            WAIT_CHILD_PID[id] = 0;
+            WAIT_SYSCALL_FRAMES[id] = core::ptr::null_mut();
             USER_DATA_MAPPED[id].store(false, SeqCst);
             true
         }
@@ -2789,18 +2859,36 @@ fn send_message(sender_slot: usize, destination_pid: u64, payload: &[u8]) -> boo
                 PARENT_IDS[destination] == sender_pid || PARENT_IDS[sender_slot] == destination_pid;
             let alive = matches!(
                 sched().threads[destination].state,
-                nebula_core::sched::State::Ready
-                    | nebula_core::sched::State::Running
-                    | nebula_core::sched::State::Sleeping(_)
+                ThreadState::Ready
+                    | ThreadState::Running
+                    | ThreadState::Sleeping(_)
+                    | ThreadState::Blocked
             );
-            return related && alive && IPC_QUEUES[destination].enqueue(message).is_ok();
+            if !related || !alive || IPC_QUEUES[destination].enqueue(message).is_err() {
+                return false;
+            }
+            let scheduler = sched();
+            let _ = wake_one_waiter_locked(&mut IPC_WAITERS[destination], scheduler);
+            return true;
         }
         false
     })
 }
 
-fn receive_message(slot: usize) -> Option<nebula_core::ipc::Message> {
-    locked(|| unsafe { IPC_QUEUES[slot].dequeue() })
+fn receive_message_or_block(
+    slot: usize,
+    frame: *mut Frame,
+) -> Result<Option<nebula_core::ipc::Message>, ()> {
+    locked(|| unsafe {
+        if let Some(message) = IPC_QUEUES[slot].dequeue() {
+            return Ok(Some(message));
+        }
+        let key = sched().thread_key(slot).ok_or(())?;
+        IPC_WAITERS[slot].enqueue(key).map_err(|_| ())?;
+        WAIT_SYSCALL_FRAMES[slot] = frame;
+        sched().block_current();
+        Ok(None)
+    })
 }
 
 fn readable_user_ranges(_slot: usize) -> [(u64, u64); 1] {
@@ -2891,12 +2979,29 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let parent = sched().current;
-        match wait_child(parent, a0) {
-            Some(0) => {
-                fr.set_ret(0);
-                return reschedule(f);
+        let (result, blocked) = locked(|| unsafe {
+            match wait_child_locked(parent, a0) {
+                Some(0) => {
+                    let Some(key) = sched().thread_key(parent) else {
+                        return (None, false);
+                    };
+                    if CHILD_WAITERS[parent].enqueue(key).is_err() {
+                        return (None, false);
+                    }
+                    WAIT_CHILD_PID[parent] = a0;
+                    WAIT_SYSCALL_FRAMES[parent] = f;
+                    sched().block_current();
+                    (Some(0), true)
+                }
+                other => (other, false),
             }
-            Some(result) => fr.set_ret(result),
+        });
+        if blocked {
+            return reschedule(f);
+        }
+        match result {
+            Some(value @ 1..=u64::MAX) => fr.set_ret(value),
+            Some(0) => fr.set_ret(ERR),
             None => {
                 kprintln!(
                     "process: wait rejected parent slot {} pid {:#x}, child pid {:#x}",
@@ -3054,27 +3159,28 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         }
-        if let Some(message) = receive_message(slot) {
-            let mut user_message = UserIpcMessage {
-                len: message.len as u32,
-                bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
-            };
-            user_message.bytes[..message.len as usize].copy_from_slice(message.payload());
-            // SAFETY: user_message is a valid kernel object for the duration of the copy.
-            let message_bytes = unsafe {
-                core::slice::from_raw_parts(
-                    (&user_message as *const UserIpcMessage).cast::<u8>(),
-                    size,
-                )
-            };
-            fr.set_ret(if copy_to_user(slot, a0, message_bytes, &writable) {
-                message.len as u64
-            } else {
-                ERR
-            });
-        } else {
-            fr.set_ret(0);
-            return reschedule(f);
+        match receive_message_or_block(slot, f) {
+            Ok(Some(message)) => {
+                let mut user_message = UserIpcMessage {
+                    len: message.len as u32,
+                    bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
+                };
+                user_message.bytes[..message.len as usize].copy_from_slice(message.payload());
+                // SAFETY: user_message is a valid kernel object for the duration of the copy.
+                let message_bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        (&user_message as *const UserIpcMessage).cast::<u8>(),
+                        size,
+                    )
+                };
+                fr.set_ret(if copy_to_user(slot, a0, message_bytes, &writable) {
+                    message.len as u64
+                } else {
+                    ERR
+                });
+            }
+            Ok(None) => return reschedule(f),
+            Err(()) => fr.set_ret(ERR),
         }
         return f;
     }
@@ -3107,6 +3213,12 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                     a0 & 0xffff_ffff
                 );
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
+                locked(|| unsafe {
+                    IPC_WAITERS[s.current].clear();
+                    CHILD_WAITERS[s.current].clear();
+                    WAIT_CHILD_PID[s.current] = 0;
+                    WAIT_SYSCALL_FRAMES[s.current] = core::ptr::null_mut();
+                });
                 s.exit_current_zombie();
             } else {
                 s.exit_current();

@@ -20,5 +20,6 @@ pub mod process;
 pub mod pt;
 pub mod pt32;
 pub mod sched;
+pub mod sync;
 pub mod time;
 pub mod uaccess;

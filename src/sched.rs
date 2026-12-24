@@ -101,6 +101,17 @@ impl Scheduler {
         self.wake(id)
     }
 
+    /// Stable identity for synchronization queues; slot reuse changes the generation.
+    pub fn thread_key(&self, id: usize) -> Option<crate::sync::ThreadKey> {
+        let generation = self.generation(id)?;
+        crate::sync::ThreadKey::new(id, generation)
+    }
+
+    /// Wake a synchronization waiter only if its original slot occupant still exists.
+    pub fn wake_key(&mut self, key: crate::sync::ThreadKey) -> bool {
+        self.wake_if_generation(key.slot as usize, key.generation)
+    }
+
     /// Wake a blocked or sleeping thread. Returns false for stale/non-waiting slots.
     pub fn wake(&mut self, id: usize) -> bool {
         if id == IDLE || id >= MAX_THREADS {
@@ -249,6 +260,26 @@ mod tests {
         assert!(!scheduler.wake_if_generation(replacement, old_generation));
         assert_eq!(scheduler.threads[replacement].state, State::Blocked);
         assert!(scheduler.wake_if_generation(replacement, new_generation));
+        assert_eq!(scheduler.threads[replacement].state, State::Ready);
+    }
+
+    #[test]
+    fn synchronization_keys_reject_stale_slot_reuse() {
+        let mut scheduler = Scheduler::new();
+        let slot = scheduler.spawn(0x1000, 2).unwrap();
+        let old_key = scheduler.thread_key(slot).unwrap();
+        scheduler.switch(0);
+        scheduler.exit_current();
+        scheduler.switch(0);
+        let replacement = scheduler.spawn(0x2000, 2).unwrap();
+        assert_eq!(replacement, slot);
+        let new_key = scheduler.thread_key(replacement).unwrap();
+        assert_ne!(old_key, new_key);
+        scheduler.switch(0);
+        scheduler.block_current();
+        assert!(!scheduler.wake_key(old_key));
+        assert_eq!(scheduler.threads[replacement].state, State::Blocked);
+        assert!(scheduler.wake_key(new_key));
         assert_eq!(scheduler.threads[replacement].state, State::Ready);
     }
 

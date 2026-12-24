@@ -104,6 +104,10 @@ impl Frame {
     pub fn skip_instruction(&mut self) {
         self.elr += 4;
     }
+    /// Re-execute a blocked syscall when its awaited event becomes available.
+    pub fn retry_syscall(&mut self) {
+        self.elr = self.elr.wrapping_sub(4);
+    }
     pub fn return_to_caller(&mut self) {
         self.elr = self.x[30];
     }
