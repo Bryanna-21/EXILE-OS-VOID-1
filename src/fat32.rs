@@ -1092,6 +1092,41 @@ mod tests {
     }
 
     #[test]
+    fn creates_and_removes_nested_directories() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let directory = fs.mkdir("/DOCS").unwrap();
+        assert!(directory.is_dir);
+        let nested = fs.mkdir("/DOCS/NOTES").unwrap();
+        assert!(nested.is_dir);
+        assert_eq!(fs.rmdir("/DOCS"), Err(KernelError::Busy));
+        fs.rmdir("/DOCS/NOTES").unwrap();
+        fs.rmdir("/DOCS").unwrap();
+        assert_eq!(fs.lookup("/DOCS"), Err(KernelError::NotFound));
+    }
+
+    #[test]
+    fn unlinks_files_and_reclaims_their_cluster_chain() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut file = fs.create("/REMOVE.BIN").unwrap();
+        let payload = [0x6au8; 900];
+        fs.write(&mut file, 0, &payload).unwrap();
+        let first = file.start;
+        fs.unlink("/REMOVE.BIN").unwrap();
+        assert_eq!(fs.lookup("/REMOVE.BIN"), Err(KernelError::NotFound));
+        assert_eq!(fs.fat_entry(first).unwrap(), 0);
+    }
+
+    #[test]
+    fn renames_entries_and_rejects_cross_directory_moves() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        fs.rename("/HELLO.TXT", "/GREET.TXT").unwrap();
+        assert_eq!(fs.lookup("/HELLO.TXT"), Err(KernelError::NotFound));
+        assert_eq!(fs.lookup("/greet.txt").unwrap().size, 5);
+        fs.mkdir("/OTHER").unwrap();
+        assert_eq!(fs.rename("/GREET.TXT", "/OTHER/GREET.TXT"), Err(KernelError::Unsupported));
+    }
+
+    #[test]
     fn mounts_fat32_and_reads_root_file() {
         let mut disk = fixture();
         let mut probe = [0u8; SECTOR];
