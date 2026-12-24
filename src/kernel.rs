@@ -113,6 +113,7 @@ static mut DEADLINES: DeadlineQueue = DeadlineQueue::new();
 static mut PSCI: PsciConduit = PsciConduit::Absent;
 static mut TICK_RELOAD: u64 = 0;
 static mut NEXT_TICK_NS: u64 = 0;
+static mut DEFERRED_WORKER_SLOT: Option<usize> = None;
 pub static EXPECT_FAULT: AtomicBool = AtomicBool::new(false);
 pub static FAULT_SEEN: AtomicU64 = AtomicU64::new(0);
 pub static OUTCOME: [AtomicU64; MAX_THREADS] = [const { AtomicU64::new(0) }; MAX_THREADS];
@@ -200,9 +201,37 @@ pub fn unregister_irq(id: u32) -> Result<(), IrqError> {
     })
 }
 
-/// Queue bounded work for execution outside the IRQ handler.
+fn wake_deferred_worker_locked() {
+    if let Some(slot) = unsafe { DEFERRED_WORKER_SLOT } {
+        let _ = sched().wake(slot);
+    }
+}
+
+/// Queue bounded work for execution by the dedicated kernel worker, outside IRQ context.
 pub fn defer_work(handler: DeferredHandler, argument: u64) -> Result<(), WorkQueueError> {
-    locked(|| deferred_work().enqueue(handler, argument))
+    locked(|| {
+        deferred_work().enqueue(handler, argument)?;
+        wake_deferred_worker_locked();
+        Ok(())
+    })
+}
+
+extern "C" fn deferred_worker_entry(_: usize) {
+    loop {
+        if run_deferred_work(4) == 0 {
+            let should_block = locked(|| {
+                if deferred_work().is_empty() {
+                    sched().block_current();
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_block {
+                arch::syscall(SYS_YIELD, 0);
+            }
+        }
+    }
 }
 
 /// Run at most budget queued callbacks without holding the kernel IRQ lock.
@@ -307,6 +336,9 @@ fn collect_expired_deadlines(now_ns: u64) {
             if deferred_work().enqueue(handler, argument).is_err() {
                 fatal("deferred deadline queue capacity changed unexpectedly");
             }
+        }
+        if !deferred_work().is_empty() {
+            wake_deferred_worker_locked();
         }
         arm_next_timer_locked(now_ns);
     });
@@ -1081,6 +1113,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         cpu
     );
 
+    let Some(worker) = spawn_kernel(deferred_worker_entry, 0, 9) else {
+        fatal("cannot start deferred-work worker");
+    };
+    // SAFETY: worker identity is published before IRQs are enabled.
+    unsafe { DEFERRED_WORKER_SLOT = Some(worker) };
     if spawn_kernel(crate::selftest::supervisor, 0, 9).is_none() {
         fatal("cannot start the first thread");
     }
@@ -1088,10 +1125,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     arch::enable_irqs();
     loop {
         collect_expired_deadlines(monotonic_ns());
-        if run_deferred_work(4) != 0 {
-            continue;
-        }
-        arch::wfi(); // thread 0 is the idle/deferred-work executor
+        arch::wfi(); // thread 0 is the idle thread; deferred callbacks run on the worker
     }
 }
 
@@ -2584,6 +2618,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
             }
             if id == TIMER_PPI {
                 let mut tick_due = false;
+                let mut work_queued = false;
                 let now_ns = locked(|| {
                     let now = timekeeper().update(arch::counter());
                     let next_tick = unsafe { NEXT_TICK_NS };
@@ -2604,13 +2639,17 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                         if deferred_work().enqueue(handler, argument).is_err() {
                             fatal("deferred deadline queue capacity changed unexpectedly");
                         }
+                        work_queued = true;
+                    }
+                    if work_queued {
+                        wake_deferred_worker_locked();
                     }
                     arm_next_timer_locked(now);
                     now
                 });
                 let _ = now_ns;
                 gic.eoi(id);
-                return if tick_due { reschedule(f) } else { f };
+                return if tick_due || work_queued { reschedule(f) } else { f };
             }
             let _ = irq_table().dispatch(id);
             gic.eoi(id);
