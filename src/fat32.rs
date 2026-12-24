@@ -435,7 +435,7 @@ impl<D: BlockDevice> Fat32<D> {
                 }
             }
             traversed = traversed.checked_add(1).ok_or(KernelError::Corrupt)?;
-            if traversed >= self.geometry.cluster_count {
+            if traversed > self.geometry.cluster_count {
                 return Err(KernelError::Corrupt);
             }
             match self.next_cluster(cluster)? {
