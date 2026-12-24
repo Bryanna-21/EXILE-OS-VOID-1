@@ -118,10 +118,14 @@ impl<D: BlockDevice> Fat32<D> {
             first_mismatch: None,
         };
         for index in 0..self.geometry.fat_sectors {
-            let primary_sector = self.geometry.fat_start
-                .checked_add(u64::from(index)).ok_or(KernelError::Corrupt)?;
+            let primary_sector = self
+                .geometry
+                .fat_start
+                .checked_add(u64::from(index))
+                .ok_or(KernelError::Corrupt)?;
             let secondary_sector = primary_sector
-                .checked_add(u64::from(self.geometry.fat_sectors)).ok_or(KernelError::Corrupt)?;
+                .checked_add(u64::from(self.geometry.fat_sectors))
+                .ok_or(KernelError::Corrupt)?;
             self.device.read(primary_sector, &mut primary)?;
             self.device.read(secondary_sector, &mut secondary)?;
             report.sectors_compared = report.sectors_compared.saturating_add(1);
@@ -1835,8 +1839,14 @@ mod tests {
         disk.sectors[32][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
         let fs = Fat32::mount(disk).unwrap();
         let disk = fs.into_device();
-        assert_eq!(u32::from_le_bytes(disk.sectors[32][16..20].try_into().unwrap()), 0x0fff_ffff);
-        assert_eq!(u32::from_le_bytes(disk.sectors[544][16..20].try_into().unwrap()), 0);
+        assert_eq!(
+            u32::from_le_bytes(disk.sectors[32][16..20].try_into().unwrap()),
+            0x0fff_ffff
+        );
+        assert_eq!(
+            u32::from_le_bytes(disk.sectors[544][16..20].try_into().unwrap()),
+            0
+        );
     }
 
     #[test]
