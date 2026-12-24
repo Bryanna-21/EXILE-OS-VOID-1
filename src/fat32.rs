@@ -68,6 +68,15 @@ pub struct FatTableAuditReport {
     pub first_invalid_cluster: Option<u32>,
 }
 
+/// Read-only result for one FAT32 allocation chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatChainAuditReport {
+    pub first_cluster: u32,
+    pub clusters_visited: u32,
+    pub reached_end_of_chain: bool,
+    pub cycle_detected: bool,
+}
+
 pub struct Fat32<D: BlockDevice> {
     device: D,
     geometry: Geometry,
@@ -253,6 +262,61 @@ impl<D: BlockDevice> Fat32<D> {
             }
         }
         Ok(report)
+    }
+
+    /// Audit one allocated cluster chain without changing the volume.
+    ///
+    /// Floyd cycle detection keeps memory usage constant. Invalid FAT links and
+    /// device I/O errors are returned to the caller; no repair is attempted.
+    pub fn audit_chain(&mut self, first: u32) -> Result<FatChainAuditReport> {
+        if !self.cluster_valid(first) {
+            return Err(KernelError::InvalidArgument);
+        }
+
+        let mut slow = first;
+        let mut fast = Some(first);
+        for _ in 0..self.geometry.cluster_count {
+            let Some(next_slow) = self.next_cluster(slow)? else {
+                fast = None;
+                break;
+            };
+            slow = next_slow;
+            fast = match fast {
+                Some(cluster) => match self.next_cluster(cluster)? {
+                    Some(one) => self.next_cluster(one)?,
+                    None => None,
+                },
+                None => None,
+            };
+            if fast == Some(slow) {
+                return Ok(FatChainAuditReport {
+                    first_cluster: first,
+                    clusters_visited: 0,
+                    reached_end_of_chain: false,
+                    cycle_detected: true,
+                });
+            }
+        }
+
+        let mut current = first;
+        let mut visited = 0u32;
+        loop {
+            if visited >= self.geometry.cluster_count {
+                return Err(KernelError::Corrupt);
+            }
+            visited = visited.checked_add(1).ok_or(KernelError::Corrupt)?;
+            match self.next_cluster(current)? {
+                Some(next) => current = next,
+                None => {
+                    return Ok(FatChainAuditReport {
+                        first_cluster: first,
+                        clusters_visited: visited,
+                        reached_end_of_chain: true,
+                        cycle_detected: false,
+                    });
+                }
+            }
+        }
     }
 
     pub fn into_device(self) -> D {
@@ -1922,6 +1986,56 @@ mod tests {
         assert_eq!(report.reserved_entries, 0);
         assert_eq!(report.invalid_entries, 0);
         assert_eq!(report.first_invalid_cluster, None);
+    }
+
+    #[test]
+    fn chain_audit_reports_a_valid_single_cluster_chain_without_writing() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let report = fs.audit_chain(3).unwrap();
+        assert_eq!(
+            report,
+            FatChainAuditReport {
+                first_cluster: 3,
+                clusters_visited: 1,
+                reached_end_of_chain: true,
+                cycle_detected: false,
+            }
+        );
+        let disk = fs.into_device();
+        assert_eq!(
+            u32::from_le_bytes(disk.sectors[32][12..16].try_into().unwrap()),
+            0x0fff_ffff
+        );
+    }
+
+    #[test]
+    fn chain_audit_detects_cycles_using_constant_memory() {
+        let mut disk = fixture();
+        disk.sectors[32][16..20].copy_from_slice(&5u32.to_le_bytes());
+        disk.sectors[32][20..24].copy_from_slice(&4u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_chain(4).unwrap();
+        assert!(report.cycle_detected);
+        assert!(!report.reached_end_of_chain);
+        let disk = fs.into_device();
+        assert_eq!(
+            u32::from_le_bytes(disk.sectors[32][16..20].try_into().unwrap()),
+            5
+        );
+    }
+
+    #[test]
+    fn chain_audit_rejects_invalid_first_cluster() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        assert_eq!(fs.audit_chain(1), Err(KernelError::InvalidArgument));
+    }
+
+    #[test]
+    fn chain_audit_propagates_invalid_fat_links() {
+        let mut disk = fixture();
+        disk.sectors[32][12..16].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.audit_chain(3), Err(KernelError::Corrupt));
     }
 
     #[test]
