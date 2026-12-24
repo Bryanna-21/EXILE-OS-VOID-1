@@ -77,6 +77,19 @@ pub struct FatChainAuditReport {
     pub cycle_detected: bool,
 }
 
+/// Read-only summary of directory records in one FAT32 directory chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatDirectoryAuditReport {
+    pub slots_scanned: u32,
+    pub active_entries: u32,
+    pub deleted_entries: u32,
+    pub long_name_records: u32,
+    pub volume_labels: u32,
+    pub malformed_long_name_sequences: u32,
+    pub invalid_entries: u32,
+    pub reached_end_marker: bool,
+}
+
 pub struct Fat32<D: BlockDevice> {
     device: D,
     geometry: Geometry,
@@ -313,6 +326,123 @@ impl<D: BlockDevice> Fat32<D> {
                         reached_end_of_chain: true,
                         cycle_detected: false,
                     });
+                }
+            }
+        }
+    }
+
+    /// Audit one directory chain's record structure without modifying the volume.
+    ///
+    /// This checks record attributes, first-cluster references, and bounded VFAT
+    /// sequences. It does not recurse into child directories or establish global
+    /// cluster ownership.
+    pub fn audit_directory(&mut self, first: u32) -> Result<FatDirectoryAuditReport> {
+        if !self.cluster_valid(first) {
+            return Err(KernelError::InvalidArgument);
+        }
+        let mut report = FatDirectoryAuditReport {
+            slots_scanned: 0,
+            active_entries: 0,
+            deleted_entries: 0,
+            long_name_records: 0,
+            volume_labels: 0,
+            malformed_long_name_sequences: 0,
+            invalid_entries: 0,
+            reached_end_marker: false,
+        };
+        let mut cluster = first;
+        let mut traversed = 0u32;
+        let mut pending = [[0u8; 32]; 2];
+        let mut pending_len = 0usize;
+        let mut pending_overflow = false;
+        loop {
+            let base = self.cluster_sector(cluster)?;
+            for sector_index in 0..self.geometry.sectors_per_cluster {
+                let sector_no = base
+                    .checked_add(u64::from(sector_index))
+                    .ok_or(KernelError::Corrupt)?;
+                let mut sector = [0u8; SECTOR];
+                self.device.read(sector_no, &mut sector)?;
+                for slot in 0..(SECTOR / 32) {
+                    report.slots_scanned = report
+                        .slots_scanned
+                        .checked_add(1)
+                        .ok_or(KernelError::Corrupt)?;
+                    let start = slot * 32;
+                    let mut raw = [0u8; 32];
+                    raw.copy_from_slice(&sector[start..start + 32]);
+                    if raw[0] == 0 {
+                        report.reached_end_marker = true;
+                        if pending_len != 0 || pending_overflow {
+                            report.malformed_long_name_sequences =
+                                report.malformed_long_name_sequences.saturating_add(1);
+                        }
+                        return Ok(report);
+                    }
+                    if raw[0] == 0xe5 {
+                        report.deleted_entries = report.deleted_entries.saturating_add(1);
+                        pending_len = 0;
+                        pending_overflow = false;
+                        continue;
+                    }
+                    if raw[11] == ATTR_LONG_NAME {
+                        report.long_name_records = report.long_name_records.saturating_add(1);
+                        if pending_len < pending.len() {
+                            pending[pending_len] = raw;
+                            pending_len += 1;
+                        } else {
+                            pending_overflow = true;
+                        }
+                        continue;
+                    }
+                    if raw[11] & ATTR_VOLUME_ID != 0 {
+                        report.volume_labels = report.volume_labels.saturating_add(1);
+                        pending_len = 0;
+                        pending_overflow = false;
+                        continue;
+                    }
+
+                    report.active_entries = report.active_entries.saturating_add(1);
+                    if pending_len != 0 || pending_overflow {
+                        let alias: &[u8; 11] =
+                            raw[..11].try_into().map_err(|_| KernelError::Corrupt)?;
+                        let valid_lfn = !pending_overflow
+                            && fat32_lfn::decode(&pending[..pending_len], alias).is_ok();
+                        if !valid_lfn {
+                            report.malformed_long_name_sequences =
+                                report.malformed_long_name_sequences.saturating_add(1);
+                        }
+                    }
+                    pending_len = 0;
+                    pending_overflow = false;
+
+                    let cluster_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
+                    let cluster_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
+                    let entry_cluster = (cluster_hi << 16) | cluster_lo;
+                    let is_directory = raw[11] & ATTR_DIRECTORY != 0;
+                    let size = u32::from_le_bytes(
+                        raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
+                    );
+                    let invalid_cluster = (is_directory && !self.cluster_valid(entry_cluster))
+                        || (entry_cluster != 0 && !self.cluster_valid(entry_cluster))
+                        || (!is_directory && size != 0 && entry_cluster == 0);
+                    if raw[11] & 0xc0 != 0 || invalid_cluster || render_short_name(&raw).is_err() {
+                        report.invalid_entries = report.invalid_entries.saturating_add(1);
+                    }
+                }
+            }
+            traversed = traversed.checked_add(1).ok_or(KernelError::Corrupt)?;
+            if traversed > self.geometry.cluster_count {
+                return Err(KernelError::Corrupt);
+            }
+            match self.next_cluster(cluster)? {
+                Some(next) => cluster = next,
+                None => {
+                    if pending_len != 0 || pending_overflow {
+                        report.malformed_long_name_sequences =
+                            report.malformed_long_name_sequences.saturating_add(1);
+                    }
+                    return Ok(report);
                 }
             }
         }
@@ -1985,6 +2115,47 @@ mod tests {
         assert_eq!(report.reserved_entries, 0);
         assert_eq!(report.invalid_entries, 0);
         assert_eq!(report.first_invalid_cluster, None);
+    }
+
+    #[test]
+    fn directory_audit_reports_root_entries_without_writing() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory(root).unwrap();
+        assert_eq!(report.active_entries, 1);
+        assert_eq!(report.deleted_entries, 0);
+        assert_eq!(report.long_name_records, 0);
+        assert_eq!(report.malformed_long_name_sequences, 0);
+        assert_eq!(report.invalid_entries, 0);
+        assert!(report.reached_end_marker);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[1056][0], b'H');
+    }
+
+    #[test]
+    fn directory_audit_reports_invalid_attributes_without_writing() {
+        let mut disk = fixture();
+        disk.sectors[1056][11] |= 0xc0;
+        let before = disk.sectors[1056];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory(root).unwrap();
+        assert_eq!(report.active_entries, 1);
+        assert_eq!(report.invalid_entries, 1);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[1056], before);
+    }
+
+    #[test]
+    fn directory_audit_counts_deleted_slots() {
+        let mut disk = fixture();
+        disk.sectors[1056][0] = 0xe5;
+        let mut fs = Fat32::mount(disk).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory(root).unwrap();
+        assert_eq!(report.deleted_entries, 1);
+        assert_eq!(report.active_entries, 0);
+        assert!(report.reached_end_marker);
     }
 
     #[test]

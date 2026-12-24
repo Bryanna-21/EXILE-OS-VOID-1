@@ -67,3 +67,10 @@ Added a read-only, constant-memory audit for an individual FAT32 cluster chain.
 The audit detects cycles, counts clusters in a chain that reaches end-of-chain,
 and propagates invalid-link or device-I/O errors. It does not walk directories
 or perform repairs.
+
+
+## 2026-12-25 — K6.19
+
+Added a read-only audit for one FAT32 directory chain, including directory-slot
+counts, VFAT sequence validation, short-entry attribute and cluster-reference
+checks, and explicit end-marker reporting. No repair or mount-time scan occurs.
