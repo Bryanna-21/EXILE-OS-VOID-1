@@ -100,7 +100,12 @@ impl DeadlineQueue {
             slot: slot as u8,
             generation: self.generations[slot].max(1),
         };
-        self.entries[slot] = Some(Deadline { id, at_ns, tag, handler: None });
+        self.entries[slot] = Some(Deadline {
+            id,
+            at_ns,
+            tag,
+            handler: None,
+        });
         Ok(id)
     }
 
@@ -131,10 +136,7 @@ impl DeadlineQueue {
     }
 
     /// Remove the earliest expired callback, preserving plain tagged deadlines for polling.
-    pub fn pop_expired_callback(
-        &mut self,
-        now_ns: u64,
-    ) -> Option<(TimerId, DeadlineHandler, u64)> {
+    pub fn pop_expired_callback(&mut self, now_ns: u64) -> Option<(TimerId, DeadlineHandler, u64)> {
         let (slot, deadline) = self
             .entries
             .iter()
@@ -227,8 +229,7 @@ mod tests {
         assert!(queue.is_empty());
     }
 
-    static CALLBACK_VALUE: core::sync::atomic::AtomicU64 =
-        core::sync::atomic::AtomicU64::new(0);
+    static CALLBACK_VALUE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
     fn record_deadline(value: u64) {
         CALLBACK_VALUE.store(value, core::sync::atomic::Ordering::SeqCst);
@@ -238,12 +239,17 @@ mod tests {
     fn callback_deadlines_are_expired_once_and_cancelled_generations_stay_stale() {
         CALLBACK_VALUE.store(0, core::sync::atomic::Ordering::SeqCst);
         let mut queue = DeadlineQueue::new();
-        let id = queue.schedule_callback_at(25, record_deadline, 0xabc).unwrap();
+        let id = queue
+            .schedule_callback_at(25, record_deadline, 0xabc)
+            .unwrap();
         assert_eq!(queue.pop_expired_callback(24), None);
         let (expired, handler, argument) = queue.pop_expired_callback(25).unwrap();
         assert_eq!(expired, id);
         handler(argument);
-        assert_eq!(CALLBACK_VALUE.load(core::sync::atomic::Ordering::SeqCst), 0xabc);
+        assert_eq!(
+            CALLBACK_VALUE.load(core::sync::atomic::Ordering::SeqCst),
+            0xabc
+        );
         assert_eq!(queue.pop_expired_callback(100), None);
         assert_eq!(queue.cancel(id), Err(TimeError::StaleTimer));
     }
