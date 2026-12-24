@@ -71,6 +71,43 @@ pub fn writeBlockSector(sector: u64, input: *const [abi.BLOCK_SECTOR_BYTES]u8) a
     if (result != abi.BLOCK_SECTOR_BYTES) return error.KernelRejected;
 }
 
+/// Open a path using a bounded, NUL-terminated kernel ABI buffer.
+pub fn open(path: []const u8, flags: u32) abi.Error!usize {
+    if (path.len == 0 or path.len >= abi.MAX_PATH) return error.InvalidLength;
+    var terminated: [abi.MAX_PATH]u8 = [_]u8{0} ** abi.MAX_PATH;
+    @memcpy(terminated[0..path.len], path);
+    const result = try abi.decode(invoke(abi.SYS_FILE_OPEN, @intCast(@intFromPtr(&terminated)), flags));
+    return @intCast(result);
+}
+
+/// Read through the fixed two-word file-I/O request ABI.
+pub fn read(fd: usize, output: []u8) abi.Error!usize {
+    if (output.len > abi.MAX_FILE_BYTES) return error.InvalidLength;
+    const request = abi.FileIoRequest{ .buffer = @intCast(@intFromPtr(output.ptr)), .length = output.len };
+    return @intCast(try abi.decode(invoke(abi.SYS_FILE_READ, fd, @intCast(@intFromPtr(&request)))));
+}
+
+/// Write through the fixed two-word file-I/O request ABI.
+pub fn writeFile(fd: usize, input: []const u8) abi.Error!usize {
+    if (input.len > abi.MAX_FILE_BYTES) return error.InvalidLength;
+    const request = abi.FileIoRequest{ .buffer = @intCast(@intFromPtr(input.ptr)), .length = input.len };
+    return @intCast(try abi.decode(invoke(abi.SYS_FILE_WRITE, fd, @intCast(@intFromPtr(&request)))));
+}
+
+pub fn seek(fd: usize, offset: u32) abi.Error!u32 {
+    return @intCast(try abi.decode(invoke(abi.SYS_FILE_SEEK, fd, offset)));
+}
+
+pub fn close(fd: usize) abi.Error!void {
+    _ = try abi.decode(invoke(abi.SYS_FILE_CLOSE, fd, 0));
+}
+
+pub fn readDir(fd: usize, output: *abi.DirectoryEntry) abi.Error!bool {
+    const result = try abi.decode(invoke(abi.SYS_FILE_READ_DIR, fd, @intCast(@intFromPtr(output))));
+    if (result > 1) return error.KernelRejected;
+    return result == 1;
+}
+
 pub fn munmap() abi.Error!void {
     _ = try abi.decode(invoke(abi.SYS_MUNMAP, 0, 0));
 }
