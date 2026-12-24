@@ -126,9 +126,8 @@ pub fn encode(name: &str, alias: &[u8; 11]) -> Result<([[u8; 32]; 2], usize)> {
     }
     let checksum = short_name_checksum(alias);
     let mut records = [[0u8; 32]; 2];
-    for index in 0..records_count {
+    for (index, record) in records.iter_mut().enumerate().take(records_count) {
         let ordinal = (records_count - index) as u8;
-        let record = &mut records[index];
         record.fill(0xff);
         record[0] = ordinal | if index == 0 { 0x40 } else { 0 };
         record[11] = LFN_ATTR;
