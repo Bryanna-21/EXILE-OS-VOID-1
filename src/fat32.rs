@@ -787,7 +787,9 @@ mod tests {
         disk.sectors[fat][12..16].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
         let data_start = RESERVED + FAT_COPIES * FAT_SECTORS;
         let second_fat = RESERVED + FAT_SECTORS;
-        disk.sectors[second_fat][..16].copy_from_slice(&disk.sectors[RESERVED][..16]);
+        let mut first_fat_entries = [0u8; 16];
+        first_fat_entries.copy_from_slice(&disk.sectors[RESERVED][..16]);
+        disk.sectors[second_fat][..16].copy_from_slice(&first_fat_entries);
         disk.sectors[data_start][0..11].copy_from_slice(b"HELLO   TXT");
         disk.sectors[data_start][11] = 0x20;
         disk.sectors[data_start][26..28].copy_from_slice(&3u16.to_le_bytes());
