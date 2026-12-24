@@ -357,10 +357,16 @@ impl<D: BlockDevice> Fat32<D> {
             return Err(KernelError::Corrupt);
         }
         let offset = (byte % SECTOR as u64) as usize;
-        // The first FAT is authoritative for allocation scans. Update mirror
-        // copies first and the primary copy last, so a partial mirror failure
-        // cannot make a still-allocated primary entry look free to the allocator.
-        for copy in (0..self.geometry.fat_count).rev() {
+        // The first FAT is authoritative for allocation scans. For allocation
+        // and linking, update it first so a mirror failure cannot leave a newly
+        // allocated cluster looking free. For freeing, update mirrors first and
+        // the primary last so a partial failure leaks space rather than reuses it.
+        let copies = if value == 0 {
+            (0..self.geometry.fat_count).rev().collect::<heapless::Vec<u8, 2>>()
+        } else {
+            (0..self.geometry.fat_count).collect::<heapless::Vec<u8, 2>>()
+        };
+        for copy in copies {
             let base = self
                 .geometry
                 .fat_start
