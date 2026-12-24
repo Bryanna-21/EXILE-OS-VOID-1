@@ -1743,10 +1743,7 @@ mod tests {
             u32::from_le_bytes(primary[16..20].try_into().unwrap()),
             0x0fff_ffff
         );
-        assert_eq!(
-            u32::from_le_bytes(mirror[16..20].try_into().unwrap()),
-            0
-        );
+        assert_eq!(u32::from_le_bytes(mirror[16..20].try_into().unwrap()), 0);
 
         // Current mount selects the primary FAT but deliberately does not repair
         // or reconcile the divergent secondary copy.
