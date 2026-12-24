@@ -3000,7 +3000,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return reschedule(f);
         }
         match result {
-            Some(value) if value != 0 => fr.set_ret(value),
+            Some(value @ 1..=u64::MAX) => fr.set_ret(value),
             Some(0) => fr.set_ret(ERR),
             None => {
                 kprintln!(
