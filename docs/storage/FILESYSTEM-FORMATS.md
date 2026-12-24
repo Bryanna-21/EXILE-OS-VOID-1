@@ -26,7 +26,7 @@ The supported namespace remains deliberately bounded:
 - Existing directories can be traversed, but directory creation/removal and file unlink/rename are not implemented.
 - Sparse-file semantics are not implemented; VFS seeks remain bounded to the current file size.
 - File writes are synchronous sector read-modify-write operations. There is no journal, copy-on-write metadata transaction, or crash-atomic guarantee across FAT copies and directory entries.
-- Mirrored-FAT mode is required; volumes selecting a single active FAT are rejected. The first FAT copy is used for allocation decisions, and secondary copies are updated before the primary copy. Divergent copies are not repaired.
+- Mirrored-FAT mode is required; volumes selecting a single active FAT are rejected. The first FAT copy is authoritative for allocation decisions. Allocation/link updates write the primary copy first; frees update secondary copies first and the primary last, preferring a leak over accidental reuse after a partial write failure. Divergent copies are not repaired.
 - FSInfo free-count and next-free hints are not updated.
 - Device flush capability depends on the underlying block driver; the current VirtIO transport reports flush as unsupported.
 
