@@ -619,3 +619,57 @@ impl<D: SectorDevice> NebulaVfs<D> {
         self.inner.sync()
     }
 }
+
+
+#[cfg(test)]
+mod vfs_adapter_tests {
+    use super::*;
+    use crate::drivers::storage::{RamDisk, SECTOR};
+    use crate::fs::vfs::{O_CREAT, O_RDONLY, O_RDWR};
+
+    #[test]
+    fn vfs_file_lifecycle_directory_and_owner_isolation() {
+        let mut image = [0u8; SECTOR * (5 + MAX_FILES * 4)];
+        {
+            let disk = RamDisk::new(&mut image).unwrap();
+            let mut mounted = NebulaVfs::format(disk).unwrap();
+            let fd = mounted.open(41, "/notes.txt", O_CREAT | O_RDWR).unwrap();
+            assert_eq!(mounted.write(41, fd, b"persistent notes").unwrap(), 16);
+            assert_eq!(mounted.read(42, fd, &mut [0u8; 4]), Err(KernelError::BadDescriptor));
+            assert_eq!(mounted.seek(41, fd, 11).unwrap(), 11);
+            let mut tail = [0u8; 5];
+            assert_eq!(mounted.read(41, fd, &mut tail).unwrap(), 5);
+            assert_eq!(&tail, b"notes");
+
+            let dir = mounted.open(41, "/", O_RDONLY).unwrap();
+            let entry = mounted.read_dir(41, dir).unwrap().unwrap();
+            assert_eq!(entry.name(), b"notes.txt");
+            assert_eq!(entry.node.size, 16);
+            assert!(mounted.read_dir(41, dir).unwrap().is_none());
+            mounted.close(41, dir).unwrap();
+            mounted.close(41, fd).unwrap();
+            mounted.sync().unwrap();
+        }
+
+        let disk = RamDisk::new(&mut image).unwrap();
+        let mut mounted = NebulaVfs::mount(disk).unwrap();
+        let fd = mounted.open(41, "/notes.txt", O_RDONLY).unwrap();
+        let mut contents = [0u8; 32];
+        let count = mounted.read(41, fd, &mut contents).unwrap();
+        assert_eq!(&contents[..count], b"persistent notes");
+    }
+
+    #[test]
+    fn vfs_truncate_and_path_validation_are_enforced() {
+        let mut image = [0u8; SECTOR * (5 + MAX_FILES * 4)];
+        let disk = RamDisk::new(&mut image).unwrap();
+        let mut mounted = NebulaVfs::format(disk).unwrap();
+        let fd = mounted.open(1, "/a", O_CREAT | O_RDWR).unwrap();
+        mounted.write(1, fd, b"data").unwrap();
+        mounted.close(1, fd).unwrap();
+        let fd = mounted.open(1, "/a", O_RDWR | vfs::O_TRUNC).unwrap();
+        assert_eq!(mounted.read(1, fd, &mut [0u8; 8]).unwrap(), 0);
+        assert_eq!(mounted.open(1, "/../escape", O_CREAT | O_RDWR), Err(KernelError::InvalidArgument));
+        assert_eq!(mounted.open(1, "/nested/name", O_CREAT | O_RDWR), Err(KernelError::InvalidArgument));
+    }
+}
