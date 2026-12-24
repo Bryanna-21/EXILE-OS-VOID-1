@@ -137,6 +137,7 @@ impl ProcessTable {
                 | (ProcessState::Running, ProcessState::Runnable)
                 | (ProcessState::Running, ProcessState::Blocked)
                 | (ProcessState::Blocked, ProcessState::Runnable)
+                | (ProcessState::Blocked, ProcessState::Running)
                 | (ProcessState::Running, ProcessState::Exited(_))
                 | (ProcessState::Runnable, ProcessState::Exited(_))
                 | (ProcessState::Blocked, ProcessState::Exited(_))
