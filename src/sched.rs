@@ -235,6 +235,7 @@ mod tests {
     fn stale_deadline_cannot_wake_a_reused_thread_slot() {
         let mut scheduler = Scheduler::new();
         let first = scheduler.spawn(0x1000, 2).unwrap();
+        scheduler.switch(0);
         let old_generation = scheduler.generation(first).unwrap();
         scheduler.exit_current();
         scheduler.switch(0);
