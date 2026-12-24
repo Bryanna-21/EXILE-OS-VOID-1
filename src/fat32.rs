@@ -136,6 +136,11 @@ impl<D: BlockDevice> Fat32<D> {
             .ok_or(KernelError::Corrupt)?;
         let data_start = start.checked_add(data_rel).ok_or(KernelError::Corrupt)?;
         let volume_end = start.checked_add(total).ok_or(KernelError::Corrupt)?;
+        #[cfg(test)]
+        eprintln!(
+            "geometry start={start} limit={limit} end={end} device={} total={total} fat_area={fat_area} data_rel={data_rel} clusters={clusters} fat_entries={fat_entries} root={root} volume_end={volume_end}",
+            device.sector_count()
+        );
         if volume_end > device.sector_count() {
             return Err(KernelError::Corrupt);
         }
