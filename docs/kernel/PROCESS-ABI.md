@@ -22,3 +22,7 @@ The registry is wired into kernel-side user-process creation, scheduler lifecycl
 
 ## K4 blocking behavior
 SYS_WAIT and SYS_RECV preserve their syscall numbers, argument registers and message-buffer layout. SYS_WAIT now blocks the caller while its direct child is live and resumes transparently when that child exits or faults. SYS_RECV blocks when the destination queue is empty and resumes when a related process sends a message. The Zig syscall wrappers retain optional return types for source compatibility; normal successful blocking calls return a completed child outcome or message length rather than a polling-empty result.
+
+
+## K5 capability policy
+K5 does not change syscall numbers, register assignments or ABI version. The block sector syscalls retain their v1 arguments, but the kernel now authorizes them against process-owned device capabilities before accessing the device. The embedded init process receives the initial VirtIO block read/write grant. Child processes do not inherit device grants implicitly. Process exit and user faults revoke all capabilities owned by that process. These grants remain kernel-managed; no userspace capability-creation or transfer syscall is published by this milestone.
