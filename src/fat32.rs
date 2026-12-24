@@ -291,6 +291,7 @@ impl<D: BlockDevice> Fat32<D> {
         cursor: &mut u32,
     ) -> Result<Option<(u64, [u8; 32])>> {
         let target = *cursor;
+        let mut ordinal = 0u32;
         let mut cluster = self.geometry.root_cluster;
         let mut traversed = 0u32;
         loop {
@@ -302,8 +303,8 @@ impl<D: BlockDevice> Fat32<D> {
                 let mut sector = [0u8; SECTOR];
                 self.device.read(sector_no, &mut sector)?;
                 for slot in 0..16usize {
-                    let ordinal = *cursor;
-                    *cursor = cursor.checked_add(1).ok_or(KernelError::Corrupt)?;
+                    let current = ordinal;
+                    ordinal = ordinal.checked_add(1).ok_or(KernelError::Corrupt)?;
                     let start = slot * 32;
                     let mut raw = [0u8; 32];
                     raw.copy_from_slice(&sector[start..start + 32]);
@@ -321,7 +322,8 @@ impl<D: BlockDevice> Fat32<D> {
                         if short_name_eq(&raw, name) {
                             return Ok(Some((sector_no * 16 + slot as u64, raw)));
                         }
-                    } else if ordinal >= target {
+                    } else if current >= target {
+                        *cursor = ordinal;
                         return Ok(Some((sector_no * 16 + slot as u64, raw)));
                     }
                 }
