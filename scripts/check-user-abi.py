@@ -20,6 +20,12 @@ pairs = {
     "SYS_MMAP": 11,
     "SYS_MUNMAP": 12,
     "SYS_BLOCK_READ_SECTOR": 13,
+    "SYS_FILE_OPEN": 16,
+    "SYS_FILE_READ": 17,
+    "SYS_FILE_WRITE": 18,
+    "SYS_FILE_SEEK": 19,
+    "SYS_FILE_CLOSE": 20,
+    "SYS_FILE_READ_DIR": 21,
     "SYS_ABI_VERSION": 0,
 }
 for name, expected in pairs.items():
