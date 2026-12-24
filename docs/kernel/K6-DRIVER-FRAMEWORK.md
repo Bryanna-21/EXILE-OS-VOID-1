@@ -38,6 +38,6 @@ PR #28 added the shared block-device contract, bounded borrowed RAM disk, Nebula
 
 ## Validation
 
-Host tests cover matching, lifecycle transitions, stale device handles, MMIO overlap, IRQ conflicts/shared-IRQ opt-in, unmatched devices and bounded registry exhaustion. Pull-request CI must additionally pass Rust formatting, host tests/Clippy, Zig ABI/userspace checks, both architecture builds and QEMU boot/acceptance tests.
+Host tests cover matching, lifecycle transitions, stale device handles, MMIO overlap, IRQ conflicts/shared-IRQ opt-in, unmatched devices and bounded registry exhaustion. On implementation head `ca000f43ace8e6f7a95b5024bad95de246d80f55`, Host checks, Quality, Zig userspace U1 (ARMv7 and AArch64), both architecture builds, both QEMU boot self-tests and the QEMU acceptance matrix all passed (PR workflow runs 51560397642, 51560397641, 51560397638 and 51560397656).
 
 **Status:** K6 remains partially implemented. The generic registry and live VirtIO block binding are implemented here; the remaining items above are not claimed complete.
