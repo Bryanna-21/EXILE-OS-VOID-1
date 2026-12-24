@@ -49,7 +49,7 @@ The journal requires a sector size greater than 16 bytes and two consecutive sec
 
 ## Limitations
 
-- FAT32 is not yet a complete general-purpose filesystem: cross-directory directory moves, journaling, crash-atomic metadata updates, and FSInfo maintenance remain deferred. Regular-file moves between directories and bounded VFAT long names are supported.
+- FAT32 is not yet a complete general-purpose filesystem: cross-directory directory moves, journaling, crash-atomic metadata updates, and cross-directory directory moves and journaling remain deferred. Regular-file moves between directories and bounded VFAT long names are supported.
 - Neither filesystem provides encryption, wear leveling, or bad-block management.
 - A memory fixture proves algorithmic behavior only; it is not physical-device persistence verification.
 
