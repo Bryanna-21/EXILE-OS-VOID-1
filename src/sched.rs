@@ -264,6 +264,26 @@ mod tests {
     }
 
     #[test]
+    fn synchronization_keys_reject_stale_slot_reuse() {
+        let mut scheduler = Scheduler::new();
+        let slot = scheduler.spawn(0x1000, 2).unwrap();
+        let old_key = scheduler.thread_key(slot).unwrap();
+        scheduler.switch(0);
+        scheduler.exit_current();
+        scheduler.switch(0);
+        let replacement = scheduler.spawn(0x2000, 2).unwrap();
+        assert_eq!(replacement, slot);
+        let new_key = scheduler.thread_key(replacement).unwrap();
+        assert_ne!(old_key, new_key);
+        scheduler.switch(0);
+        scheduler.block_current();
+        assert!(!scheduler.wake_key(old_key));
+        assert_eq!(scheduler.threads[replacement].state, State::Blocked);
+        assert!(scheduler.wake_key(new_key));
+        assert_eq!(scheduler.threads[replacement].state, State::Ready);
+    }
+
+    #[test]
     fn time_and_accounting_saturate_instead_of_wrapping() {
         let mut scheduler = Scheduler::new();
         scheduler.now = u64::MAX;
