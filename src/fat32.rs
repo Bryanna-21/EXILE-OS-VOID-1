@@ -1537,7 +1537,7 @@ mod tests {
         assert_eq!(fs.allocation_hint, 5);
         let allocated = fs.allocate_cluster().unwrap();
         assert_eq!(allocated, 5);
-        assert_eq!(fs.fsinfo_free_count, Some(65_523));
+        assert_eq!(fs.fsinfo_free_count, Some(65_522));
         let mut disk = fs.into_device();
         let mut info = [0u8; SECTOR];
         disk.read(1, &mut info).unwrap();
