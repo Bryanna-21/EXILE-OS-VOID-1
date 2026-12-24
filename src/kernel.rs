@@ -16,7 +16,7 @@ use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
-use nebula_core::handles::HandleTable;
+use nebula_core::handles::{HandleTable, ObjectType, RIGHT_READ, RIGHT_WRITE};
 use nebula_core::heap::KernelHeap;
 use nebula_core::interrupt::{
     DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
@@ -53,6 +53,9 @@ pub const SYS_BLOCK_READ_SECTOR: u64 = 13;
 pub const SYS_BLOCK_WRITE_SECTOR: u64 = 14;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
+
+/// Stable kernel object identity for the QEMU VirtIO block device.
+const BLOCK_DEVICE_OBJECT_ID: u32 = 1;
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
@@ -151,6 +154,19 @@ fn process_table() -> &'static mut ProcessTable {
 fn handle_table() -> &'static mut HandleTable {
     // SAFETY: all access is serialized by the single-CPU kernel lock or trap context.
     unsafe { &mut *(&raw mut HANDLE_TABLE) }
+}
+
+/// Check a process-scoped grant before entering a privileged device operation.
+fn process_has_block_right(slot: usize, required: nebula_core::handles::Rights) -> bool {
+    if slot == 0 || slot >= MAX_THREADS {
+        return false;
+    }
+    locked(|| unsafe {
+        let pid = PROCESS_IDS[slot];
+        handle_table()
+            .authorize_object(pid, BLOCK_DEVICE_OBJECT_ID, ObjectType::Device, required)
+            .is_ok()
+    })
 }
 
 fn irq_table() -> &'static mut InterruptTable {
@@ -2530,7 +2546,25 @@ pub fn spawn_embedded_init() -> Option<u64> {
         return None;
     }
     let slot = spawn_user_elf(EMBEDDED_INIT_ELF, 7)?;
-    Some(process_id(slot))
+    let pid = process_id(slot);
+    // The embedded init service receives the only initial block-device grant.
+    // Child processes do not inherit device authority implicitly.
+    let grant = locked(|| {
+        handle_table().insert(
+            pid,
+            BLOCK_DEVICE_OBJECT_ID,
+            ObjectType::Device,
+            RIGHT_READ | RIGHT_WRITE,
+        )
+    });
+    if grant.is_err() {
+        fatal("could not grant embedded init its block-device capability");
+    }
+    kprintln!(
+        "capability: granted block read/write to init pid={:#x}",
+        pid
+    );
+    Some(pid)
 }
 
 // ---- traps ---------------------------------------------------------------------------
@@ -2693,6 +2727,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 locked(|| defer_release_user_image_locked(id));
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
                 locked(|| unsafe {
+                    handle_table().revoke_all(PROCESS_IDS[id]);
                     IPC_WAITERS[id].clear();
                     CHILD_WAITERS[id].clear();
                     WAIT_CHILD_PID[id] = 0;
@@ -3068,6 +3103,14 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let slot = sched().current;
+        if !process_has_block_right(slot, RIGHT_READ) {
+            kprintln!(
+                "security: denied block read for pid={:#x}",
+                process_id(slot)
+            );
+            fr.set_ret(ERR);
+            return f;
+        }
         let sector_bytes = 512u64;
         kprintln!(
             "syscall: block-read pid={:#x} sector={} dst={:#x}",
@@ -3103,6 +3146,14 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let slot = sched().current;
+        if !process_has_block_right(slot, RIGHT_WRITE) {
+            kprintln!(
+                "security: denied block write for pid={:#x}",
+                process_id(slot)
+            );
+            fr.set_ret(ERR);
+            return f;
+        }
         let sector_bytes = 512u64;
         let allowed = readable_user_ranges(slot);
         let mut sector = [0u8; 512];
@@ -3214,6 +3265,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 );
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
                 locked(|| unsafe {
+                    handle_table().revoke_all(PROCESS_IDS[s.current]);
                     IPC_WAITERS[s.current].clear();
                     CHILD_WAITERS[s.current].clear();
                     WAIT_CHILD_PID[s.current] = 0;

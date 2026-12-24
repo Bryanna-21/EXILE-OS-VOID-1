@@ -15,6 +15,7 @@ Nebula Mobile is an experimental operating-system implementation. **The authorit
 - Fixed-capacity priority scheduler, architecture context switching, EL0/PL0 transitions, generation-tagged process IDs, parent-child spawn/wait/reap and bounded IPC.
 - ELF32/ELF64 static executable validation and page-backed PT_LOAD loading, with process-owned frame leases.
 - Syscall ABI v1, including UART writes, process operations, bounded IPC, one-page data mapping and VirtIO block sector read/write entry points.
+- Process-scoped generational capabilities enforce explicit read/write rights on block-device syscalls; the embedded init receives the initial grant, child processes receive no implicit device authority, and exit/fault revokes grants.
 - The kernel embeds and executes a separately built Zig init ELF in user mode. Init writes a serial marker and validates a QEMU block-sector read.
 
 ## Important kernel limitations
