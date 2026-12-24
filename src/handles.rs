@@ -284,9 +284,18 @@ mod tests {
     #[test]
     fn grants_reject_invalid_rights_and_revoke_object_is_generation_safe() {
         let mut table = HandleTable::new();
-        assert_eq!(table.insert(0, 1, ObjectType::Device, RIGHT_READ), Err(HandleError::Invalid));
-        assert_eq!(table.insert(1, 1, ObjectType::Device, 0), Err(HandleError::Invalid));
-        assert_eq!(table.insert(1, 1, ObjectType::Device, 1 << 12), Err(HandleError::Invalid));
+        assert_eq!(
+            table.insert(0, 1, ObjectType::Device, RIGHT_READ),
+            Err(HandleError::Invalid)
+        );
+        assert_eq!(
+            table.insert(1, 1, ObjectType::Device, 0),
+            Err(HandleError::Invalid)
+        );
+        assert_eq!(
+            table.insert(1, 1, ObjectType::Device, 1 << 12),
+            Err(HandleError::Invalid)
+        );
         let old = table.insert(1, 1, ObjectType::Device, RIGHT_READ).unwrap();
         assert_eq!(table.revoke_object(1, 1, ObjectType::Device), 1);
         assert_eq!(table.authorize(1, old, RIGHT_READ), Err(HandleError::Stale));
