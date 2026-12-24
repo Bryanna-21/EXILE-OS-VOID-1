@@ -216,6 +216,8 @@ mod tests {
         table.transition(child, ProcessState::Runnable).unwrap();
         assert_eq!(table.wait_child(parent, child), Ok(None));
         table.transition(child, ProcessState::Running).unwrap();
+        table.transition(child, ProcessState::Blocked).unwrap();
+        table.transition(child, ProcessState::Running).unwrap();
         table.transition(child, ProcessState::Exited(23)).unwrap();
         assert_eq!(table.wait_child(parent, child), Ok(Some(23)));
         assert_eq!(table.reap(parent, child), Ok(23));
