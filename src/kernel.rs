@@ -97,6 +97,9 @@ static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PROCESS_TABLE: ProcessTable = ProcessTable::new();
 static mut HANDLE_TABLE: HandleTable = HandleTable::new();
 static mut DRIVER_REGISTRY: DriverRegistry = DriverRegistry::new();
+static mut NEBULA_VFS: Option<
+    nebula_core::fs::NebulaVfs<crate::virtio_storage::VirtioBlockDevice>,
+> = None;
 static mut PROCESS_ACCOUNTED_TICKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut SLEEP_REPORT_START: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut SLEEP_REPORT_PENDING: [bool; MAX_THREADS] = [false; MAX_THREADS];
@@ -143,6 +146,38 @@ pub fn locked<R>(f: impl FnOnce() -> R) -> R {
     let r = f();
     arch::irq_restore(d);
     r
+}
+
+/// Mount an existing NebulaFS volume without modifying unknown or unformatted media.
+fn mount_nebula_filesystem(capacity: u64) {
+    let device = crate::virtio_storage::VirtioBlockDevice::new(capacity);
+    match nebula_core::fs::NebulaVfs::mount(device) {
+        Ok(filesystem) => {
+            // SAFETY: this runs during single-threaded boot before userspace starts.
+            unsafe {
+                NEBULA_VFS = Some(filesystem);
+            }
+            kprintln!("nebula-fs: existing volume mounted ({} sectors)", capacity);
+        }
+        Err(error) => {
+            kprintln!(
+                "nebula-fs: volume not mounted; media left unchanged: {:?}",
+                error
+            );
+        }
+    }
+}
+
+/// Execute a bounded VFS operation while serializing the mounted filesystem.
+pub fn with_nebula_vfs<R>(
+    operation: impl FnOnce(
+        &mut nebula_core::fs::NebulaVfs<crate::virtio_storage::VirtioBlockDevice>,
+    ) -> R,
+) -> Option<R> {
+    locked(|| {
+        // SAFETY: all VFS access is serialized by the single-CPU IRQ-masked lock.
+        unsafe { (&mut *(&raw mut NEBULA_VFS)).as_mut().map(operation) }
+    })
 }
 
 pub fn sched() -> &'static mut Scheduler {
@@ -1017,46 +1052,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                 device.irq,
                                 capacity
                             );
-                            let mut sector = [0u8; 512];
-                            const MARKER: &[u8] = b"NEBULA-VIRTIO-BLOCK-OK";
-                            match crate::virtio_blk::read_sector(0, &mut sector) {
-                                Ok(()) if &sector[..MARKER.len()] == MARKER => kprintln!(
-                                    "virtio-blk: sector 0 read OK capacity={} sectors",
-                                    capacity
-                                ),
-                                Ok(()) => kprintln!("virtio-blk: sector 0 data marker mismatch"),
-                                Err(error) => {
-                                    kprintln!("virtio-blk: sector 0 read failed: {:?}", error)
-                                }
-                            }
-                            if capacity > 1 {
-                                const WRITE_MARKER: &[u8] = b"NEBULA-VIRTIO-WRITE-OK";
-                                let mut payload = [0u8; 512];
-                                payload[..WRITE_MARKER.len()].copy_from_slice(WRITE_MARKER);
-                                let mut verify = [0u8; 512];
-                                match crate::virtio_blk::write_sector(1, &payload) {
-                                    Ok(()) => {
-                                        match crate::virtio_blk::read_sector(1, &mut verify) {
-                                            Ok(())
-                                                if &verify[..WRITE_MARKER.len()]
-                                                    == WRITE_MARKER =>
-                                            {
-                                                kprintln!("virtio-blk: sector 1 write/readback OK");
-                                            }
-                                            Ok(()) => kprintln!(
-                                                "virtio-blk: sector 1 write/readback mismatch"
-                                            ),
-                                            Err(error) => kprintln!(
-                                                "virtio-blk: sector 1 readback failed: {:?}",
-                                                error
-                                            ),
-                                        }
-                                    }
-                                    Err(error) => {
-                                        kprintln!("virtio-blk: sector 1 write failed: {:?}", error)
-                                    }
-                                }
-                            }
+                            // Never write test markers into an attached disk. Mount only
+                            // an existing, validated NebulaFS volume; unknown media stays untouched.
+                            mount_nebula_filesystem(capacity);
                         }
                         Err(error) => {
                             if driver_registry().fail_probe(handle).is_err() {
