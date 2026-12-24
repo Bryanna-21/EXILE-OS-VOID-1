@@ -679,7 +679,7 @@ impl<D: SectorDevice> NebulaVfs<D> {
 #[cfg(test)]
 mod vfs_adapter_tests {
     use super::*;
-    use crate::drivers::storage::{RamDisk, SECTOR};
+    use crate::drivers::storage::{BlockDevice as SectorBlockDevice, RamDisk, SECTOR};
     use crate::fs::vfs::{O_CREAT, O_RDONLY, O_RDWR};
 
     #[test]
@@ -742,6 +742,47 @@ mod vfs_adapter_tests {
         assert_eq!(
             mounted.open(1, "/.", O_CREAT | O_RDWR),
             Err(KernelError::InvalidArgument)
+        );
+    }
+
+    struct NoFlushDisk<'a>(RamDisk<'a>);
+
+    impl SectorBlockDevice for NoFlushDisk<'_> {
+        fn sector_count(&self) -> u64 {
+            self.0.sector_count()
+        }
+
+        fn read(&mut self, sector: u64, output: &mut [u8; SECTOR]) -> crate::error::Result<()> {
+            self.0.read(sector, output)
+        }
+
+        fn write(&mut self, sector: u64, input: &[u8; SECTOR]) -> crate::error::Result<()> {
+            self.0.write(sector, input)
+        }
+
+        fn flush(&mut self) -> crate::error::Result<()> {
+            Err(KernelError::Unsupported)
+        }
+    }
+
+    #[test]
+    fn descriptor_close_and_owner_teardown_do_not_require_flush_support() {
+        let mut image = [0u8; SECTOR * (5 + MAX_FILES * 4)];
+        let disk = NoFlushDisk(RamDisk::new(&mut image).unwrap());
+        let mut mounted = NebulaVfs::format(disk).unwrap();
+        let fd = mounted.open(7, "/session", O_CREAT | O_RDWR).unwrap();
+        mounted.write(7, fd, b"state").unwrap();
+        mounted.close(7, fd).unwrap();
+        assert_eq!(
+            mounted.read(7, fd, &mut [0u8; 8]),
+            Err(KernelError::BadDescriptor)
+        );
+
+        let fd = mounted.open(7, "/session", O_RDWR).unwrap();
+        mounted.close_owner(7).unwrap();
+        assert_eq!(
+            mounted.read(7, fd, &mut [0u8; 8]),
+            Err(KernelError::BadDescriptor)
         );
     }
 }
