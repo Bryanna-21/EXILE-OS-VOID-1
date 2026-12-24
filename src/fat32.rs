@@ -9,6 +9,7 @@ use crate::fs::vfs::{DirEntry, FileSystem, MAX_NAME, Node};
 
 const MBR_SIGNATURE: [u8; 2] = [0x55, 0xaa];
 const FAT32_TYPES: [u8; 2] = [0x0b, 0x0c];
+const ATTR_READ_ONLY: u8 = 0x01;
 const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_LONG_NAME: u8 = 0x0f;
@@ -657,6 +658,9 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
             if !node.is_dir {
                 return Err(KernelError::NotDirectory);
             }
+            if self.directory_entry_at(node.entry)?[11] & ATTR_READ_ONLY != 0 {
+                return Err(KernelError::PermissionDenied);
+            }
             node.start
         };
         let mut cursor = 0;
@@ -696,8 +700,14 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         let needed = end.checked_add(cluster_bytes - 1).ok_or(KernelError::NoSpace)? / cluster_bytes;
         let mut first = node.start;
         self.ensure_chain_capacity(&mut first, needed)?;
-        self.write_file_bytes(first, offset, input)?;
         let mut raw = self.directory_entry_at(node.entry)?;
+        if raw[11] & ATTR_DIRECTORY != 0 {
+            return Err(KernelError::IsDirectory);
+        }
+        if raw[11] & ATTR_READ_ONLY != 0 {
+            return Err(KernelError::PermissionDenied);
+        }
+        self.write_file_bytes(first, offset, input)?;
         raw[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
         raw[26..28].copy_from_slice(&(first as u16).to_le_bytes());
         raw[28..32].copy_from_slice(&end.max(node.size).to_le_bytes());
@@ -715,15 +725,14 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         if !node.is_dir || !self.cluster_valid(node.start) {
             return Err(KernelError::NotDirectory);
         }
-        let Some((_id, raw)) = self.directory_entry(node.start, None, cursor)? else {
+        let Some((entry_id, raw)) = self.directory_entry(node.start, None, cursor)? else {
             return Ok(None);
         };
-        let id = _id;
         let (name, name_len) = render_short_name(&raw)?;
         Ok(Some(DirEntry {
             name,
             name_len,
-            node: self.node_from_entry(id, &raw)?,
+            node: self.node_from_entry(entry_id, &raw)?,
         }))
     }
 
