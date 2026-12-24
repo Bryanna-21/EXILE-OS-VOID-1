@@ -637,7 +637,8 @@ impl<D: BlockDevice> Fat32<D> {
                 let digits = &digit_buffer[6 - digit_count..];
                 let prefix_len = 8usize.checked_sub(digit_count + 1).ok_or(KernelError::NoSpace)?;
                 alias[..8].fill(b' ');
-                alias[..prefix_len].copy_from_slice(&clean_stem[..stem_len.min(prefix_len)]);
+                let copy_len = stem_len.min(prefix_len);
+                alias[..copy_len].copy_from_slice(&clean_stem[..copy_len]);
                 alias[prefix_len] = b'~';
                 alias[prefix_len + 1..prefix_len + 1 + digit_count].copy_from_slice(digits);
                 if !self.alias_in_use(directory, &alias)? {
@@ -1333,6 +1334,41 @@ mod tests {
         disk.sectors[data_start][28..32].copy_from_slice(&5u32.to_le_bytes());
         disk.sectors[data_start + 1][..5].copy_from_slice(b"hello");
         disk
+    }
+
+    #[test]
+    fn creates_and_reads_vfat_long_file_names_with_unique_aliases() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let first = fs.create("/Long filename.txt").unwrap();
+        let second = fs.create("/Long filename 2.txt").unwrap();
+        assert_ne!(
+            &fs.directory_entry_at(first.entry).unwrap()[..11],
+            &fs.directory_entry_at(second.entry).unwrap()[..11]
+        );
+        assert_eq!(fs.lookup("/Long filename.txt").unwrap().entry, first.entry);
+        assert_eq!(fs.lookup("/Long filename 2.txt").unwrap().entry, second.entry);
+        let mut cursor = 0;
+        let root = Node {
+            start: fs.geometry.root_cluster,
+            size: 0,
+            is_dir: true,
+            entry: 0,
+        };
+        let mut found_first = false;
+        let mut found_second = false;
+        while let Some(entry) = fs.next_entry(&root, &mut cursor).unwrap() {
+            found_first |= entry.name() == b"Long filename.txt";
+            found_second |= entry.name() == b"Long filename 2.txt";
+        }
+        assert!(found_first && found_second);
+    }
+
+    #[test]
+    fn creates_and_resolves_vfat_long_directory_names() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let directory = fs.mkdir("/Documents and Notes").unwrap();
+        assert!(directory.is_dir);
+        assert_eq!(fs.lookup("/Documents and Notes").unwrap().entry, directory.entry);
     }
 
     #[test]
