@@ -16,6 +16,7 @@ Nebula Mobile is an experimental operating-system implementation. **The authorit
 - ELF32/ELF64 static executable validation and page-backed PT_LOAD loading, with process-owned frame leases.
 - Syscall ABI v1, including UART writes, process operations, bounded IPC, one-page data mapping and VirtIO block sector read/write entry points.
 - Process-scoped generational capabilities enforce explicit read/write rights on block-device syscalls; the embedded init receives the initial grant, child processes receive no implicit device authority, and exit/fault revokes grants.
+- A bounded generic driver registry tracks up to 8 driver descriptors and 16 devices, matches VirtIO block, validates MMIO/IRQ resource claims and records probe/active/removal lifecycle states. The live QEMU VirtIO block driver is bound through this registry; network/GPU/input remain discovery-only.
 - The kernel embeds and executes a separately built Zig init ELF in user mode. Init writes a serial marker and validates a QEMU block-sector read.
 
 ## Important kernel limitations
@@ -27,7 +28,7 @@ This is not yet a general-purpose or production-ready kernel. Page-table storage
 Zig 0.13.0 is pinned in hosted workflows. Rust 1.88.0 is pinned in `rust-toolchain.toml`. Zig modules provide:
 - User ABI and runtime.
 - Service lifecycle/dependency manager foundation.
-- Storage block contract, VFS mount registry and configuration store.
+- Storage block contract, borrowed RAM disk, NebulaFS v1 and fixed-capacity VFS descriptor layer; these are foundations and not yet a mounted root filesystem.
 - Hardware registry and service lifecycle abstractions.
 - Graphics surfaces/windows/display backend contract and input event queue.
 - Network protocol and interface/service foundations.
