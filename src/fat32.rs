@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn rejects_non_fat32_and_never_formats_media() {
         let mut disk = fixture();
-        disk.sectors[0][11] = 0;
+        disk.sectors[0][11] = 1;
         assert!(Fat32::mount(disk).is_err());
     }
 
