@@ -236,10 +236,16 @@ impl<D: BlockDevice> Fat32<D> {
         self.device.read(sector, &mut block)?;
         if u32::from_le_bytes(block[0..4].try_into().map_err(|_| KernelError::Corrupt)?)
             != FSINFO_LEAD_SIGNATURE
-            || u32::from_le_bytes(block[484..488].try_into().map_err(|_| KernelError::Corrupt)?)
-                != FSINFO_STRUCT_SIGNATURE
-            || u32::from_le_bytes(block[508..512].try_into().map_err(|_| KernelError::Corrupt)?)
-                != FSINFO_TRAIL_SIGNATURE
+            || u32::from_le_bytes(
+                block[484..488]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            ) != FSINFO_STRUCT_SIGNATURE
+            || u32::from_le_bytes(
+                block[508..512]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            ) != FSINFO_TRAIL_SIGNATURE
         {
             return Err(KernelError::BadFormat);
         }
@@ -587,11 +593,10 @@ impl<D: BlockDevice> Fat32<D> {
                 Some(value) => current = value,
                 None => {
                     self.fsinfo_next_free = first;
-                    self.fsinfo_free_count =
-                        self.fsinfo_free_count.and_then(|free| {
-                            free.checked_add(traversed)
-                                .filter(|count| *count <= self.geometry.cluster_count)
-                        });
+                    self.fsinfo_free_count = self.fsinfo_free_count.and_then(|free| {
+                        free.checked_add(traversed)
+                            .filter(|count| *count <= self.geometry.cluster_count)
+                    });
                     if self.persist_fsinfo().is_err() {
                         self.fsinfo_free_count = None;
                         let _ = self.persist_fsinfo();
@@ -1560,7 +1565,10 @@ mod tests {
         let mut disk = fs.into_device();
         let mut info = [0u8; SECTOR];
         disk.read(1, &mut info).unwrap();
-        assert_eq!(u32::from_le_bytes(info[488..492].try_into().unwrap()), 65_522);
+        assert_eq!(
+            u32::from_le_bytes(info[488..492].try_into().unwrap()),
+            65_522
+        );
         assert_eq!(u32::from_le_bytes(info[492..496].try_into().unwrap()), 6);
         assert_eq!(
             u32::from_le_bytes(info[0..4].try_into().unwrap()),
@@ -1580,8 +1588,14 @@ mod tests {
         let mut disk = fs.into_device();
         let mut info = [0u8; SECTOR];
         disk.read(1, &mut info).unwrap();
-        assert_eq!(u32::from_le_bytes(info[488..492].try_into().unwrap()), 65_523);
-        assert_eq!(u32::from_le_bytes(info[492..496].try_into().unwrap()), allocated);
+        assert_eq!(
+            u32::from_le_bytes(info[488..492].try_into().unwrap()),
+            65_523
+        );
+        assert_eq!(
+            u32::from_le_bytes(info[492..496].try_into().unwrap()),
+            allocated
+        );
     }
 
     #[test]
