@@ -4,7 +4,8 @@
 //! IRQ-masked critical section. They are deliberately not SMP locks. Waiter identities
 //! include scheduler generations so a recycled thread slot cannot inherit an old wakeup.
 
-pub const MAX_WAITERS: usize = 8;
+pub const MAX_THREAD_SLOTS: usize = 8;
+pub const MAX_WAITERS: usize = MAX_THREAD_SLOTS - 1;
 pub const MAX_LOCK_DEPTH: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,7 +16,7 @@ pub struct ThreadKey {
 
 impl ThreadKey {
     pub const fn new(slot: usize, generation: u32) -> Option<Self> {
-        if slot == 0 || slot >= MAX_WAITERS || generation == 0 {
+        if slot == 0 || slot >= MAX_THREAD_SLOTS || generation == 0 {
             None
         } else {
             Some(Self { slot: slot as u16, generation })
@@ -51,7 +52,7 @@ impl WaitQueue {
     pub const fn is_full(&self) -> bool { self.len == MAX_WAITERS }
 
     pub fn enqueue(&mut self, key: ThreadKey) -> Result<(), WaitError> {
-        if key.slot == 0 || key.slot as usize >= MAX_WAITERS || key.generation == 0 {
+        if key.slot == 0 || key.slot as usize >= MAX_THREAD_SLOTS || key.generation == 0 {
             return Err(WaitError::InvalidThread);
         }
         if self.entries[..self.len].contains(&Some(key)) {
@@ -105,6 +106,7 @@ pub enum MutexError {
     NotOwner,
     AlreadyWaiting,
     QueueFull,
+    NotWaiting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,7 +162,7 @@ impl KernelMutex {
     /// Remove a waiter that exits or is cancelled before ownership is handed off.
     pub fn cancel_waiter(&mut self, waiter: ThreadKey) -> Result<(), MutexError> {
         self.waiters.remove(waiter).map_err(|error| match error {
-            WaitError::NotFound => MutexError::NotOwner,
+            WaitError::NotFound => MutexError::NotWaiting,
             WaitError::Full => MutexError::QueueFull,
             WaitError::Duplicate => MutexError::AlreadyWaiting,
             WaitError::InvalidThread => MutexError::InvalidThread,
