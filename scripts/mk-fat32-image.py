@@ -22,7 +22,7 @@ if not image.exists() or image.stat().st_size != IMAGE_BYTES:
 
 boot = bytearray(SECTOR)
 boot[0:3] = b"\xeb\x58\x90"
-boot[3:11] = b"NEBULAFS "
+boot[3:11] = b"NEBULA  "
 struct.pack_into("<H", boot, 11, SECTOR)
 boot[13] = 1
 struct.pack_into("<H", boot, 14, RESERVED)
