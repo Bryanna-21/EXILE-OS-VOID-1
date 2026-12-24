@@ -812,6 +812,95 @@ impl<D: BlockDevice> Fat32<D> {
         Ok((parent_cluster, short))
     }
 
+    fn parent_and_component(&mut self, path: &str) -> Result<(u32, [u8; MAX_NAME], u8)> {
+        if !path.starts_with('/') || path == "/" || path.len() > crate::fs::vfs::MAX_PATH {
+            return Err(KernelError::InvalidArgument);
+        }
+        let (parent_path, name) = path.rsplit_once('/').ok_or(KernelError::InvalidArgument)?;
+        if !valid_lfn_component(name) {
+            return Err(KernelError::InvalidArgument);
+        }
+        let parent = if parent_path.is_empty() {
+            self.geometry.root_cluster
+        } else {
+            let node = self.lookup_path(parent_path)?;
+            if !node.is_dir {
+                return Err(KernelError::NotDirectory);
+            }
+            let raw = self.directory_entry_at(node.entry)?;
+            if raw[11] & ATTR_READ_ONLY != 0 {
+                return Err(KernelError::PermissionDenied);
+            }
+            node.start
+        };
+        let mut component = [0u8; MAX_NAME];
+        component[..name.len()].copy_from_slice(name.as_bytes());
+        Ok((parent, component, name.len() as u8))
+    }
+
+    fn preceding_lfn_slots(
+        &mut self,
+        directory: u32,
+        short_id: u64,
+        alias: &[u8; 11],
+    ) -> Result<([u64; 2], usize)> {
+        let mut ids = [0u64; 2];
+        let mut records = [[0u8; 32]; 2];
+        let mut pending = 0usize;
+        let mut cluster = directory;
+        let mut traversed = 0u32;
+        loop {
+            let base = self.cluster_sector(cluster)?;
+            for sector_index in 0..self.geometry.sectors_per_cluster {
+                let sector_no = base
+                    .checked_add(u64::from(sector_index))
+                    .ok_or(KernelError::Corrupt)?;
+                let mut sector = [0u8; SECTOR];
+                self.device.read(sector_no, &mut sector)?;
+                for slot in 0..16usize {
+                    let id = sector_no
+                        .checked_mul(16)
+                        .and_then(|value| value.checked_add(slot as u64))
+                        .ok_or(KernelError::Corrupt)?;
+                    let mut raw = [0u8; 32];
+                    raw.copy_from_slice(&sector[slot * 32..slot * 32 + 32]);
+                    if raw[0] == 0 {
+                        return Err(KernelError::Corrupt);
+                    }
+                    if raw[0] == 0xe5 {
+                        pending = 0;
+                        continue;
+                    }
+                    if raw[11] == ATTR_LONG_NAME {
+                        if pending < records.len() {
+                            records[pending] = raw;
+                            ids[pending] = id;
+                            pending += 1;
+                        } else {
+                            pending = 0;
+                        }
+                        continue;
+                    }
+                    if id == short_id {
+                        if pending != 0 && fat32_lfn::decode(&records[..pending], alias).is_ok() {
+                            return Ok((ids, pending));
+                        }
+                        return Ok((ids, 0));
+                    }
+                    pending = 0;
+                }
+            }
+            traversed = traversed.checked_add(1).ok_or(KernelError::Corrupt)?;
+            if traversed > self.geometry.cluster_count {
+                return Err(KernelError::Corrupt);
+            }
+            match self.next_cluster(cluster)? {
+                Some(next) => cluster = next,
+                None => return Err(KernelError::Corrupt),
+            }
+        }
+    }
+
     fn chain_is_empty(&mut self, first: u32) -> Result<bool> {
         let mut cursor = 0;
         Ok(self.directory_entry(first, None, &mut cursor)?.is_none())
@@ -1136,33 +1225,48 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<()> {
-        let (source_parent, _source_short) = self.parent_and_name(from)?;
-        let (target_parent, target_short) = self.parent_and_name(to)?;
-        if source_parent != target_parent {
+        let (source_parent, _, _) = self.parent_and_component(from)?;
+        let (target_parent, target_name, target_len) = self.parent_and_component(to)?;
+        let source = self.lookup_path(from)?;
+        if source_parent == target_parent
+            && from.rsplit('/').next() == to.rsplit('/').next()
+        {
+            return Ok(());
+        }
+        if source.is_dir && source_parent != target_parent {
+            // Moving directories requires updating and validating their ".." entry.
             return Err(KernelError::Unsupported);
         }
-        let source = self.lookup_path(from)?;
+        let name = core::str::from_utf8(&target_name[..target_len as usize])
+            .map_err(|_| KernelError::InvalidArgument)?;
         let mut cursor = 0;
-        if let Some((target_id, _, _, _)) = self.directory_entry(
-            target_parent,
-            Some(
-                short_name_to_path(&target_short)
-                    .split(|b| *b == 0)
-                    .next()
-                    .unwrap_or_default(),
-            ),
-            &mut cursor,
-        )? {
+        if let Some((target_id, _, _, _)) =
+            self.directory_entry(target_parent, Some(name.as_bytes()), &mut cursor)?
+        {
             if target_id != source.entry {
                 return Err(KernelError::AlreadyExists);
             }
         }
-        let mut raw = self.directory_entry_at(source.entry)?;
+        let raw = self.directory_entry_at(source.entry)?;
         if raw[11] & ATTR_READ_ONLY != 0 {
             return Err(KernelError::PermissionDenied);
         }
-        raw[..11].copy_from_slice(&target_short);
-        self.write_directory_entry(source.entry, &raw)
+
+        // Publish the new name first. If this fails, the original entry remains
+        // intact. A later source-cleanup failure can leave two links to the same
+        // cluster, but never destroys the file's data.
+        let new_id = self.write_named_entry(target_parent, name, raw)?;
+        let (old_lfn_ids, old_lfn_count) =
+            self.preceding_lfn_slots(source_parent, source.entry, &raw[..11].try_into().map_err(|_| KernelError::Corrupt)?)?;
+        for id in old_lfn_ids.iter().take(old_lfn_count) {
+            self.mark_entry_deleted(*id)?;
+        }
+        if let Err(error) = self.mark_entry_deleted(source.entry) {
+            // Keep the newly published entry; it is the surviving namespace link.
+            let _ = new_id;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn read(&mut self, node: &Node, offset: u32, buffer: &mut [u8]) -> Result<usize> {
@@ -1681,6 +1785,60 @@ mod tests {
         assert_eq!(
             fs.write(&mut node, 0, b"blocked"),
             Err(KernelError::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn renames_vfat_long_file_names_and_releases_old_slots() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut node = fs.create("/A descriptive filename.txt").unwrap();
+        fs.write(&mut node, 0, b"rename payload").unwrap();
+        fs.rename("/A descriptive filename.txt", "/A much newer filename.txt").unwrap();
+        assert_eq!(fs.lookup("/A descriptive filename.txt"), Err(KernelError::NotFound));
+        let renamed = fs.lookup("/A much newer filename.txt").unwrap();
+        let mut output = [0u8; 20];
+        let count = fs.read(&renamed, 0, &mut output).unwrap();
+        assert_eq!(&output[..count], b"rename payload");
+        let mut cursor = 0;
+        let root = Node { start: fs.geometry.root_cluster, size: 0, is_dir: true, entry: 0 };
+        let mut names = 0;
+        while let Some(entry) = fs.next_entry(&root, &mut cursor).unwrap() {
+            if entry.name() == b"A much newer filename.txt" {
+                names += 1;
+            }
+            assert_ne!(entry.name(), b"A descriptive filename.txt");
+        }
+        assert_eq!(names, 1);
+    }
+
+    #[test]
+    fn moves_vfat_long_files_between_directories_without_copying_data() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        fs.mkdir("/Archive").unwrap();
+        let mut node = fs.create("/A long report name.txt").unwrap();
+        fs.write(&mut node, 0, b"move payload").unwrap();
+        fs.rename("/A long report name.txt", "/Archive/A moved report name.txt").unwrap();
+        assert_eq!(fs.lookup("/A long report name.txt"), Err(KernelError::NotFound));
+        let moved = fs.lookup("/Archive/A moved report name.txt").unwrap();
+        let mut output = [0u8; 16];
+        let count = fs.read(&moved, 0, &mut output).unwrap();
+        assert_eq!(&output[..count], b"move payload");
+    }
+
+    #[test]
+    fn rename_rejects_existing_targets_and_cross_directory_directory_moves() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        fs.create("/Source long name.txt").unwrap();
+        fs.create("/Target long name.txt").unwrap();
+        assert_eq!(
+            fs.rename("/Source long name.txt", "/Target long name.txt"),
+            Err(KernelError::AlreadyExists)
+        );
+        fs.mkdir("/Folder long name").unwrap();
+        fs.mkdir("/Other folder").unwrap();
+        assert_eq!(
+            fs.rename("/Folder long name", "/Other folder/Folder moved"),
+            Err(KernelError::Unsupported)
         );
     }
 
