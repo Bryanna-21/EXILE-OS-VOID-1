@@ -786,32 +786,6 @@ impl<D: BlockDevice> Fat32<D> {
         }
     }
 
-    fn parent_and_name(&mut self, path: &str) -> Result<(u32, [u8; 11])> {
-        if !path.starts_with('/') || path == "/" || path.len() > crate::fs::vfs::MAX_PATH {
-            return Err(KernelError::InvalidArgument);
-        }
-        let (parent, name) = path.rsplit_once('/').ok_or(KernelError::InvalidArgument)?;
-        if name == "." || name == ".." || !valid_short_name(name.as_bytes()) {
-            return Err(KernelError::InvalidArgument);
-        }
-        let parent_cluster = if parent.is_empty() {
-            self.geometry.root_cluster
-        } else {
-            let parent_node = self.lookup_path(parent)?;
-            if !parent_node.is_dir {
-                return Err(KernelError::NotDirectory);
-            }
-            let parent_raw = self.directory_entry_at(parent_node.entry)?;
-            if parent_raw[11] & ATTR_READ_ONLY != 0 {
-                return Err(KernelError::PermissionDenied);
-            }
-            parent_node.start
-        };
-        let mut short = [0u8; 11];
-        encode_short_name(name.as_bytes(), &mut short)?;
-        Ok((parent_cluster, short))
-    }
-
     fn parent_and_component(&mut self, path: &str) -> Result<(u32, [u8; MAX_NAME], u8)> {
         if !path.starts_with('/') || path == "/" || path.len() > crate::fs::vfs::MAX_PATH {
             return Err(KernelError::InvalidArgument);
@@ -1014,26 +988,6 @@ fn encode_short_name(path: &[u8], output: &mut [u8]) -> Result<()> {
         *dst = ascii_upper(*src);
     }
     Ok(())
-}
-
-fn short_name_to_path(short: &[u8; 11]) -> [u8; 12] {
-    let mut path = [0u8; 12];
-    let base_end = short[..8]
-        .iter()
-        .rposition(|b| *b != b' ')
-        .map_or(0, |i| i + 1);
-    let ext_end = short[8..]
-        .iter()
-        .rposition(|b| *b != b' ')
-        .map_or(0, |i| i + 1);
-    path[..base_end].copy_from_slice(&short[..base_end]);
-    let mut len = base_end;
-    if ext_end != 0 {
-        path[len] = b'.';
-        len += 1;
-        path[len..len + ext_end].copy_from_slice(&short[8..8 + ext_end]);
-    }
-    path
 }
 
 fn short_name_eq(raw: &[u8; 32], path: &[u8]) -> bool {
@@ -1261,10 +1215,8 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         for id in old_lfn_ids.iter().take(old_lfn_count) {
             self.mark_entry_deleted(*id)?;
         }
-        if let Err(error) = self.mark_entry_deleted(source.entry) {
-            // Keep the newly published entry; it is the surviving namespace link.
-            return Err(error);
-        }
+        // If this write fails, the destination remains the surviving namespace link.
+        self.mark_entry_deleted(source.entry)?;
         Ok(())
     }
 
