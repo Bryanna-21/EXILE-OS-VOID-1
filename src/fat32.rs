@@ -406,6 +406,26 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(())
     }
 
+    fn free_chain(&mut self, first: u32) -> Result<()> {
+        if first == 0 {
+            return Ok(());
+        }
+        let mut current = first;
+        let mut traversed = 0u32;
+        loop {
+            if !self.cluster_valid(current) || traversed >= self.geometry.cluster_count {
+                return Err(KernelError::Corrupt);
+            }
+            let next = self.next_cluster(current)?;
+            self.set_fat_entry(current, 0)?;
+            traversed += 1;
+            match next {
+                Some(value) => current = value,
+                None => return Ok(()),
+            }
+        }
+    }
+
     fn directory_entry_at(&mut self, id: u64) -> Result<[u8; 32]> {
         let sector_no = id / 16;
         let slot = (id % 16) as usize;
@@ -777,8 +797,24 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         Ok(input.len())
     }
 
-    fn truncate(&mut self, _node: &mut Node) -> Result<()> {
-        Err(KernelError::Unsupported)
+    fn truncate(&mut self, node: &mut Node) -> Result<()> {
+        if node.is_dir {
+            return Err(KernelError::IsDirectory);
+        }
+        let mut raw = self.directory_entry_at(node.entry)?;
+        if raw[11] & ATTR_READ_ONLY != 0 {
+            return Err(KernelError::PermissionDenied);
+        }
+        let old_first = node.start;
+        raw[20..22].fill(0);
+        raw[26..28].fill(0);
+        raw[28..32].fill(0);
+        // Detach the file before releasing clusters. A failure while freeing can
+        // leak space, but cannot leave the directory pointing at a freed chain.
+        self.write_directory_entry(node.entry, &raw)?;
+        node.start = 0;
+        node.size = 0;
+        self.free_chain(old_first)
     }
 
     fn next_entry(&mut self, node: &Node, cursor: &mut u32) -> Result<Option<DirEntry>> {
@@ -977,6 +1013,28 @@ mod tests {
         mounted_disk.read(544, &mut fat_b).unwrap();
         assert_eq!(&fat_a[8..12], &4u32.to_le_bytes());
         assert_eq!(&fat_b[8..12], &4u32.to_le_bytes());
+    }
+
+    #[test]
+    fn truncates_file_and_releases_every_fat_copy() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut node = fs.lookup("/HELLO.TXT").unwrap();
+        fs.truncate(&mut node).unwrap();
+        assert_eq!(node.start, 0);
+        assert_eq!(node.size, 0);
+        let disk = fs.into_device();
+        let mut mounted = Fat32::mount(disk).unwrap();
+        let node = mounted.lookup("/HELLO.TXT").unwrap();
+        assert_eq!(node.size, 0);
+        let mut output = [0u8; 8];
+        assert_eq!(mounted.read(&node, 0, &mut output).unwrap(), 0);
+        let mut disk = mounted.into_device();
+        let mut first = [0u8; SECTOR];
+        let mut second = [0u8; SECTOR];
+        disk.read(32, &mut first).unwrap();
+        disk.read(544, &mut second).unwrap();
+        assert_eq!(&first[12..16], &[0; 4]);
+        assert_eq!(&second[12..16], &[0; 4]);
     }
 
     #[test]
