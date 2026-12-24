@@ -621,9 +621,13 @@ impl<D: BlockDevice> Fat32<D> {
             self.geometry.root_cluster
         } else {
             let parent_node = self.lookup_path(parent)?;
-            if !parent_node.is_dir { return Err(KernelError::NotDirectory); }
+            if !parent_node.is_dir {
+                return Err(KernelError::NotDirectory);
+            }
             let parent_raw = self.directory_entry_at(parent_node.entry)?;
-            if parent_raw[11] & ATTR_READ_ONLY != 0 { return Err(KernelError::PermissionDenied); }
+            if parent_raw[11] & ATTR_READ_ONLY != 0 {
+                return Err(KernelError::PermissionDenied);
+            }
             parent_node.start
         };
         let mut short = [0u8; 11];
@@ -974,7 +978,9 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
             }
         }
         let mut raw = self.directory_entry_at(source.entry)?;
-        if raw[11] & ATTR_READ_ONLY != 0 { return Err(KernelError::PermissionDenied); }
+        if raw[11] & ATTR_READ_ONLY != 0 {
+            return Err(KernelError::PermissionDenied);
+        }
         raw[..11].copy_from_slice(&target_short);
         self.write_directory_entry(source.entry, &raw)
     }
