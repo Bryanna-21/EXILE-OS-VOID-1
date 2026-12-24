@@ -122,7 +122,7 @@ impl<D: BlockDevice> Fat32<D> {
             return Err(KernelError::Corrupt);
         }
         let clusters = (total - data_rel) / u64::from(spc);
-        if clusters < 65_525 || clusters > 0x0fff_fff5 {
+        if !(65_525..=0x0fff_fff5).contains(&clusters) {
             return Err(KernelError::BadFormat);
         }
         let fat_entries = u64::from(fat32)
@@ -419,9 +419,7 @@ fn render_short_name(raw: &[u8; 32]) -> Result<([u8; MAX_NAME], u8)> {
         return Err(KernelError::Corrupt);
     }
     let mut name = [0u8; MAX_NAME];
-    for i in 0..base_end {
-        name[i] = raw[i];
-    }
+    name[..base_end].copy_from_slice(&raw[..base_end]);
     if ext_end > 0 {
         name[base_end] = b'.';
         for i in 0..ext_end {
