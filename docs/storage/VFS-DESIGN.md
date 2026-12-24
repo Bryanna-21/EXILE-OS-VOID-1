@@ -15,6 +15,6 @@ The kernel-backed VFS descriptor table now dispatches through a mounted filesyst
 
 ## Deferred until filesystem and kernel contracts exist
 
-Still deferred: inode/dentry caches, nested mount namespaces, permissions, mount lifecycle callbacks, and per-process namespace isolation. FAT32 currently supports root-only 8.3 lookup/iteration, reads, and in-place writes bounded by the existing file size; allocation, creation, unlink, rename, mkdir/rmdir, long names, and nested directories remain unsupported. NebulaFS v1 retains its bounded root-directory create/read/write behavior.
+Still deferred: inode/dentry caches, nested mount namespaces, mount lifecycle callbacks, and per-process namespace isolation. FAT32 supports traversal of existing directory trees with 8.3 names, regular-file creation, read/write/growth, truncation, and directory-chain extension. Directory creation/removal, unlink/rename, VFAT long names, journaling, and sparse files remain unsupported. FAT32 host tests cover metadata persistence and mirrored FAT updates; QEMU exercises the userspace file-syscall round trip on AArch64 and ARMv7-A. NebulaFS v1 retains its bounded root-directory create/read/write behavior.
 
 These must be added with a real filesystem vtable and a kernel resource-handle ABI. The implementation must not translate arbitrary userspace pointers directly into kernel block I/O.
