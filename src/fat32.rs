@@ -378,7 +378,9 @@ impl<D: BlockDevice> Fat32<D> {
             } else {
                 index
             };
-            let base = self.geometry.fat_start
+            let base = self
+                .geometry
+                .fat_start
                 .checked_add(u64::from(copy) * u64::from(self.geometry.fat_sectors))
                 .ok_or(KernelError::Corrupt)?;
             let sector = base.checked_add(sector_index).ok_or(KernelError::Corrupt)?;
@@ -391,8 +393,7 @@ impl<D: BlockDevice> Fat32<D> {
             );
             originals[written] = block;
             sectors[written] = sector;
-            block[offset..offset + 4]
-                .copy_from_slice(&((old & 0xf000_0000) | value).to_le_bytes());
+            block[offset..offset + 4].copy_from_slice(&((old & 0xf000_0000) | value).to_le_bytes());
             if let Err(error) = self.device.write(sector, &block) {
                 // A one-shot I/O failure can often be recovered immediately.
                 // Never hide the original write error if rollback also fails.
