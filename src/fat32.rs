@@ -412,11 +412,14 @@ impl<D: BlockDevice> Fat32<D> {
         if needed == 0 {
             return Ok(());
         }
+        if needed > self.geometry.cluster_count {
+            return Err(KernelError::NoSpace);
+        }
         if *first == 0 {
             *first = self.allocate_cluster()?;
         }
-        if !self.cluster_valid(*first) || needed > self.geometry.cluster_count {
-            return Err(KernelError::NoSpace);
+        if !self.cluster_valid(*first) {
+            return Err(KernelError::Corrupt);
         }
         self.validate_chain_prefix(*first, needed)?;
         let mut current = *first;
@@ -792,6 +795,9 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         if node.is_dir {
             return Err(KernelError::IsDirectory);
         }
+        if offset > node.size {
+            return Err(KernelError::InvalidArgument);
+        }
         let end = offset
             .checked_add(u32::try_from(input.len()).map_err(|_| KernelError::NoSpace)?)
             .ok_or(KernelError::NoSpace)?;
@@ -1064,6 +1070,27 @@ mod tests {
         disk.read(544, &mut second).unwrap();
         assert_eq!(&first[12..16], &[0; 4]);
         assert_eq!(&second[12..16], &[0; 4]);
+    }
+
+    #[test]
+    fn rejects_sparse_writes_and_oversized_growth_without_allocating() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut node = fs.create("/EMPTY.BIN").unwrap();
+        assert_eq!(
+            fs.write(&mut node, 1, b"x"),
+            Err(KernelError::InvalidArgument)
+        );
+        assert_eq!(
+            fs.write(&mut node, u32::MAX - 1, b"x"),
+            Err(KernelError::NoSpace)
+        );
+        let mut disk = fs.into_device();
+        let mut first = [0u8; SECTOR];
+        let mut second = [0u8; SECTOR];
+        disk.read(32, &mut first).unwrap();
+        disk.read(544, &mut second).unwrap();
+        assert_eq!(&first[16..20], &[0; 4]);
+        assert_eq!(&second[16..20], &[0; 4]);
     }
 
     #[test]
