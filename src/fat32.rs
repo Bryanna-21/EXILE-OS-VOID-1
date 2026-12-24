@@ -3,7 +3,8 @@
 //! K6.6 adds directory traversal, file creation/growth, and mirrored FAT
 //! allocation. K6.7 adds directory operations; K6.8–K6.10 add bounded VFAT
 //! long-name support; K6.11 adds rename and regular-file moves. K6.12 adds
-//! best-effort rollback for reported partial mirrored-FAT write failures. No
+//! best-effort rollback for reported partial mirrored-FAT write failures; K6.13
+//! validates and maintains advisory FSInfo hints. No
 //! journaling or crash-atomic metadata guarantee is provided.
 use crate::drivers::storage::{BlockDevice, SECTOR};
 use crate::error::{KernelError, Result};
@@ -174,7 +175,7 @@ impl<D: BlockDevice> Fat32<D> {
             sectors_per_cluster: spc,
             cluster_count: clusters as u32,
             root_cluster: root,
-            fsinfo_sector: if fsinfo_raw == u16::MAX {
+            fsinfo_sector: if fsinfo_raw == 0 || fsinfo_raw == u16::MAX {
                 None
             } else if fsinfo_raw < reserved as u16 {
                 Some(fsinfo_raw)
@@ -1498,6 +1499,7 @@ mod tests {
         b[36..40].copy_from_slice(&(FAT_SECTORS as u32).to_le_bytes());
         b[42..44].copy_from_slice(&0u16.to_le_bytes());
         b[44..48].copy_from_slice(&2u32.to_le_bytes());
+        b[48..50].copy_from_slice(&u16::MAX.to_le_bytes());
         b[510..512].copy_from_slice(&MBR_SIGNATURE);
         let fat = RESERVED;
         disk.sectors[fat][0..4].copy_from_slice(&0x0fff_fff8u32.to_le_bytes());
@@ -1515,6 +1517,61 @@ mod tests {
         disk.sectors[data_start][28..32].copy_from_slice(&5u32.to_le_bytes());
         disk.sectors[data_start + 1][..5].copy_from_slice(b"hello");
         disk
+    }
+
+    fn enable_fsinfo(disk: &mut MemDisk, free_count: u32, next_free: u32) {
+        disk.sectors[0][48..50].copy_from_slice(&1u16.to_le_bytes());
+        let info = &mut disk.sectors[1];
+        info[0..4].copy_from_slice(&FSINFO_LEAD_SIGNATURE.to_le_bytes());
+        info[484..488].copy_from_slice(&FSINFO_STRUCT_SIGNATURE.to_le_bytes());
+        info[488..492].copy_from_slice(&free_count.to_le_bytes());
+        info[492..496].copy_from_slice(&next_free.to_le_bytes());
+        info[508..512].copy_from_slice(&FSINFO_TRAIL_SIGNATURE.to_le_bytes());
+    }
+
+    #[test]
+    fn valid_fsinfo_hints_guide_allocation_and_are_persisted() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_522, 5);
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.allocation_hint, 5);
+        let allocated = fs.allocate_cluster().unwrap();
+        assert_eq!(allocated, 5);
+        assert_eq!(fs.fsinfo_free_count, Some(65_521));
+        let mut disk = fs.into_device();
+        let mut info = [0u8; SECTOR];
+        disk.read(1, &mut info).unwrap();
+        assert_eq!(u32::from_le_bytes(info[488..492].try_into().unwrap()), 65_521);
+        assert_eq!(u32::from_le_bytes(info[492..496].try_into().unwrap()), 6);
+        assert_eq!(u32::from_le_bytes(info[0..4].try_into().unwrap()), FSINFO_LEAD_SIGNATURE);
+    }
+
+    #[test]
+    fn freeing_a_chain_increments_valid_fsinfo_free_count() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_522, 5);
+        let mut fs = Fat32::mount(disk).unwrap();
+        let allocated = fs.allocate_cluster().unwrap();
+        assert_eq!(fs.fsinfo_free_count, Some(65_521));
+        fs.free_chain(allocated).unwrap();
+        assert_eq!(fs.fsinfo_free_count, Some(65_522));
+        let mut disk = fs.into_device();
+        let mut info = [0u8; SECTOR];
+        disk.read(1, &mut info).unwrap();
+        assert_eq!(u32::from_le_bytes(info[488..492].try_into().unwrap()), 65_522);
+        assert_eq!(u32::from_le_bytes(info[492..496].try_into().unwrap()), allocated);
+    }
+
+    #[test]
+    fn invalid_fsinfo_signatures_disable_hints_without_blocking_mount() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_522, 5);
+        disk.sectors[1][484] ^= 0xff;
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.fsinfo_free_count, None);
+        assert_eq!(fs.allocation_hint, 2);
+        let allocated = fs.allocate_cluster().unwrap();
+        assert_eq!(allocated, 4);
     }
 
     #[test]
