@@ -165,6 +165,15 @@ impl DeadlineQueue {
         self.entries.iter().flatten().map(|d| d.at_ns).min()
     }
 
+    pub fn next_callback_deadline(&self) -> Option<u64> {
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|deadline| deadline.handler.is_some())
+            .map(|deadline| deadline.at_ns)
+            .min()
+    }
+
     pub fn pop_expired(&mut self, now_ns: u64) -> Option<(TimerId, u64)> {
         let (slot, deadline) = self
             .entries
