@@ -1,9 +1,10 @@
 //! Bounded FAT32 reader/writer for the shared VFS contract.
 //!
-//! K6.6 adds directory traversal, short-name file creation, mirrored FAT
-//! allocation, and file growth. K6.7 adds mkdir/rmdir, unlink, and same-directory
-//! rename. VFAT long names, cross-directory moves, journaling, and crash-atomic
-//! metadata updates remain unsupported.
+//! K6.6 adds directory traversal, file creation/growth, and mirrored FAT
+//! allocation. K6.7 adds directory operations; K6.8–K6.10 add bounded VFAT
+//! long-name support; K6.11 adds rename and regular-file moves. K6.12 adds
+//! best-effort rollback for reported partial mirrored-FAT write failures. No
+//! journaling or crash-atomic metadata guarantee is provided.
 use crate::drivers::storage::{BlockDevice, SECTOR};
 use crate::error::{KernelError, Result};
 use crate::fat32_lfn;
