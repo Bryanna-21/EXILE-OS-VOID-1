@@ -630,10 +630,14 @@ impl<D: SectorDevice> NebulaVfs<D> {
         device.read(0, &mut first)?;
         if &first[..8] == MAGIC {
             let fs = NebulaFs::mount(StorageAdapter(device)).map_err(map_fs_error)?;
-            Ok(Self { inner: MountedVfs::Nebula(vfs::Vfs::new(fs)) })
+            Ok(Self {
+                inner: MountedVfs::Nebula(vfs::Vfs::new(fs)),
+            })
         } else {
             let fs = crate::fat32::Fat32::mount(device)?;
-            Ok(Self { inner: MountedVfs::Fat32(vfs::Vfs::new(fs)) })
+            Ok(Self {
+                inner: MountedVfs::Fat32(vfs::Vfs::new(fs)),
+            })
         }
     }
 
