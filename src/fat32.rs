@@ -62,6 +62,12 @@ impl<D: BlockDevice> Fat32<D> {
             }
         }
         let (start, limit) = candidate.unwrap_or((0, device.sector_count()));
+        #[cfg(test)]
+        eprintln!(
+            "mount start={start} limit={limit} sectors={} has_mbr={has_mbr} candidate={candidate:?} types={:02x?}",
+            device.sector_count(),
+            [sector[450], sector[466], sector[482], sector[498]]
+        );
         let geometry = Self::parse_geometry(&mut device, start, limit)?;
         Ok(Self { device, geometry })
     }
