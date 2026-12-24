@@ -11,10 +11,10 @@ The initial VFS core is bounded and allocation-free:
 - Resolution selects the longest mount prefix and checks path-component boundaries (/data does not match /database).
 - Mount and unmount operations reject duplicates and unknown mount points.
 
-The registry maps a mount path to a filesystem identifier. It does not yet dispatch file operations. There is no kernel-backed file descriptor or handle ABI to use for such dispatch.
+The kernel-backed VFS descriptor table now dispatches through a mounted filesystem implementation. K6.5 mounts NebulaFS v1 or FAT32 by on-disk signature/partition metadata and exposes the selected backend through the same process-owned file descriptor syscalls.
 
 ## Deferred until filesystem and kernel contracts exist
 
-The following are not implemented: inode/dentry caches, file open/close, read/write/seek, metadata, create/unlink/rename, mkdir/rmdir, directory iteration, permissions, mount lifecycle callbacks, and per-process namespace isolation.
+Still deferred: inode/dentry caches, nested mount namespaces, permissions, mount lifecycle callbacks, and per-process namespace isolation. FAT32 currently supports root-only 8.3 lookup/iteration, reads, and in-place writes bounded by the existing file size; allocation, creation, unlink, rename, mkdir/rmdir, long names, and nested directories remain unsupported. NebulaFS v1 retains its bounded root-directory create/read/write behavior.
 
 These must be added with a real filesystem vtable and a kernel resource-handle ABI. The implementation must not translate arbitrary userspace pointers directly into kernel block I/O.
