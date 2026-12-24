@@ -1711,8 +1711,10 @@ mod tests {
         disk.sectors[data_start][11] |= ATTR_READ_ONLY;
         let mut fs = Fat32::mount(disk).unwrap();
         assert_eq!(fs.create("/HELLO.TXT"), Err(KernelError::AlreadyExists));
+        // Multiple dots are valid in a VFAT long name; use a forbidden FAT
+        // character to verify invalid path components are still rejected.
         assert_eq!(
-            fs.create("/TOO.LONG.NAME"),
+            fs.create("/BAD:NAME.TXT"),
             Err(KernelError::InvalidArgument)
         );
         let mut node = fs.lookup("/hello.txt").unwrap();
