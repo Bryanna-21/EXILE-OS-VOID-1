@@ -709,6 +709,34 @@ impl<D: SectorDevice> NebulaVfs<D> {
         }
     }
 
+    pub fn mkdir(&mut self, path: &str) -> crate::error::Result<vfs::Node> {
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.mkdir(path),
+            MountedVfs::Fat32(vfs) => vfs.mkdir(path),
+        }
+    }
+
+    pub fn unlink(&mut self, path: &str) -> crate::error::Result<()> {
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.unlink(path),
+            MountedVfs::Fat32(vfs) => vfs.unlink(path),
+        }
+    }
+
+    pub fn rmdir(&mut self, path: &str) -> crate::error::Result<()> {
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.rmdir(path),
+            MountedVfs::Fat32(vfs) => vfs.rmdir(path),
+        }
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> crate::error::Result<()> {
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.rename(from, to),
+            MountedVfs::Fat32(vfs) => vfs.rename(from, to),
+        }
+    }
+
     pub fn sync(&mut self) -> crate::error::Result<()> {
         match &mut self.inner {
             MountedVfs::Nebula(vfs) => vfs.sync(),

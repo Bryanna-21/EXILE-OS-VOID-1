@@ -49,6 +49,17 @@ The journal requires a sector size greater than 16 bytes and two consecutive sec
 
 ## Limitations
 
-- FAT32 is not yet a complete general-purpose filesystem: VFAT names, directory creation/removal, unlink/rename, journaling, and FSInfo maintenance remain deferred.
+- FAT32 is not yet a complete general-purpose filesystem: VFAT long names, cross-directory moves, journaling, and FSInfo maintenance remain deferred.
 - Neither filesystem provides encryption, wear leveling, or bad-block management.
 - A memory fixture proves algorithmic behavior only; it is not physical-device persistence verification.
+
+
+### K6.7 FAT32 namespace operations
+
+K6.7 adds short 8.3-name directory creation, empty-directory removal, regular-file unlink,
+and same-directory rename. Removal detaches the directory entry before reclaiming its FAT
+chain; a metadata write failure can therefore leak allocated clusters rather than leave a
+live directory entry referencing freed clusters. Full chain validation is performed before
+freeing. Cross-directory moves, VFAT long-name records, journaling, and crash-atomic
+multi-sector updates remain unsupported. These operations do not alter the default boot
+path or automatically format media.
