@@ -698,8 +698,6 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         }
         let cluster_bytes = self.geometry.sectors_per_cluster.checked_mul(SECTOR as u32).ok_or(KernelError::Corrupt)?;
         let needed = end.checked_add(cluster_bytes - 1).ok_or(KernelError::NoSpace)? / cluster_bytes;
-        let mut first = node.start;
-        self.ensure_chain_capacity(&mut first, needed)?;
         let mut raw = self.directory_entry_at(node.entry)?;
         if raw[11] & ATTR_DIRECTORY != 0 {
             return Err(KernelError::IsDirectory);
@@ -707,6 +705,8 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         if raw[11] & ATTR_READ_ONLY != 0 {
             return Err(KernelError::PermissionDenied);
         }
+        let mut first = node.start;
+        self.ensure_chain_capacity(&mut first, needed)?;
         self.write_file_bytes(first, offset, input)?;
         raw[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
         raw[26..28].copy_from_slice(&(first as u16).to_le_bytes());
