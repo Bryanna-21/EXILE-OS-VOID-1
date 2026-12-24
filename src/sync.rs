@@ -221,7 +221,9 @@ pub struct LockOrderTracker {
 }
 
 impl Default for LockOrderTracker {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LockOrderTracker {
