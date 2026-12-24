@@ -2565,6 +2565,7 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
             }
             (ThreadState::Running, Ok(ProcessState::Runnable)) => Some(ProcessState::Running),
             (ThreadState::Sleeping(_), Ok(ProcessState::Running)) => Some(ProcessState::Blocked),
+            (ThreadState::Blocked, Ok(ProcessState::Running)) => Some(ProcessState::Blocked),
             (
                 ThreadState::Zombie,
                 Ok(ProcessState::Running | ProcessState::Runnable | ProcessState::Blocked),
@@ -2755,9 +2756,10 @@ fn wait_child_locked(parent_slot: usize, pid: u64) -> Option<u64> {
                     PROCESS_ACCOUNTED_TICKS[child] = 0;
                     return Some(result);
                 }
-                ThreadState::Ready | ThreadState::Running | ThreadState::Sleeping(_) => {
-                    return Some(0);
-                }
+                ThreadState::Ready
+                | ThreadState::Running
+                | ThreadState::Sleeping(_)
+                | ThreadState::Blocked => return Some(0),
                 _ => return None,
             }
         }
