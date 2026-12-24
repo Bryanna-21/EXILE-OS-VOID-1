@@ -38,9 +38,9 @@ This document describes implemented code and its remaining integration boundarie
 | src/ipc.rs | Fixed-capacity message queue | Parent/child policy in kernel; no general blocking channels |
 | src/handles.rs | Generational rights/owner/transfer/revoke table | Complete capability syscall integration remains |
 | src/virt.rs | PL011 and GICv2 MMIO, checked SPI operations | GICv3 unsupported; no generic driver framework |
-| src/virtio_blk.rs | VirtIO-MMIO v1 block sector read/write | Single request queue; QEMU sector-1 write/read-back passes on both architectures |
-| src/virtio.rs | VirtIO-MMIO transport discovery | Network/GPU/input are discovery only |
-| src/kernel.rs | Boot, address-space/process lifecycle, syscalls, frame ownership, GICv2 IRQ dispatch, timer programming, deadline service and deferred worker | Single CPU, bounded worker/queues, 100-Hz scheduler preemption |
+| src/virtio_blk.rs | VirtIO-MMIO v1 block sector read/write; bound through the K6 driver registry at boot | Serialized single request queue; static identity-mapped DMA buffers; no request queue or DMA mapper |
+| src/virtio.rs | VirtIO-MMIO transport discovery; discovered devices are registered with the K6 device registry | Network/GPU/input remain discovery-only |
+| src/drivers/framework.rs | Bounded driver/device registries, matching, generation-tagged handles, MMIO/IRQ resource claims and lifecycle transitions | Driver callbacks, DMA ownership and full hot-remove/recovery remain outstanding |\n| src/kernel.rs | Boot, address-space/process lifecycle, syscalls, frame ownership, K6 VirtIO block driver binding, GICv2 IRQ dispatch, timer programming, deadline service and deferred worker | Single CPU, bounded worker/queues, 100-Hz scheduler preemption |
 | src/arch/a64.rs | AArch64 trap, MMU, page-table operations, timer and PSCI | GICv3 platform support and SMP remain disabled |
 | src/arch/a32.rs | ARMv7 trap, short-descriptor MMU, page-table operations, timer and PSCI | GICv3 platform support and SMP remain disabled |
 
