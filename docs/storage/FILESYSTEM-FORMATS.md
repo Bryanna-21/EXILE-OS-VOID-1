@@ -26,8 +26,8 @@ The supported namespace remains deliberately bounded:
 - Existing directories can be traversed, but directory creation/removal and file unlink/rename are not implemented.
 - Sparse-file semantics are not implemented; VFS seeks remain bounded to the current file size.
 - File writes are synchronous sector read-modify-write operations. There is no journal, copy-on-write metadata transaction, or crash-atomic guarantee across FAT copies and directory entries.
-- Mirrored-FAT mode is required; volumes selecting a single active FAT are rejected. The first FAT copy is authoritative for allocation decisions. Allocation/link updates write the primary copy first; frees update secondary copies first and the primary last, preferring a leak over accidental reuse after a partial write failure. Divergent copies are not repaired.
-- FSInfo free-count and next-free hints are not updated.
+- Mirrored-FAT mode is required; volumes selecting a single active FAT are rejected. The first FAT copy is authoritative for allocation decisions. Allocation/link updates write the primary copy first; frees update secondary copies first and the primary last, preferring a leak over accidental reuse after a partial write failure. Divergent copies are reported by an explicit read-only inspection; an explicit primary-to-secondary repair primitive exists, but mount never repairs mirrors.
+- FSInfo free-count and next-free hints are advisory and maintained best-effort; the FAT remains authoritative.
 - Device flush capability depends on the underlying block driver; the current VirtIO transport reports flush as unsupported.
 
 Unsupported operations return an error rather than silently changing filesystem structure. A blank, unrecognized, or malformed medium is left unchanged. FAT32 support does not replace or reformat NebulaFS volumes.
@@ -157,3 +157,18 @@ when the device remains writable after reporting an error.
 K6.16 adds an allocation-free, read-only scan of both mirrored FAT copies. The report includes the number of sectors compared, the number of differing sectors, and the first differing sector index. The scan compares complete sectors and never changes the medium. Single-FAT volumes return `Unsupported` for mirror operations.
 
 An explicit primary-to-secondary repair method is available to a caller that has reviewed the inspection result and deliberately chosen the primary copy as the source. It performs a full read-only comparison before writing, then rereads and copies only differing sectors. Later reads or writes can still fail after earlier sectors have been copied. Mount never invokes inspection or repair and never silently reconciles mirrors. This operation is destructive to secondary-only information and is not atomic: write failure or power loss can leave a partially repaired mirror. The method does not establish that the primary FAT is semantically correct, does not journal changes, and does not provide a durability guarantee. A successful return reports sectors examined and sectors written; callers should run inspection again to verify equality.
+
+
+### K6.17 — read-only primary FAT table audit
+
+K6.17 adds a bounded-memory scan of every data-cluster entry in the primary FAT.
+The report classifies entries as free, valid next-cluster links, end-of-chain,
+bad-cluster markers, reserved values, or invalid out-of-range values. It also
+reports the first cluster with an invalid value. The scan reads one FAT sector
+at a time and does not modify the volume.
+
+This is an entry-level audit, not a complete filesystem checker. It does not
+walk directory trees, detect cycles or cross-linked chains, identify orphaned
+allocated clusters, reconcile mirrored FAT copies, or prove that either FAT is
+the correct source of truth. Run mirror inspection separately. No automatic
+repair is performed.
