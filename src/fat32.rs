@@ -1047,7 +1047,10 @@ mod tests {
         disk.sectors[data_start][11] |= ATTR_READ_ONLY;
         let mut fs = Fat32::mount(disk).unwrap();
         assert_eq!(fs.create("/HELLO.TXT"), Err(KernelError::AlreadyExists));
-        assert_eq!(fs.create("/TOO.LONG.NAME"), Err(KernelError::InvalidArgument));
+        assert_eq!(
+            fs.create("/TOO.LONG.NAME"),
+            Err(KernelError::InvalidArgument)
+        );
         let mut node = fs.lookup("/hello.txt").unwrap();
         assert_eq!(
             fs.write(&mut node, 0, b"blocked"),
