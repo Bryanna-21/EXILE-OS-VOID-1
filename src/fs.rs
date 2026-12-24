@@ -379,3 +379,6 @@ mod tests {
         assert!(matches!(NebulaFs::mount(d), Err(FsError::NotFormatted)));
     }
 }
+
+// The mounted-filesystem descriptor layer is separate from NebulaFS v1.
+pub mod vfs;
