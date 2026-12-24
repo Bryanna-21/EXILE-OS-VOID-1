@@ -404,17 +404,15 @@ mod tests {
         let handle = registry.discover(1, 1, resources(0x1000, 40)).unwrap();
         assert_eq!(registry.bind(handle), Err(DriverError::NoDriver));
         assert_eq!(registry.snapshot(handle).unwrap().state, DeviceState::Discovered);
-        for index in 0..MAX_DRIVERS {
-            let mut r = DriverRegistry::new();
-            for slot in 0..MAX_DRIVERS {
-                r.register_driver(DriverDescriptor::new(
-                    match slot { 0 => "d0", 1 => "d1", 2 => "d2", 3 => "d3", 4 => "d4", 5 => "d5", 6 => "d6", _ => "d7" },
-                    None,
-                    slot as u32 + 1,
-                )).unwrap();
-            }
-            assert_eq!(r.register_driver(DriverDescriptor::new("overflow", None, 99)), Err(DriverError::Full));
-            break;
+        let mut full = DriverRegistry::new();
+        let names = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"];
+        for (slot, name) in names.iter().enumerate() {
+            full.register_driver(DriverDescriptor::new(name, None, slot as u32 + 1))
+                .unwrap();
         }
+        assert_eq!(
+            full.register_driver(DriverDescriptor::new("overflow", None, 99)),
+            Err(DriverError::Full)
+        );
     }
 }
