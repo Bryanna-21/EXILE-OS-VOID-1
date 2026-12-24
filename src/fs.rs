@@ -607,27 +607,41 @@ impl<D: SectorDevice> FileSystem for NebulaFs<StorageAdapter<D>> {
 }
 
 /// A VFS mounted on the repository's bounded NebulaFS v1 format.
+enum MountedVfs<D: SectorDevice> {
+    Nebula(vfs::Vfs<NebulaFs<StorageAdapter<D>>>),
+    Fat32(vfs::Vfs<crate::fat32::Fat32<D>>),
+}
+
 pub struct NebulaVfs<D: SectorDevice> {
-    inner: vfs::Vfs<NebulaFs<StorageAdapter<D>>>,
+    inner: MountedVfs<D>,
 }
 
 impl<D: SectorDevice> NebulaVfs<D> {
     pub fn format(device: D) -> crate::error::Result<Self> {
         let fs = NebulaFs::format(StorageAdapter(device)).map_err(map_fs_error)?;
         Ok(Self {
-            inner: vfs::Vfs::new(fs),
+            inner: MountedVfs::Nebula(vfs::Vfs::new(fs)),
         })
     }
 
-    pub fn mount(device: D) -> crate::error::Result<Self> {
-        let fs = NebulaFs::mount(StorageAdapter(device)).map_err(map_fs_error)?;
-        Ok(Self {
-            inner: vfs::Vfs::new(fs),
-        })
+    /// Detect and mount NebulaFS v1 or FAT32 without modifying the medium.
+    pub fn mount(mut device: D) -> crate::error::Result<Self> {
+        let mut first = [0u8; SECTOR];
+        device.read(0, &mut first)?;
+        if &first[..8] == MAGIC {
+            let fs = NebulaFs::mount(StorageAdapter(device)).map_err(map_fs_error)?;
+            Ok(Self { inner: MountedVfs::Nebula(vfs::Vfs::new(fs)) })
+        } else {
+            let fs = crate::fat32::Fat32::mount(device)?;
+            Ok(Self { inner: MountedVfs::Fat32(vfs::Vfs::new(fs)) })
+        }
     }
 
     pub fn open(&mut self, owner: usize, path: &str, flags: u32) -> crate::error::Result<usize> {
-        self.inner.open(owner, path, flags)
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.open(owner, path, flags),
+            MountedVfs::Fat32(vfs) => vfs.open(owner, path, flags),
+        }
     }
 
     pub fn read(
@@ -636,15 +650,24 @@ impl<D: SectorDevice> NebulaVfs<D> {
         fd: usize,
         output: &mut [u8],
     ) -> crate::error::Result<usize> {
-        self.inner.read(owner, fd, output)
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.read(owner, fd, output),
+            MountedVfs::Fat32(vfs) => vfs.read(owner, fd, output),
+        }
     }
 
     pub fn write(&mut self, owner: usize, fd: usize, input: &[u8]) -> crate::error::Result<usize> {
-        self.inner.write(owner, fd, input)
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.write(owner, fd, input),
+            MountedVfs::Fat32(vfs) => vfs.write(owner, fd, input),
+        }
     }
 
     pub fn seek(&mut self, owner: usize, fd: usize, offset: u32) -> crate::error::Result<u32> {
-        self.inner.seek(owner, fd, offset)
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.seek(owner, fd, offset),
+            MountedVfs::Fat32(vfs) => vfs.seek(owner, fd, offset),
+        }
     }
 
     pub fn read_dir(
@@ -652,27 +675,41 @@ impl<D: SectorDevice> NebulaVfs<D> {
         owner: usize,
         fd: usize,
     ) -> crate::error::Result<Option<vfs::DirEntry>> {
-        self.inner.read_dir(owner, fd)
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.read_dir(owner, fd),
+            MountedVfs::Fat32(vfs) => vfs.read_dir(owner, fd),
+        }
     }
 
     /// Descriptor close is not a durability barrier. Writes are synchronous; this
     /// transport does not implement the optional block-cache flush feature.
     pub fn close(&mut self, owner: usize, fd: usize) -> crate::error::Result<()> {
-        match self.inner.close(owner, fd) {
+        let result = match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.close(owner, fd),
+            MountedVfs::Fat32(vfs) => vfs.close(owner, fd),
+        };
+        match result {
             Err(KernelError::Unsupported) => Ok(()),
             result => result,
         }
     }
 
     pub fn close_owner(&mut self, owner: usize) -> crate::error::Result<()> {
-        match self.inner.close_owner(owner) {
+        let result = match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.close_owner(owner),
+            MountedVfs::Fat32(vfs) => vfs.close_owner(owner),
+        };
+        match result {
             Err(KernelError::Unsupported) => Ok(()),
             result => result,
         }
     }
 
     pub fn sync(&mut self) -> crate::error::Result<()> {
-        self.inner.sync()
+        match &mut self.inner {
+            MountedVfs::Nebula(vfs) => vfs.sync(),
+            MountedVfs::Fat32(vfs) => vfs.sync(),
+        }
     }
 }
 
