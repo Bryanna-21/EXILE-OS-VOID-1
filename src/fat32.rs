@@ -1030,7 +1030,7 @@ mod tests {
             disk.sectors[data_start][start..start + 11].copy_from_slice(b"FILLER     ");
             disk.sectors[data_start][start + 11] = 0x20;
             disk.sectors[data_start][start..start + 8]
-                .copy_from_slice(format!("F{:07}", slot).as_bytes());
+                .copy_from_slice(format!("F{slot:07}").as_bytes());
         }
         let mut fs = Fat32::mount(disk).unwrap();
         let node = fs.create("/AFTER.BIN").unwrap();
