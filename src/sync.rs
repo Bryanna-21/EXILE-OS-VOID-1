@@ -19,7 +19,10 @@ impl ThreadKey {
         if slot == 0 || slot >= MAX_THREAD_SLOTS || generation == 0 {
             None
         } else {
-            Some(Self { slot: slot as u16, generation })
+            Some(Self {
+                slot: slot as u16,
+                generation,
+            })
         }
     }
 }
@@ -39,17 +42,28 @@ pub struct WaitQueue {
 }
 
 impl Default for WaitQueue {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WaitQueue {
     pub const fn new() -> Self {
-        Self { entries: [None; MAX_WAITERS], len: 0 }
+        Self {
+            entries: [None; MAX_WAITERS],
+            len: 0,
+        }
     }
 
-    pub const fn len(&self) -> usize { self.len }
-    pub const fn is_empty(&self) -> bool { self.len == 0 }
-    pub const fn is_full(&self) -> bool { self.len == MAX_WAITERS }
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub const fn is_full(&self) -> bool {
+        self.len == MAX_WAITERS
+    }
 
     pub fn enqueue(&mut self, key: ThreadKey) -> Result<(), WaitError> {
         if key.slot == 0 || key.slot as usize >= MAX_THREAD_SLOTS || key.generation == 0 {
@@ -58,7 +72,9 @@ impl WaitQueue {
         if self.entries[..self.len].contains(&Some(key)) {
             return Err(WaitError::Duplicate);
         }
-        if self.len == MAX_WAITERS { return Err(WaitError::Full); }
+        if self.len == MAX_WAITERS {
+            return Err(WaitError::Full);
+        }
         self.entries[self.len] = Some(key);
         self.len += 1;
         Ok(())
@@ -66,7 +82,9 @@ impl WaitQueue {
 
     /// Remove and return the oldest waiter (FIFO).
     pub fn wake_one(&mut self) -> Option<ThreadKey> {
-        if self.len == 0 { return None; }
+        if self.len == 0 {
+            return None;
+        }
         let first = self.entries[0].take();
         for index in 1..self.len {
             self.entries[index - 1] = self.entries[index].take();
@@ -77,7 +95,10 @@ impl WaitQueue {
 
     /// Remove an exact generation-tagged waiter, e.g. during cancellation or exit.
     pub fn remove(&mut self, key: ThreadKey) -> Result<(), WaitError> {
-        let Some(index) = self.entries[..self.len].iter().position(|entry| *entry == Some(key)) else {
+        let Some(index) = self.entries[..self.len]
+            .iter()
+            .position(|entry| *entry == Some(key))
+        else {
             return Err(WaitError::NotFound);
         };
         for current in index + 1..self.len {
@@ -127,18 +148,27 @@ impl Default for KernelMutex {
 
 impl KernelMutex {
     pub const fn new() -> Self {
-        Self { owner: None, waiters: WaitQueue::new() }
+        Self {
+            owner: None,
+            waiters: WaitQueue::new(),
+        }
     }
 
-    pub const fn owner(&self) -> Option<ThreadKey> { self.owner }
-    pub const fn waiter_count(&self) -> usize { self.waiters.len() }
+    pub const fn owner(&self) -> Option<ThreadKey> {
+        self.owner
+    }
+    pub const fn waiter_count(&self) -> usize {
+        self.waiters.len()
+    }
 
     /// Acquire immediately or enqueue the caller for FIFO handoff.
     pub fn lock_or_wait(&mut self, caller: ThreadKey) -> Result<LockAttempt, MutexError> {
         if caller.slot == 0 || caller.slot as usize >= MAX_WAITERS || caller.generation == 0 {
             return Err(MutexError::InvalidThread);
         }
-        if self.owner == Some(caller) { return Err(MutexError::AlreadyOwner); }
+        if self.owner == Some(caller) {
+            return Err(MutexError::AlreadyOwner);
+        }
         if self.owner.is_none() {
             self.owner = Some(caller);
             return Ok(LockAttempt::Acquired);
@@ -153,7 +183,9 @@ impl KernelMutex {
 
     /// Release only for the current owner; ownership transfers before the waiter wakes.
     pub fn unlock(&mut self, caller: ThreadKey) -> Result<Option<ThreadKey>, MutexError> {
-        if self.owner != Some(caller) { return Err(MutexError::NotOwner); }
+        if self.owner != Some(caller) {
+            return Err(MutexError::NotOwner);
+        }
         let next = self.waiters.wake_one();
         self.owner = next;
         Ok(next)
@@ -192,16 +224,23 @@ impl Default for LockOrderTracker {
 
 impl LockOrderTracker {
     pub const fn new() -> Self {
-        Self { held: [None; MAX_LOCK_DEPTH], depth: 0 }
+        Self {
+            held: [None; MAX_LOCK_DEPTH],
+            depth: 0,
+        }
     }
 
-    pub const fn depth(&self) -> usize { self.depth }
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
 
     pub fn acquire(&mut self, rank: u16) -> Result<(), LockOrderError> {
         if self.held[..self.depth].contains(&Some(rank)) {
             return Err(LockOrderError::Recursive);
         }
-        if self.depth == MAX_LOCK_DEPTH { return Err(LockOrderError::Overflow); }
+        if self.depth == MAX_LOCK_DEPTH {
+            return Err(LockOrderError::Overflow);
+        }
         if self.depth > 0 && rank < self.held[self.depth - 1].unwrap_or(0) {
             return Err(LockOrderError::Inversion);
         }
@@ -211,7 +250,9 @@ impl LockOrderTracker {
     }
 
     pub fn release(&mut self, rank: u16) -> Result<(), LockOrderError> {
-        if self.depth == 0 { return Err(LockOrderError::NotHeld); }
+        if self.depth == 0 {
+            return Err(LockOrderError::NotHeld);
+        }
         if self.held[self.depth - 1] != Some(rank) {
             return Err(LockOrderError::Inversion);
         }
