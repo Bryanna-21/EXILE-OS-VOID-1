@@ -518,6 +518,7 @@ impl<D: BlockDevice> Fat32<D> {
                     self.fsinfo_free_count.and_then(|free| free.checked_sub(1));
                 if self.persist_fsinfo().is_err() {
                     self.fsinfo_free_count = None;
+                    let _ = self.persist_fsinfo();
                 }
                 return Ok(candidate);
             }
@@ -568,8 +569,19 @@ impl<D: BlockDevice> Fat32<D> {
             if !self.cluster_valid(current) || traversed >= self.geometry.cluster_count {
                 return Err(KernelError::Corrupt);
             }
-            let next = self.next_cluster(current)?;
-            self.set_fat_entry(current, 0)?;
+            let next = match self.next_cluster(current) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.fsinfo_free_count = None;
+                    let _ = self.persist_fsinfo();
+                    return Err(error);
+                }
+            };
+            if let Err(error) = self.set_fat_entry(current, 0) {
+                self.fsinfo_free_count = None;
+                let _ = self.persist_fsinfo();
+                return Err(error);
+            }
             traversed += 1;
             match next {
                 Some(value) => current = value,
@@ -582,6 +594,7 @@ impl<D: BlockDevice> Fat32<D> {
                         });
                     if self.persist_fsinfo().is_err() {
                         self.fsinfo_free_count = None;
+                        let _ = self.persist_fsinfo();
                     }
                     return Ok(());
                 }
