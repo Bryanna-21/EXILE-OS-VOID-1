@@ -349,6 +349,11 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     /// Update every FAT copy while preserving each entry's reserved high nibble.
+    /// Update every FAT copy while preserving each entry's reserved high nibble.
+    ///
+    /// If a later mirror write fails, restore already-written sectors in reverse
+    /// order. This is best-effort error rollback, not a power-loss transaction:
+    /// a failed rollback or sudden reset can still leave divergent FAT copies.
     fn set_fat_entry(&mut self, cluster: u32, value: u32) -> Result<()> {
         if !self.cluster_valid(cluster) || value > 0x0fff_ffff {
             return Err(KernelError::Corrupt);
@@ -361,19 +366,19 @@ impl<D: BlockDevice> Fat32<D> {
             return Err(KernelError::Corrupt);
         }
         let offset = (byte % SECTOR as u64) as usize;
-        // The first FAT is authoritative for allocation scans. For allocation
-        // and linking, update it first so a mirror failure cannot leave a newly
-        // allocated cluster looking free. For freeing, update mirrors first and
-        // the primary last so a partial failure leaks space rather than reuses it.
+        let mut sectors = [0u64; 2];
+        let mut originals = [[0u8; SECTOR]; 2];
+        let mut written = 0usize;
+
+        // Keep the primary-first allocation/link ordering and mirror-first
+        // freeing order: a partial free should leak rather than reuse a cluster.
         for index in 0..self.geometry.fat_count {
             let copy = if value == 0 {
                 self.geometry.fat_count - 1 - index
             } else {
                 index
             };
-            let base = self
-                .geometry
-                .fat_start
+            let base = self.geometry.fat_start
                 .checked_add(u64::from(copy) * u64::from(self.geometry.fat_sectors))
                 .ok_or(KernelError::Corrupt)?;
             let sector = base.checked_add(sector_index).ok_or(KernelError::Corrupt)?;
@@ -384,8 +389,20 @@ impl<D: BlockDevice> Fat32<D> {
                     .try_into()
                     .map_err(|_| KernelError::Corrupt)?,
             );
-            block[offset..offset + 4].copy_from_slice(&((old & 0xf000_0000) | value).to_le_bytes());
-            self.device.write(sector, &block)?;
+            originals[written] = block;
+            sectors[written] = sector;
+            block[offset..offset + 4]
+                .copy_from_slice(&((old & 0xf000_0000) | value).to_le_bytes());
+            if let Err(error) = self.device.write(sector, &block) {
+                // A one-shot I/O failure can often be recovered immediately.
+                // Never hide the original write error if rollback also fails.
+                while written > 0 {
+                    written -= 1;
+                    let _ = self.device.write(sectors[written], &originals[written]);
+                }
+                return Err(error);
+            }
+            written += 1;
         }
         Ok(())
     }
