@@ -79,7 +79,10 @@ impl<D: BlockDevice> Fat32<D> {
     fn parse_geometry(device: &mut D, start: u64, limit: u64) -> Result<Geometry> {
         let end = start.checked_add(limit).ok_or(KernelError::Corrupt)?;
         #[cfg(test)]
-        eprintln!("parse range start={start} limit={limit} end={end} sectors={}", device.sector_count());
+        eprintln!(
+            "parse range start={start} limit={limit} end={end} sectors={}",
+            device.sector_count()
+        );
         if limit == 0 || end > device.sector_count() {
             return Err(KernelError::Corrupt);
         }
