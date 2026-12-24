@@ -170,6 +170,10 @@ impl DeferredWorkQueue {
         self.len
     }
 
+    pub const fn remaining_capacity(&self) -> usize {
+        DEFERRED_CAPACITY - self.len
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -205,6 +209,29 @@ mod tests {
         assert_eq!(SEEN.load(Ordering::SeqCst), 42);
         table.unregister(42).unwrap();
         assert_eq!(table.dispatch(42), DispatchResult::Unhandled);
+    }
+
+    #[test]
+    fn deferred_capacity_tracks_wraparound_and_rejects_overflow() {
+        let mut queue = DeferredWorkQueue::new();
+        assert_eq!(queue.remaining_capacity(), DEFERRED_CAPACITY);
+        for value in 0..DEFERRED_CAPACITY as u64 {
+            queue.enqueue(deferred_handler, value).unwrap();
+        }
+        assert_eq!(queue.remaining_capacity(), 0);
+        assert_eq!(
+            queue.enqueue(deferred_handler, 99),
+            Err(WorkQueueError::Full)
+        );
+        assert_eq!(queue.pop().map(|item| item.1), Some(0));
+        assert_eq!(queue.remaining_capacity(), 1);
+        queue.enqueue(deferred_handler, 99).unwrap();
+        for value in 1..DEFERRED_CAPACITY as u64 {
+            assert_eq!(queue.pop().map(|item| item.1), Some(value));
+        }
+        assert_eq!(queue.pop().map(|item| item.1), Some(99));
+        assert!(queue.is_empty());
+        assert_eq!(queue.remaining_capacity(), DEFERRED_CAPACITY);
     }
 
     #[test]

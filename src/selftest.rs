@@ -12,6 +12,9 @@ static STOP_LOW: AtomicBool = AtomicBool::new(false);
 static SLEEP_DELTA: AtomicU64 = AtomicU64::new(u64::MAX);
 static PASSES: AtomicU64 = AtomicU64::new(0);
 static FAILS: AtomicU64 = AtomicU64::new(0);
+static DEADLINE_FIRED: AtomicBool = AtomicBool::new(false);
+static DEADLINE_WAKE: AtomicBool = AtomicBool::new(false);
+static DEFERRED_FIRED: AtomicBool = AtomicBool::new(false);
 static RO_PROBE: u64 = 0xdead_beef_cafe_f00d;
 static mut XPROBE: [u32; 2] = [arch::RETURN_INSN, arch::RETURN_INSN];
 
@@ -46,6 +49,118 @@ extern "C" fn sleeper(_: usize) {
 extern "C" fn brief(_: usize) {}
 #[inline(never)]
 extern "C" fn text_probe() {}
+
+fn test_irq_handler(_: u32) {}
+
+fn deferred_callback(argument: u64) {
+    DEFERRED_FIRED.store(argument == 0x4b34, SeqCst);
+}
+
+fn interrupt_registration_service() {
+    let registered = register_irq(40, test_irq_handler).is_ok();
+    let duplicate_rejected = register_irq(40, test_irq_handler).is_err();
+    let spurious_rejected = register_irq(1020, test_irq_handler).is_err();
+    let removed = unregister_irq(40).is_ok();
+    let stale_rejected = unregister_irq(40).is_err();
+    check(
+        "GICv2 SPI registration validates, enables, disables and unregisters",
+        registered && duplicate_rejected && spurious_rejected && removed && stale_rejected,
+    );
+}
+
+fn deferred_work_service() {
+    DEFERRED_FIRED.store(false, SeqCst);
+    let queued = defer_work(deferred_callback, 0x4b34).is_ok();
+    for _ in 0..10 {
+        if DEFERRED_FIRED.load(SeqCst) {
+            break;
+        }
+        sleep(1);
+    }
+    check(
+        "deferred work API wakes the dedicated worker outside IRQ context",
+        queued && DEFERRED_FIRED.load(SeqCst),
+    );
+}
+
+fn polled_deadline_service() {
+    let at_ns = monotonic_ns().saturating_add(20_000_000);
+    let scheduled = schedule_deadline(at_ns, 0x4b35);
+    sleep(4);
+    let expired = pop_expired_deadline(monotonic_ns());
+    check(
+        "tagged deadlines arm the timer and expire for polling",
+        scheduled.is_ok() && expired.is_some_and(|(_, tag)| tag == 0x4b35),
+    );
+}
+
+fn deadline_callback(argument: u64) {
+    DEADLINE_FIRED.store(argument == 0x4b33, SeqCst);
+}
+
+extern "C" fn deadline_waiter(_: usize) {
+    locked(|| sched().block_current());
+    arch::syscall(SYS_YIELD, 0);
+    DEADLINE_WAKE.store(true, SeqCst);
+}
+
+fn timer_deadline_service() {
+    DEADLINE_FIRED.store(false, SeqCst);
+    let deadline = monotonic_ns().saturating_add(30_000_000);
+    let scheduled = schedule_deadline_callback(deadline, deadline_callback, 0x4b33);
+    let cancelled = schedule_deadline_callback(
+        deadline.saturating_add(50_000_000),
+        deadline_callback,
+        0xdead,
+    );
+    let cancel_ok = cancelled
+        .and_then(|id| cancel_deadline(id).map(|_| id))
+        .is_ok();
+    let mut fired = false;
+    for _ in 0..100 {
+        if DEADLINE_FIRED.load(SeqCst) {
+            fired = true;
+            break;
+        }
+        sleep(1);
+    }
+    check(
+        "deadline callback is deferred out of IRQ context and fires",
+        scheduled.is_ok() && fired,
+    );
+    sleep(8);
+    check(
+        "cancelled deadline never fires and its ID becomes stale",
+        cancel_ok && DEADLINE_FIRED.load(SeqCst),
+    );
+    if let Ok(id) = scheduled {
+        check(
+            "expired callback deadline cannot be cancelled twice",
+            cancel_deadline(id) == Err(nebula_core::time::TimeError::StaleTimer),
+        );
+    } else {
+        check("expired callback deadline cannot be cancelled twice", false);
+    }
+
+    DEADLINE_WAKE.store(false, SeqCst);
+    let waiter = spawn_kernel(deadline_waiter, 0, 8);
+    let Some(waiter) = waiter else {
+        check("timer deadline wakes a blocked scheduler thread", false);
+        return;
+    };
+    for _ in 0..10 {
+        if state(waiter) == State::Blocked {
+            break;
+        }
+        sleep(1);
+    }
+    let armed = schedule_thread_wakeup(waiter, monotonic_ns().saturating_add(20_000_000));
+    sleep(5);
+    check(
+        "timer deadline wakes a blocked scheduler thread",
+        armed.is_ok() && join(waiter) && DEADLINE_WAKE.load(SeqCst),
+    );
+}
 
 fn ticks() -> u64 {
     arch::syscall(SYS_TICKS, 0)
@@ -335,6 +450,10 @@ pub extern "C" fn supervisor(_: usize) {
     memory_protection();
     user_copy_fault_containment();
     physical_memory();
+    interrupt_registration_service();
+    deferred_work_service();
+    polled_deadline_service();
+    timer_deadline_service();
     scheduling();
     reclamation();
     user_mode();

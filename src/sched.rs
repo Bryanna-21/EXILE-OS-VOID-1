@@ -22,6 +22,7 @@ pub struct Thread {
     pub prio: u8,
     pub sp: usize,
     pub ran_ticks: u64,
+    pub generation: u32,
 }
 
 pub struct Scheduler {
@@ -35,6 +36,7 @@ const EMPTY: Thread = Thread {
     prio: 0,
     sp: 0,
     ran_ticks: 0,
+    generation: 0,
 };
 
 impl Default for Scheduler {
@@ -58,11 +60,13 @@ impl Scheduler {
     pub fn spawn(&mut self, sp: usize, prio: u8) -> Option<usize> {
         let id = (1..MAX_THREADS)
             .find(|&i| matches!(self.threads[i].state, State::Free | State::Dead))?;
+        let generation = self.threads[id].generation.wrapping_add(1).max(1);
         self.threads[id] = Thread {
             state: State::Ready,
             prio: prio.max(1),
             sp,
             ran_ticks: 0,
+            generation,
         };
         Some(id)
     }
@@ -78,6 +82,23 @@ impl Scheduler {
         if self.current != IDLE {
             self.threads[self.current].state = State::Blocked;
         }
+    }
+
+    /// Current generation for a live scheduler slot.
+    pub fn generation(&self, id: usize) -> Option<u32> {
+        if id >= MAX_THREADS || matches!(self.threads[id].state, State::Free | State::Dead) {
+            None
+        } else {
+            Some(self.threads[id].generation)
+        }
+    }
+
+    /// Wake only the exact occupant captured when a deadline was scheduled.
+    pub fn wake_if_generation(&mut self, id: usize, generation: u32) -> bool {
+        if self.generation(id) != Some(generation) {
+            return false;
+        }
+        self.wake(id)
     }
 
     /// Wake a blocked or sleeping thread. Returns false for stale/non-waiting slots.
@@ -122,9 +143,14 @@ impl Scheduler {
     }
 
     pub fn advance_time(&mut self) {
-        self.now = self.now.saturating_add(1);
+        self.advance_time_by(1);
+    }
+
+    /// Account for elapsed scheduler ticks without replaying one operation per missed tick.
+    pub fn advance_time_by(&mut self, ticks: u64) {
+        self.now = self.now.saturating_add(ticks);
         self.threads[self.current].ran_ticks =
-            self.threads[self.current].ran_ticks.saturating_add(1);
+            self.threads[self.current].ran_ticks.saturating_add(ticks);
     }
 
     /// Save `sp` for the outgoing thread, choose the next, return its saved sp.
@@ -189,6 +215,41 @@ mod tests {
         assert!(!scheduler.wake(second));
         assert_eq!(scheduler.ready_count(), 2);
         assert!(!scheduler.wake(first));
+    }
+
+    #[test]
+    fn elapsed_tick_catch_up_preserves_accounting_and_wakes_sleepers_on_switch() {
+        let mut scheduler = Scheduler::new();
+        let thread = scheduler.spawn(0x1000, 2).unwrap();
+        scheduler.switch(0);
+        scheduler.sleep_current(7);
+        scheduler.switch(0x2000);
+        scheduler.advance_time_by(7);
+        assert_eq!(scheduler.now, 7);
+        assert_eq!(scheduler.threads[thread].state, State::Sleeping(7));
+        scheduler.switch(0x3000);
+        assert_eq!(scheduler.threads[thread].state, State::Running);
+        assert_eq!(scheduler.threads[thread].ran_ticks, 0);
+    }
+
+    #[test]
+    fn stale_deadline_cannot_wake_a_reused_thread_slot() {
+        let mut scheduler = Scheduler::new();
+        let first = scheduler.spawn(0x1000, 2).unwrap();
+        scheduler.switch(0);
+        let old_generation = scheduler.generation(first).unwrap();
+        scheduler.exit_current();
+        scheduler.switch(0);
+        let replacement = scheduler.spawn(0x2000, 2).unwrap();
+        assert_eq!(replacement, first);
+        let new_generation = scheduler.generation(replacement).unwrap();
+        assert_ne!(old_generation, new_generation);
+        scheduler.switch(0);
+        scheduler.block_current();
+        assert!(!scheduler.wake_if_generation(replacement, old_generation));
+        assert_eq!(scheduler.threads[replacement].state, State::Blocked);
+        assert!(scheduler.wake_if_generation(replacement, new_generation));
+        assert_eq!(scheduler.threads[replacement].state, State::Ready);
     }
 
     #[test]
