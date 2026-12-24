@@ -20,6 +20,10 @@ const ATTR_LONG_NAME: u8 = 0x0f;
 type DirectoryRecord = (u64, [u8; 32], [u8; MAX_NAME], u8);
 const EOC_MIN: u32 = 0x0fff_fff8;
 const BAD_CLUSTER: u32 = 0x0fff_fff7;
+const FSINFO_LEAD_SIGNATURE: u32 = 0x4161_5252;
+const FSINFO_STRUCT_SIGNATURE: u32 = 0x6141_7272;
+const FSINFO_TRAIL_SIGNATURE: u32 = 0xaa55_0000;
+const FSINFO_UNKNOWN: u32 = 0xffff_ffff;
 
 #[derive(Clone, Copy, Debug)]
 struct Geometry {
@@ -32,12 +36,15 @@ struct Geometry {
     sectors_per_cluster: u32,
     cluster_count: u32,
     root_cluster: u32,
+    fsinfo_sector: Option<u16>,
 }
 
 pub struct Fat32<D: BlockDevice> {
     device: D,
     geometry: Geometry,
     allocation_hint: u32,
+    fsinfo_free_count: Option<u32>,
+    fsinfo_next_free: u32,
 }
 
 impl<D: BlockDevice> Fat32<D> {
@@ -71,10 +78,13 @@ impl<D: BlockDevice> Fat32<D> {
         }
         let (start, limit) = candidate.unwrap_or((0, device.sector_count()));
         let geometry = Self::parse_geometry(&mut device, start, limit)?;
+        let (fsinfo_free_count, fsinfo_next_free) = Self::read_fsinfo(&mut device, &geometry);
         Ok(Self {
             device,
             geometry,
-            allocation_hint: 2,
+            allocation_hint: fsinfo_next_free,
+            fsinfo_free_count,
+            fsinfo_next_free,
         })
     }
 
@@ -100,6 +110,7 @@ impl<D: BlockDevice> Fat32<D> {
         let total16 = u16::from_le_bytes([b[19], b[20]]);
         let fat16 = u16::from_le_bytes([b[22], b[23]]);
         let ext_flags = u16::from_le_bytes([b[40], b[41]]);
+        let fsinfo_raw = u16::from_le_bytes([b[48], b[49]]);
         let total32 = u32::from_le_bytes(b[32..36].try_into().map_err(|_| KernelError::Corrupt)?);
         let fat32 = u32::from_le_bytes(b[36..40].try_into().map_err(|_| KernelError::Corrupt)?);
         let version = u16::from_le_bytes(b[42..44].try_into().map_err(|_| KernelError::Corrupt)?);
@@ -163,7 +174,75 @@ impl<D: BlockDevice> Fat32<D> {
             sectors_per_cluster: spc,
             cluster_count: clusters as u32,
             root_cluster: root,
+            fsinfo_sector: if fsinfo_raw == u16::MAX {
+                None
+            } else if fsinfo_raw < reserved as u16 {
+                Some(fsinfo_raw)
+            } else {
+                return Err(KernelError::BadFormat);
+            },
         })
+    }
+
+    fn read_fsinfo(device: &mut D, geometry: &Geometry) -> (Option<u32>, u32) {
+        let Some(relative) = geometry.fsinfo_sector else {
+            return (None, 2);
+        };
+        let sector = match geometry.volume_start.checked_add(u64::from(relative)) {
+            Some(value) => value,
+            None => return (None, 2),
+        };
+        let mut block = [0u8; SECTOR];
+        if device.read(sector, &mut block).is_err() {
+            return (None, 2);
+        }
+        let lead = u32::from_le_bytes(block[0..4].try_into().unwrap_or([0; 4]));
+        let structure = u32::from_le_bytes(block[484..488].try_into().unwrap_or([0; 4]));
+        let trail = u32::from_le_bytes(block[508..512].try_into().unwrap_or([0; 4]));
+        if lead != FSINFO_LEAD_SIGNATURE
+            || structure != FSINFO_STRUCT_SIGNATURE
+            || trail != FSINFO_TRAIL_SIGNATURE
+        {
+            return (None, 2);
+        }
+        let free = u32::from_le_bytes(block[488..492].try_into().unwrap_or([0; 4]));
+        let next = u32::from_le_bytes(block[492..496].try_into().unwrap_or([0; 4]));
+        let free = if free == FSINFO_UNKNOWN || free > geometry.cluster_count {
+            None
+        } else {
+            Some(free)
+        };
+        let next = if next >= 2 && next < geometry.cluster_count.saturating_add(2) {
+            next
+        } else {
+            2
+        };
+        (free, next)
+    }
+
+    /// Persist advisory FSInfo values. FAT entries remain authoritative; callers
+    /// must not fail a successful allocation/free merely because this hint write fails.
+    fn persist_fsinfo(&mut self) -> Result<()> {
+        let Some(relative) = self.geometry.fsinfo_sector else {
+            return Ok(());
+        };
+        let sector = self.geometry.volume_start
+            .checked_add(u64::from(relative)).ok_or(KernelError::Corrupt)?;
+        let mut block = [0u8; SECTOR];
+        self.device.read(sector, &mut block)?;
+        if u32::from_le_bytes(block[0..4].try_into().map_err(|_| KernelError::Corrupt)?)
+            != FSINFO_LEAD_SIGNATURE
+            || u32::from_le_bytes(block[484..488].try_into().map_err(|_| KernelError::Corrupt)?)
+                != FSINFO_STRUCT_SIGNATURE
+            || u32::from_le_bytes(block[508..512].try_into().map_err(|_| KernelError::Corrupt)?)
+                != FSINFO_TRAIL_SIGNATURE
+        {
+            return Err(KernelError::BadFormat);
+        }
+        let free = self.fsinfo_free_count.unwrap_or(FSINFO_UNKNOWN);
+        block[488..492].copy_from_slice(&free.to_le_bytes());
+        block[492..496].copy_from_slice(&self.fsinfo_next_free.to_le_bytes());
+        self.device.write(sector, &block)
     }
 
     fn cluster_valid(&self, cluster: u32) -> bool {
@@ -430,6 +509,11 @@ impl<D: BlockDevice> Fat32<D> {
                 } else {
                     candidate + 1
                 };
+                self.fsinfo_next_free = self.allocation_hint;
+                self.fsinfo_free_count = self.fsinfo_free_count.and_then(|free| free.checked_sub(1));
+                if self.persist_fsinfo().is_err() {
+                    self.fsinfo_free_count = None;
+                }
                 return Ok(candidate);
             }
         }
@@ -484,7 +568,16 @@ impl<D: BlockDevice> Fat32<D> {
             traversed += 1;
             match next {
                 Some(value) => current = value,
-                None => return Ok(()),
+                None => {
+                    self.fsinfo_next_free = first;
+                    self.fsinfo_free_count = self.fsinfo_free_count.and_then(|free| {
+                        free.checked_add(traversed).filter(|count| *count <= self.geometry.cluster_count)
+                    });
+                    if self.persist_fsinfo().is_err() {
+                        self.fsinfo_free_count = None;
+                    }
+                    return Ok(());
+                }
             }
         }
     }
