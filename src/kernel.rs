@@ -248,6 +248,21 @@ pub fn schedule_deadline_callback(
     })
 }
 
+fn wake_thread_deadline(argument: u64) {
+    let slot = (argument & 0xff) as usize;
+    let generation = (argument >> 8) as u32;
+    locked(|| {
+        let _ = sched().wake_if_generation(slot, generation);
+    });
+}
+
+/// Schedule a generation-safe wakeup for a blocked or sleeping scheduler slot.
+pub fn schedule_thread_wakeup(slot: usize, at_ns: u64) -> Result<TimerId, TimeError> {
+    let generation = locked(|| sched().generation(slot).ok_or(TimeError::InvalidTimer))?;
+    let argument = ((generation as u64) << 8) | slot as u64;
+    schedule_deadline_callback(at_ns, wake_thread_deadline, argument)
+}
+
 pub fn cancel_deadline(id: TimerId) -> Result<u64, TimeError> {
     locked(|| {
         let tag = deadlines().cancel(id)?;
