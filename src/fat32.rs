@@ -1355,6 +1355,33 @@ mod tests {
         }
     }
 
+    struct FaultDisk {
+        inner: MemDisk,
+        writes_before_failure: usize,
+        failed: bool,
+    }
+
+    impl BlockDevice for FaultDisk {
+        fn sector_count(&self) -> u64 {
+            self.inner.sector_count()
+        }
+
+        fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
+            self.inner.read(sector, out)
+        }
+
+        fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
+            if !self.failed {
+                if self.writes_before_failure == 0 {
+                    self.failed = true;
+                    return Err(KernelError::Io);
+                }
+                self.writes_before_failure -= 1;
+            }
+            self.inner.write(sector, data)
+        }
+    }
+
     fn fixture() -> MemDisk {
         const RESERVED: usize = 32;
         const FAT_SECTORS: usize = 512;
@@ -1394,6 +1421,36 @@ mod tests {
         disk.sectors[data_start][28..32].copy_from_slice(&5u32.to_le_bytes());
         disk.sectors[data_start + 1][..5].copy_from_slice(b"hello");
         disk
+    }
+
+    #[test]
+    fn mirrored_fat_update_rolls_back_primary_when_secondary_write_fails() {
+        let mut disk = fixture();
+        // Distinct reserved high nibbles make sure rollback restores full sectors.
+        disk.sectors[32][16..20].copy_from_slice(&0xa000_0000u32.to_le_bytes());
+        disk.sectors[544][16..20].copy_from_slice(&0xb000_0000u32.to_le_bytes());
+        let fault = FaultDisk {
+            inner: disk,
+            writes_before_failure: 1,
+            failed: false,
+        };
+        let mut fs = Fat32::mount(fault).unwrap();
+        assert_eq!(fs.set_fat_entry(4, 0x0fff_ffff), Err(KernelError::Io));
+        let disk = fs.into_device();
+        assert!(disk.failed);
+        let mut primary = [0u8; SECTOR];
+        let mut mirror = [0u8; SECTOR];
+        let mut inner = disk.inner;
+        inner.read(32, &mut primary).unwrap();
+        inner.read(544, &mut mirror).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(primary[16..20].try_into().unwrap()),
+            0xa000_0000
+        );
+        assert_eq!(
+            u32::from_le_bytes(mirror[16..20].try_into().unwrap()),
+            0xb000_0000
+        );
     }
 
     #[test]
