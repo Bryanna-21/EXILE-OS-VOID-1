@@ -1086,6 +1086,7 @@ mod tests {
             fs.write(&mut node, 1, b"x"),
             Err(KernelError::InvalidArgument)
         );
+        node.size = u32::MAX - 1;
         assert_eq!(
             fs.write(&mut node, u32::MAX - 1, b"x"),
             Err(KernelError::NoSpace)
