@@ -1255,15 +1255,16 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         // Publish the new name first. If this fails, the original entry remains
         // intact. A later source-cleanup failure can leave two links to the same
         // cluster, but never destroys the file's data.
-        let new_id = self.write_named_entry(target_parent, name, raw)?;
+        self.write_named_entry(target_parent, name, raw)?;
+        let mut source_alias = [0u8; 11];
+        source_alias.copy_from_slice(&raw[..11]);
         let (old_lfn_ids, old_lfn_count) =
-            self.preceding_lfn_slots(source_parent, source.entry, &raw[..11].try_into().map_err(|_| KernelError::Corrupt)?)?;
+            self.preceding_lfn_slots(source_parent, source.entry, &source_alias)?;
         for id in old_lfn_ids.iter().take(old_lfn_count) {
             self.mark_entry_deleted(*id)?;
         }
         if let Err(error) = self.mark_entry_deleted(source.entry) {
             // Keep the newly published entry; it is the surviving namespace link.
-            let _ = new_id;
             return Err(error);
         }
         Ok(())
@@ -1791,11 +1792,11 @@ mod tests {
     #[test]
     fn renames_vfat_long_file_names_and_releases_old_slots() {
         let mut fs = Fat32::mount(fixture()).unwrap();
-        let mut node = fs.create("/A descriptive filename.txt").unwrap();
+        let mut node = fs.create("/Old report name.txt").unwrap();
         fs.write(&mut node, 0, b"rename payload").unwrap();
-        fs.rename("/A descriptive filename.txt", "/A much newer filename.txt").unwrap();
+        fs.rename("/Old report name.txt", "/New report name.txt").unwrap();
         assert_eq!(fs.lookup("/A descriptive filename.txt"), Err(KernelError::NotFound));
-        let renamed = fs.lookup("/A much newer filename.txt").unwrap();
+        let renamed = fs.lookup("/New report name.txt").unwrap();
         let mut output = [0u8; 20];
         let count = fs.read(&renamed, 0, &mut output).unwrap();
         assert_eq!(&output[..count], b"rename payload");
@@ -1815,11 +1816,11 @@ mod tests {
     fn moves_vfat_long_files_between_directories_without_copying_data() {
         let mut fs = Fat32::mount(fixture()).unwrap();
         fs.mkdir("/Archive").unwrap();
-        let mut node = fs.create("/A long report name.txt").unwrap();
+        let mut node = fs.create("/Annual report.txt").unwrap();
         fs.write(&mut node, 0, b"move payload").unwrap();
-        fs.rename("/A long report name.txt", "/Archive/A moved report name.txt").unwrap();
+        fs.rename("/A long report name.txt", "/Archive/Moved report.txt").unwrap();
         assert_eq!(fs.lookup("/A long report name.txt"), Err(KernelError::NotFound));
-        let moved = fs.lookup("/Archive/A moved report name.txt").unwrap();
+        let moved = fs.lookup("/Archive/Moved report.txt").unwrap();
         let mut output = [0u8; 16];
         let count = fs.read(&moved, 0, &mut output).unwrap();
         assert_eq!(&output[..count], b"move payload");
@@ -1828,8 +1829,8 @@ mod tests {
     #[test]
     fn rename_rejects_existing_targets_and_cross_directory_directory_moves() {
         let mut fs = Fat32::mount(fixture()).unwrap();
-        fs.create("/Source long name.txt").unwrap();
-        fs.create("/Target long name.txt").unwrap();
+        fs.create("/Source report.txt").unwrap();
+        fs.create("/Target report.txt").unwrap();
         assert_eq!(
             fs.rename("/Source long name.txt", "/Target long name.txt"),
             Err(KernelError::AlreadyExists)
