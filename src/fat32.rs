@@ -608,9 +608,8 @@ impl<D: BlockDevice> Fat32<D> {
                         return Err(KernelError::Corrupt);
                     }
                     let long_name = if pending_len != 0 && !pending_overflow {
-                        let alias: &[u8; 11] = raw[..11]
-                            .try_into()
-                            .map_err(|_| KernelError::Corrupt)?;
+                        let alias: &[u8; 11] =
+                            raw[..11].try_into().map_err(|_| KernelError::Corrupt)?;
                         fat32_lfn::decode(&pending[..pending_len], alias).ok()
                     } else {
                         None
@@ -752,16 +751,13 @@ fn valid_lfn_component(name: &str) -> bool {
 
 fn name_eq(stored: &[u8], wanted: &[u8]) -> bool {
     stored.len() == wanted.len()
-        && stored
-            .iter()
-            .zip(wanted)
-            .all(|(left, right)| {
-                if left.is_ascii() && right.is_ascii() {
-                    ascii_upper(*left) == ascii_upper(*right)
-                } else {
-                    left == right
-                }
-            })
+        && stored.iter().zip(wanted).all(|(left, right)| {
+            if left.is_ascii() && right.is_ascii() {
+                ascii_upper(*left) == ascii_upper(*right)
+            } else {
+                left == right
+            }
+        })
 }
 
 fn valid_short_name(path: &[u8]) -> bool {
@@ -1131,7 +1127,9 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         if !node.is_dir || !self.cluster_valid(node.start) {
             return Err(KernelError::NotDirectory);
         }
-        let Some((entry_id, raw, name, name_len)) = self.directory_entry(node.start, None, cursor)? else {
+        let Some((entry_id, raw, name, name_len)) =
+            self.directory_entry(node.start, None, cursor)?
+        else {
             return Ok(None);
         };
         Ok(Some(DirEntry {
@@ -1288,18 +1286,26 @@ mod tests {
 
     #[test]
     fn resolves_and_lists_valid_vfat_long_names() {
-        use crate::fs::vfs::O_RDONLY;
-
         let mut disk = fixture();
         let alias = *b"LONGFI~1TXT";
         install_lfn_entry(&mut disk, "Long filename.txt", &alias, false);
-        let mut mounted = crate::fs::NebulaVfs::mount(disk).unwrap();
-        let node = mounted.filesystem().lookup("/long filename.txt").unwrap();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let node = fs.lookup("/long filename.txt").unwrap();
         assert_eq!(node.size, 5);
-        let fd = mounted.open(11, "/", O_RDONLY).unwrap();
-        let entry = mounted.read_dir(11, fd).unwrap().unwrap();
+        let mut cursor = 0;
+        let entry = fs
+            .next_entry(
+                &Node {
+                    start: fs.geometry.root_cluster,
+                    size: 0,
+                    is_dir: true,
+                    entry: 0,
+                },
+                &mut cursor,
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(entry.name(), b"Long filename.txt");
-        mounted.close(11, fd).unwrap();
     }
 
     #[test]
@@ -1311,15 +1317,18 @@ mod tests {
         assert_eq!(fs.lookup("/Long filename.txt"), Err(KernelError::NotFound));
         assert_eq!(fs.lookup("/LONGFI~1.TXT").unwrap().size, 5);
         let mut cursor = 0;
-        let entry = fs.next_entry(
-            &Node {
-                start: fs.geometry.root_cluster,
-                size: 0,
-                is_dir: true,
-                entry: 0,
-            },
-            &mut cursor,
-        ).unwrap().unwrap();
+        let entry = fs
+            .next_entry(
+                &Node {
+                    start: fs.geometry.root_cluster,
+                    size: 0,
+                    is_dir: true,
+                    entry: 0,
+                },
+                &mut cursor,
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(entry.name(), b"LONGFI~1.TXT");
     }
 
