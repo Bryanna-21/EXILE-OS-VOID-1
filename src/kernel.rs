@@ -2837,6 +2837,10 @@ pub fn reap_user_for_test(id: usize) -> bool {
             PARENT_IDS[id] = 0;
             PROCESS_ACCOUNTED_TICKS[id] = 0;
             IPC_QUEUES[id].clear();
+            IPC_WAITERS[id].clear();
+            CHILD_WAITERS[id].clear();
+            WAIT_CHILD_PID[id] = 0;
+            WAIT_SYSCALL_FRAMES[id] = core::ptr::null_mut();
             USER_DATA_MAPPED[id].store(false, SeqCst);
             true
         }
