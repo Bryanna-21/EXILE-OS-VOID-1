@@ -1182,6 +1182,23 @@ mod tests {
     }
 
     #[test]
+    fn vfs_rejects_unlink_and_rmdir_while_nodes_are_open() {
+        use crate::fs::vfs::{O_RDONLY, O_RDWR};
+
+        let mut mounted = crate::fs::NebulaVfs::mount(fixture()).unwrap();
+        let file = mounted.open(7, "/HELLO.TXT", O_RDWR).unwrap();
+        assert_eq!(mounted.unlink("/HELLO.TXT"), Err(KernelError::Busy));
+        mounted.close(7, file).unwrap();
+        mounted.unlink("/HELLO.TXT").unwrap();
+
+        mounted.mkdir("/DOCS").unwrap();
+        let directory = mounted.open(7, "/DOCS", O_RDONLY).unwrap();
+        assert_eq!(mounted.rmdir("/DOCS"), Err(KernelError::Busy));
+        mounted.close(7, directory).unwrap();
+        mounted.rmdir("/DOCS").unwrap();
+    }
+
+    #[test]
     fn mounts_fat32_and_reads_root_file() {
         let mut disk = fixture();
         let mut probe = [0u8; SECTOR];
