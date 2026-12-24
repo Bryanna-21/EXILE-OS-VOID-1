@@ -172,3 +172,14 @@ walk directory trees, detect cycles or cross-linked chains, identify orphaned
 allocated clusters, reconcile mirrored FAT copies, or prove that either FAT is
 the correct source of truth. Run mirror inspection separately. No automatic
 repair is performed.
+
+
+### K6.18 — read-only FAT32 chain audit
+
+K6.18 adds a caller-invoked audit for one allocated cluster chain. It validates
+the starting cluster, uses Floyd's tortoise-and-hare algorithm to detect cycles
+with constant auxiliary memory, then counts clusters for a chain that reaches
+an end-of-chain marker. Invalid FAT links and block-device errors are returned
+rather than repaired. The audit does not scan directory trees, establish chain
+ownership, detect cross-linked files, or identify orphaned allocations. It
+does not modify the volume and is not invoked during mount.
