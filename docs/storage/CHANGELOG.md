@@ -18,3 +18,8 @@ Added best-effort rollback of earlier FAT-copy sector writes when a later mirror
 FAT update reports an I/O error, plus fault-injection coverage that verifies the
 primary copy is restored after a secondary-copy failure. This does not provide
 crash atomicity, journaling, or a guarantee when rollback itself fails.
+
+
+## 2026-12-25 — K6.13
+
+Added bounded FAT32 FSInfo parsing and best-effort maintenance of free-cluster and next-free hints. Invalid FSInfo signatures disable the advisory feature without preventing a valid FAT32 volume from mounting; allocation decisions continue to consult the FAT itself. FSInfo write failures do not invalidate successful FAT mutations.
