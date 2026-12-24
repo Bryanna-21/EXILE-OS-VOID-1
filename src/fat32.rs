@@ -87,10 +87,8 @@ impl<D: BlockDevice> Fat32<D> {
         let root_entries = u16::from_le_bytes([b[17], b[18]]);
         let total16 = u16::from_le_bytes([b[19], b[20]]);
         let fat16 = u16::from_le_bytes([b[22], b[23]]);
-        let total32 =
-            u32::from_le_bytes(b[32..36].try_into().map_err(|_| KernelError::Corrupt)?);
-        let fat32 =
-            u32::from_le_bytes(b[36..40].try_into().map_err(|_| KernelError::Corrupt)?);
+        let total32 = u32::from_le_bytes(b[32..36].try_into().map_err(|_| KernelError::Corrupt)?);
+        let fat32 = u32::from_le_bytes(b[36..40].try_into().map_err(|_| KernelError::Corrupt)?);
         let version = u16::from_le_bytes(b[42..44].try_into().map_err(|_| KernelError::Corrupt)?);
         let root = u32::from_le_bytes(b[44..48].try_into().map_err(|_| KernelError::Corrupt)?)
             & 0x0fff_ffff;
