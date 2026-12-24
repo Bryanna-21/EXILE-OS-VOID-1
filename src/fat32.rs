@@ -1834,6 +1834,26 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_explicit_repair_can_leave_a_partially_copied_mirror() {
+        let mut disk = fixture();
+        disk.sectors[32][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        disk.sectors[33][0] = 0x5a;
+        let crash = CrashDisk {
+            inner: disk,
+            writes_before_loss: 1,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        assert_eq!(
+            fs.repair_secondary_fat_from_primary(),
+            Err(KernelError::Io)
+        );
+        let disk = fs.into_device().inner;
+        assert_eq!(disk.sectors[544][16..20], 0x0fff_ffffu32.to_le_bytes());
+        assert_eq!(disk.sectors[545][0], 0);
+    }
+
+    #[test]
     fn mount_does_not_repair_divergent_fat_copies() {
         let mut disk = fixture();
         disk.sectors[32][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
