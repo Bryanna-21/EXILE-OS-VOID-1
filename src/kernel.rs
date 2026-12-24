@@ -24,6 +24,7 @@ use nebula_core::interrupt::{
 use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler, State as ThreadState};
+use nebula_core::sync::WaitQueue;
 use nebula_core::time::{DeadlineHandler, DeadlineQueue, TimeError, Timekeeper, TimerId};
 use nebula_core::uaccess;
 
@@ -94,6 +95,13 @@ static mut SLEEP_REPORT_START: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut SLEEP_REPORT_PENDING: [bool; MAX_THREADS] = [false; MAX_THREADS];
 static mut IPC_QUEUES: [nebula_core::ipc::Queue; MAX_THREADS] =
     [const { nebula_core::ipc::Queue::new() }; MAX_THREADS];
+static mut IPC_WAITERS: [WaitQueue; MAX_THREADS] =
+    [const { WaitQueue::new() }; MAX_THREADS];
+static mut CHILD_WAITERS: [WaitQueue; MAX_THREADS] =
+    [const { WaitQueue::new() }; MAX_THREADS];
+static mut WAIT_CHILD_PID: [u64; MAX_THREADS] = [0; MAX_THREADS];
+static mut WAIT_SYSCALL_FRAMES: [*mut Frame; MAX_THREADS] =
+    [core::ptr::null_mut(); MAX_THREADS];
 static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
     [const { AtomicBool::new(false) }; MAX_THREADS];
 static USER_STACK_ISOLATION_TESTED: AtomicBool = AtomicBool::new(false);
