@@ -45,3 +45,8 @@ update between copies, remounts the volume, and verifies that the primary and
 secondary FATs remain divergent and are not automatically repaired. This
 qualifies the current recovery boundary; it does not add a recovery mechanism,
 journal, or crash-atomic guarantee.
+
+
+## 2026-12-25 — K6.16
+
+Added read-only full-sector comparison of mirrored FAT copies and an explicit, caller-invoked primary-to-secondary repair operation with a read-only preflight. Mount remains non-mutating. Repair is destructive to secondary-only information and can be interrupted; no journaling, semantic validation of the primary copy, or crash-atomic guarantee is claimed.
