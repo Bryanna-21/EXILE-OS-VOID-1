@@ -658,7 +658,9 @@ impl<D: BlockDevice> Fat32<D> {
                 // Include the failed write: an I/O error does not guarantee that
                 // the device left the target sector untouched.
                 for rollback in (0..=index).rev() {
-                    let _ = self.device.write(sector_ids[rollback], &originals[rollback]);
+                    let _ = self
+                        .device
+                        .write(sector_ids[rollback], &originals[rollback]);
                 }
                 return Err(error);
             }
@@ -1709,14 +1711,8 @@ mod tests {
         first[0] = b'A';
         let mut second = [0u8; 32];
         second[0] = b'B';
-        let entries = [
-            (1000 * 16, first),
-            (1001 * 16, second),
-        ];
-        assert_eq!(
-            fs.write_directory_entries(&entries),
-            Err(KernelError::Io)
-        );
+        let entries = [(1000 * 16, first), (1001 * 16, second)];
+        assert_eq!(fs.write_directory_entries(&entries), Err(KernelError::Io));
         let disk = fs.into_device();
         assert!(disk.failed);
         assert_eq!(disk.inner.sectors[1000], original_a);
