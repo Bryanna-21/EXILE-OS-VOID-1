@@ -2653,7 +2653,11 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 });
                 let _ = now_ns;
                 gic.eoi(id);
-                return if tick_due || work_queued { reschedule(f) } else { f };
+                return if tick_due || work_queued {
+                    reschedule(f)
+                } else {
+                    f
+                };
             }
             let _ = irq_table().dispatch(id);
             gic.eoi(id);
