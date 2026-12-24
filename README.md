@@ -52,7 +52,7 @@ No physical-device support is claimed.
 
 ## Hosted build and verification
 
-GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The current K2–K8 branch extends host tests for frame leases, page-table operations, user permissions, interrupt registration, timekeeping and scheduler wakeup. Latest code commit `9837a21aefca475c1f9e25581c1375c2de6dedd8` passed Host run `51146523440`, Quality `51146523465`, ARM build/QEMU `51146523442`, and Zig userspace U1 `51146523448`. Later changes still require their own completed workflow runs.
+GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The current K2–K8 branch extends host tests for frame leases, page-table operations, user permissions, interrupt registration, timekeeping and scheduler wakeup. Latest K6 driver-framework head `ca000f43ace8e6f7a95b5024bad95de246d80f55` passed Host checks `51560397642`, Quality `51560397641`, ARM build/QEMU `51560397656`, and Zig userspace U1 `51560397638`. Later changes still require their own completed workflow runs.
 
 For developers who already have the pinned toolchains:
 
