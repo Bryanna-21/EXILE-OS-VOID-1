@@ -10,3 +10,11 @@ rejected pending safe `..` maintenance and cycle detection.
 This is an experimental filesystem milestone, not a claim of journaled or
 crash-atomic metadata updates. See
 [ K6.11 implementation report ](K6-11-VFAT-RENAME-MOVE.md) for scope and limits.
+
+
+## 2026-12-25 — K6.12
+
+Added best-effort rollback of earlier FAT-copy sector writes when a later mirrored
+FAT update reports an I/O error, plus fault-injection coverage that verifies the
+primary copy is restored after a secondary-copy failure. This does not provide
+crash atomicity, journaling, or a guarantee when rollback itself fails.
