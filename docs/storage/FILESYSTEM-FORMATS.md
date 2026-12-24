@@ -183,3 +183,13 @@ an end-of-chain marker. Invalid FAT links and block-device errors are returned
 rather than repaired. The audit does not scan directory trees, establish chain
 ownership, detect cross-linked files, or identify orphaned allocations. It
 does not modify the volume and is not invoked during mount.
+
+
+### K6.19 — read-only FAT32 directory audit
+
+K6.19 adds a caller-invoked audit for one directory chain. It counts scanned
+slots, active entries, deleted entries, VFAT records and volume labels; it also
+reports malformed long-name sequences, invalid short-entry attributes or
+cluster references, and whether a directory end marker was found. The scan
+uses one sector buffer and bounded VFAT scratch space. It does not recurse,
+prove global cluster ownership, or repair records. Mount does not invoke it.
