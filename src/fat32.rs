@@ -668,11 +668,23 @@ impl<D: BlockDevice> Fat32<D> {
         let (alias, records, lfn_count) = self.prepare_long_name(directory, name)?;
         raw[..11].copy_from_slice(&alias);
         let first = self.free_directory_slots(directory, lfn_count + 1)?;
+        let mut written = 0usize;
         for (index, record) in records.iter().take(lfn_count).enumerate() {
-            self.write_directory_entry(first + index as u64, record)?;
+            if let Err(error) = self.write_directory_entry(first + index as u64, record) {
+                for rollback in 0..written {
+                    let _ = self.mark_entry_deleted(first + rollback as u64);
+                }
+                return Err(error);
+            }
+            written += 1;
         }
         let short_id = first.checked_add(lfn_count as u64).ok_or(KernelError::Corrupt)?;
-        self.write_directory_entry(short_id, &raw)?;
+        if let Err(error) = self.write_directory_entry(short_id, &raw) {
+            for rollback in 0..written {
+                let _ = self.mark_entry_deleted(first + rollback as u64);
+            }
+            return Err(error);
+        }
         Ok(short_id)
     }
 
