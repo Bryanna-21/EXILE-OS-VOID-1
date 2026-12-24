@@ -2561,6 +2561,7 @@ fn reschedule(f: *mut Frame) -> *mut Frame {
                 Some(ProcessState::Runnable)
             }
             (ThreadState::Running, Ok(ProcessState::Runnable)) => Some(ProcessState::Running),
+            (ThreadState::Running, Ok(ProcessState::Blocked)) => Some(ProcessState::Running),
             (ThreadState::Sleeping(_), Ok(ProcessState::Running)) => Some(ProcessState::Blocked),
             (ThreadState::Blocked, Ok(ProcessState::Running)) => Some(ProcessState::Blocked),
             (
