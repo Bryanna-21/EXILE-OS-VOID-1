@@ -40,6 +40,21 @@ struct Geometry {
     fsinfo_sector: Option<u16>,
 }
 
+/// Read-only summary of the two FAT copies. Sector indices are relative to each FAT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatMirrorReport {
+    pub sectors_compared: u32,
+    pub mismatched_sectors: u32,
+    pub first_mismatch: Option<u32>,
+}
+
+/// Result of an explicitly requested primary-to-secondary FAT copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatMirrorRepairReport {
+    pub sectors_examined: u32,
+    pub sectors_repaired: u32,
+}
+
 pub struct Fat32<D: BlockDevice> {
     device: D,
     geometry: Geometry,
@@ -86,6 +101,69 @@ impl<D: BlockDevice> Fat32<D> {
             allocation_hint: fsinfo_next_free,
             fsinfo_free_count,
             fsinfo_next_free,
+        })
+    }
+
+    /// Compare the primary and secondary FAT copies without modifying the device.
+    /// The scan uses two sector buffers and has bounded memory usage.
+    pub fn inspect_fat_mirrors(&mut self) -> Result<FatMirrorReport> {
+        if self.geometry.fat_count < 2 {
+            return Err(KernelError::Unsupported);
+        }
+        let mut primary = [0u8; SECTOR];
+        let mut secondary = [0u8; SECTOR];
+        let mut report = FatMirrorReport {
+            sectors_compared: 0,
+            mismatched_sectors: 0,
+            first_mismatch: None,
+        };
+        for index in 0..self.geometry.fat_sectors {
+            let primary_sector = self.geometry.fat_start
+                .checked_add(u64::from(index)).ok_or(KernelError::Corrupt)?;
+            let secondary_sector = primary_sector
+                .checked_add(u64::from(self.geometry.fat_sectors)).ok_or(KernelError::Corrupt)?;
+            self.device.read(primary_sector, &mut primary)?;
+            self.device.read(secondary_sector, &mut secondary)?;
+            report.sectors_compared = report.sectors_compared.saturating_add(1);
+            if primary != secondary {
+                if report.first_mismatch.is_none() {
+                    report.first_mismatch = Some(index);
+                }
+                report.mismatched_sectors = report.mismatched_sectors.saturating_add(1);
+            }
+        }
+        Ok(report)
+    }
+
+    /// Explicitly copy the primary FAT to the secondary FAT after caller review.
+    /// This is destructive to secondary-only information and is not atomic:
+    /// interruption may leave a partial copy. Mount never invokes this method.
+    pub fn repair_secondary_fat_from_primary(&mut self) -> Result<FatMirrorRepairReport> {
+        if self.geometry.fat_count < 2 {
+            return Err(KernelError::Unsupported);
+        }
+        // Complete a read-only preflight before the first write so read errors
+        // cannot cause a partially initiated repair. This does not prove that
+        // the primary copy is semantically correct.
+        let inspection = self.inspect_fat_mirrors()?;
+        let mut repaired = 0u32;
+        let mut primary = [0u8; SECTOR];
+        let mut secondary = [0u8; SECTOR];
+        for index in 0..self.geometry.fat_sectors {
+            let primary_sector = self.geometry.fat_start
+                .checked_add(u64::from(index)).ok_or(KernelError::Corrupt)?;
+            let secondary_sector = primary_sector
+                .checked_add(u64::from(self.geometry.fat_sectors)).ok_or(KernelError::Corrupt)?;
+            self.device.read(primary_sector, &mut primary)?;
+            self.device.read(secondary_sector, &mut secondary)?;
+            if primary != secondary {
+                self.device.write(secondary_sector, &primary)?;
+                repaired = repaired.saturating_add(1);
+            }
+        }
+        Ok(FatMirrorRepairReport {
+            sectors_examined: inspection.sectors_compared,
+            sectors_repaired: repaired,
         })
     }
 
@@ -1722,6 +1800,43 @@ mod tests {
             u32::from_le_bytes(mirror[16..20].try_into().unwrap()),
             0xb000_0000
         );
+    }
+
+    #[test]
+    fn fat_mirror_inspection_detects_divergence_without_writing() {
+        let mut disk = fixture();
+        disk.sectors[32][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        let before = disk.sectors[544];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.inspect_fat_mirrors().unwrap();
+        assert_eq!(report.sectors_compared, 512);
+        assert_eq!(report.mismatched_sectors, 1);
+        assert_eq!(report.first_mismatch, Some(0));
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[544], before);
+    }
+
+    #[test]
+    fn explicit_primary_to_secondary_repair_restores_mirror_equality() {
+        let mut disk = fixture();
+        disk.sectors[32][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.repair_secondary_fat_from_primary().unwrap();
+        assert_eq!(report.sectors_examined, 512);
+        assert_eq!(report.sectors_repaired, 1);
+        let verification = fs.inspect_fat_mirrors().unwrap();
+        assert_eq!(verification.mismatched_sectors, 0);
+        assert_eq!(verification.first_mismatch, None);
+    }
+
+    #[test]
+    fn mount_does_not_repair_divergent_fat_copies() {
+        let mut disk = fixture();
+        disk.sectors[32][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        let fs = Fat32::mount(disk).unwrap();
+        let disk = fs.into_device();
+        assert_eq!(u32::from_le_bytes(disk.sectors[32][16..20].try_into().unwrap()), 0x0fff_ffff);
+        assert_eq!(u32::from_le_bytes(disk.sectors[544][16..20].try_into().unwrap()), 0);
     }
 
     #[test]
