@@ -225,7 +225,12 @@ pub fn monotonic_ns() -> u64 {
 }
 
 pub fn schedule_deadline(at_ns: u64, tag: u64) -> Result<TimerId, TimeError> {
-    locked(|| deadlines().schedule_at(at_ns, tag))
+    locked(|| {
+        let now = timekeeper().update(arch::counter());
+        let id = deadlines().schedule_at(at_ns, tag)?;
+        arm_next_timer_locked(now);
+        Ok(id)
+    })
 }
 
 /// Schedule a callback for an absolute monotonic deadline. The callback is transferred
@@ -260,12 +265,8 @@ pub fn pop_expired_deadline(now_ns: u64) -> Option<(TimerId, u64)> {
 
 fn arm_next_timer_locked(now_ns: u64) {
     let next_tick = unsafe { NEXT_TICK_NS };
-    let callback_deadline = if deferred_work().remaining_capacity() != 0 {
-        deadlines().next_callback_deadline()
-    } else {
-        None
-    };
-    let next = callback_deadline.map_or(next_tick, |deadline| deadline.min(next_tick));
+    let deadline = deadlines().next_deadline_after(now_ns);
+    let next = deadline.map_or(next_tick, |deadline| deadline.min(next_tick));
     let delta_ns = next.saturating_sub(now_ns).max(1);
     let scaled = (delta_ns as u128) * (timekeeper().frequency() as u128);
     let ticks = (scaled + 999_999_999) / 1_000_000_000;
