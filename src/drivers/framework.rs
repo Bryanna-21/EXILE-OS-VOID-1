@@ -495,5 +495,4 @@ mod tests {
             Err(DriverError::Full)
         );
     }
-
 }
