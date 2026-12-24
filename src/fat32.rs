@@ -5,7 +5,7 @@
 //! Creation, cluster-chain growth, deletion and truncation are not implemented.
 use crate::drivers::storage::{BlockDevice, SECTOR};
 use crate::error::{KernelError, Result};
-use crate::fs::vfs::{DirEntry, FileSystem, Node, MAX_NAME};
+use crate::fs::vfs::{DirEntry, FileSystem, MAX_NAME, Node};
 
 const MBR_SIGNATURE: [u8; 2] = [0x55, 0xaa];
 const FAT32_TYPES: [u8; 2] = [0x0b, 0x0c];
@@ -45,10 +45,14 @@ impl<D: BlockDevice> Fat32<D> {
                 let offset = 446 + index * 16;
                 if FAT32_TYPES.contains(&sector[offset + 4]) {
                     let start = u32::from_le_bytes(
-                        sector[offset + 8..offset + 12].try_into().map_err(|_| KernelError::Corrupt)?,
+                        sector[offset + 8..offset + 12]
+                            .try_into()
+                            .map_err(|_| KernelError::Corrupt)?,
                     ) as u64;
                     let count = u32::from_le_bytes(
-                        sector[offset + 12..offset + 16].try_into().map_err(|_| KernelError::Corrupt)?,
+                        sector[offset + 12..offset + 16]
+                            .try_into()
+                            .map_err(|_| KernelError::Corrupt)?,
                     ) as u64;
                     if start != 0 && count != 0 {
                         candidate = Some((start, count));
@@ -86,13 +90,21 @@ impl<D: BlockDevice> Fat32<D> {
         let total32 = u32::from_le_bytes(b[32..36].try_into().map_err(|_| KernelError::Corrupt)?);
         let fat32 = u32::from_le_bytes(b[36..40].try_into().map_err(|_| KernelError::Corrupt)?);
         let version = u16::from_le_bytes(b[42..44].try_into().map_err(|_| KernelError::Corrupt)?);
-        let root = u32::from_le_bytes(b[44..48].try_into().map_err(|_| KernelError::Corrupt)?) & 0x0fff_ffff;
+        let root = u32::from_le_bytes(b[44..48].try_into().map_err(|_| KernelError::Corrupt)?)
+            & 0x0fff_ffff;
 
         if bytes_per_sector != SECTOR as u16
-            || spc == 0 || spc > 128 || !spc.is_power_of_two()
-            || reserved == 0 || !(1..=2).contains(&fats)
-            || root_entries != 0 || total16 != 0 || fat16 != 0
-            || fat32 == 0 || version != 0 || total32 == 0
+            || spc == 0
+            || spc > 128
+            || !spc.is_power_of_two()
+            || reserved == 0
+            || !(1..=2).contains(&fats)
+            || root_entries != 0
+            || total16 != 0
+            || fat16 != 0
+            || fat32 == 0
+            || version != 0
+            || total32 == 0
         {
             return Err(KernelError::BadFormat);
         }
@@ -100,8 +112,12 @@ impl<D: BlockDevice> Fat32<D> {
         if total > limit {
             return Err(KernelError::Corrupt);
         }
-        let fat_area = u64::from(fats).checked_mul(u64::from(fat32)).ok_or(KernelError::Corrupt)?;
-        let data_rel = u64::from(reserved).checked_add(fat_area).ok_or(KernelError::Corrupt)?;
+        let fat_area = u64::from(fats)
+            .checked_mul(u64::from(fat32))
+            .ok_or(KernelError::Corrupt)?;
+        let data_rel = u64::from(reserved)
+            .checked_add(fat_area)
+            .ok_or(KernelError::Corrupt)?;
         if data_rel >= total {
             return Err(KernelError::Corrupt);
         }
@@ -109,11 +125,15 @@ impl<D: BlockDevice> Fat32<D> {
         if clusters < 65_525 || clusters > 0x0fff_fff5 {
             return Err(KernelError::BadFormat);
         }
-        let fat_entries = u64::from(fat32).checked_mul((SECTOR / 4) as u64).ok_or(KernelError::Corrupt)?;
+        let fat_entries = u64::from(fat32)
+            .checked_mul((SECTOR / 4) as u64)
+            .ok_or(KernelError::Corrupt)?;
         if fat_entries < clusters + 2 || root < 2 || u64::from(root) >= clusters + 2 {
             return Err(KernelError::Corrupt);
         }
-        let fat_start = start.checked_add(u64::from(reserved)).ok_or(KernelError::Corrupt)?;
+        let fat_start = start
+            .checked_add(u64::from(reserved))
+            .ok_or(KernelError::Corrupt)?;
         let data_start = start.checked_add(data_rel).ok_or(KernelError::Corrupt)?;
         let volume_end = start.checked_add(total).ok_or(KernelError::Corrupt)?;
         if volume_end > device.sector_count() {
@@ -142,27 +162,51 @@ impl<D: BlockDevice> Fat32<D> {
         let relative = u64::from(cluster - 2)
             .checked_mul(u64::from(self.geometry.sectors_per_cluster))
             .ok_or(KernelError::Corrupt)?;
-        let sector = self.geometry.data_start.checked_add(relative).ok_or(KernelError::Corrupt)?;
-        let last = sector.checked_add(u64::from(self.geometry.sectors_per_cluster))
+        let sector = self
+            .geometry
+            .data_start
+            .checked_add(relative)
             .ok_or(KernelError::Corrupt)?;
-        let volume_end = self.geometry.volume_start.checked_add(self.geometry.volume_sectors)
+        let last = sector
+            .checked_add(u64::from(self.geometry.sectors_per_cluster))
             .ok_or(KernelError::Corrupt)?;
-        if last > volume_end { return Err(KernelError::Corrupt); }
+        let volume_end = self
+            .geometry
+            .volume_start
+            .checked_add(self.geometry.volume_sectors)
+            .ok_or(KernelError::Corrupt)?;
+        if last > volume_end {
+            return Err(KernelError::Corrupt);
+        }
         Ok(sector)
     }
 
     fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>> {
-        if !self.cluster_valid(cluster) { return Err(KernelError::Corrupt); }
-        let byte = u64::from(cluster).checked_mul(4).ok_or(KernelError::Corrupt)?;
-        let sector = self.geometry.fat_start.checked_add(byte / SECTOR as u64).ok_or(KernelError::Corrupt)?;
+        if !self.cluster_valid(cluster) {
+            return Err(KernelError::Corrupt);
+        }
+        let byte = u64::from(cluster)
+            .checked_mul(4)
+            .ok_or(KernelError::Corrupt)?;
+        let sector = self
+            .geometry
+            .fat_start
+            .checked_add(byte / SECTOR as u64)
+            .ok_or(KernelError::Corrupt)?;
         if byte / SECTOR as u64 >= u64::from(self.geometry.fat_sectors) {
             return Err(KernelError::Corrupt);
         }
         let mut b = [0u8; SECTOR];
         self.device.read(sector, &mut b)?;
         let offset = (byte % SECTOR as u64) as usize;
-        let value = u32::from_le_bytes(b[offset..offset + 4].try_into().map_err(|_| KernelError::Corrupt)?) & 0x0fff_ffff;
-        if value >= EOC_MIN { return Ok(None); }
+        let value = u32::from_le_bytes(
+            b[offset..offset + 4]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        ) & 0x0fff_ffff;
+        if value >= EOC_MIN {
+            return Ok(None);
+        }
         if value == 0 || value == 1 || value == BAD_CLUSTER || !self.cluster_valid(value) {
             return Err(KernelError::Corrupt);
         }
@@ -181,18 +225,28 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     fn read_file_bytes(&mut self, first: u32, offset: u32, out: &mut [u8]) -> Result<usize> {
-        if out.is_empty() { return Ok(0); }
-        let cluster_bytes = self.geometry.sectors_per_cluster.checked_mul(SECTOR as u32).ok_or(KernelError::Corrupt)?;
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let cluster_bytes = self
+            .geometry
+            .sectors_per_cluster
+            .checked_mul(SECTOR as u32)
+            .ok_or(KernelError::Corrupt)?;
         let mut done = 0usize;
         while done < out.len() {
-            let absolute = offset.checked_add(u32::try_from(done).map_err(|_| KernelError::Corrupt)?)
+            let absolute = offset
+                .checked_add(u32::try_from(done).map_err(|_| KernelError::Corrupt)?)
                 .ok_or(KernelError::Corrupt)?;
             let cluster_index = absolute / cluster_bytes;
             let within_cluster = absolute % cluster_bytes;
             let cluster = self.cluster_at(first, cluster_index)?;
             let sector_index = within_cluster / SECTOR as u32;
             let within_sector = (within_cluster % SECTOR as u32) as usize;
-            let sector = self.cluster_sector(cluster)?.checked_add(u64::from(sector_index)).ok_or(KernelError::Corrupt)?;
+            let sector = self
+                .cluster_sector(cluster)?
+                .checked_add(u64::from(sector_index))
+                .ok_or(KernelError::Corrupt)?;
             let mut block = [0u8; SECTOR];
             self.device.read(sector, &mut block)?;
             let count = (SECTOR - within_sector).min(out.len() - done);
@@ -203,16 +257,24 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     fn write_file_bytes(&mut self, first: u32, offset: u32, data: &[u8]) -> Result<usize> {
-        let cluster_bytes = self.geometry.sectors_per_cluster.checked_mul(SECTOR as u32).ok_or(KernelError::Corrupt)?;
+        let cluster_bytes = self
+            .geometry
+            .sectors_per_cluster
+            .checked_mul(SECTOR as u32)
+            .ok_or(KernelError::Corrupt)?;
         let mut done = 0usize;
         while done < data.len() {
-            let absolute = offset.checked_add(u32::try_from(done).map_err(|_| KernelError::Corrupt)?)
+            let absolute = offset
+                .checked_add(u32::try_from(done).map_err(|_| KernelError::Corrupt)?)
                 .ok_or(KernelError::NoSpace)?;
             let cluster = self.cluster_at(first, absolute / cluster_bytes)?;
             let within_cluster = absolute % cluster_bytes;
             let sector_index = within_cluster / SECTOR as u32;
             let within_sector = (within_cluster % SECTOR as u32) as usize;
-            let sector = self.cluster_sector(cluster)?.checked_add(u64::from(sector_index)).ok_or(KernelError::Corrupt)?;
+            let sector = self
+                .cluster_sector(cluster)?
+                .checked_add(u64::from(sector_index))
+                .ok_or(KernelError::Corrupt)?;
             let mut block = [0u8; SECTOR];
             self.device.read(sector, &mut block)?;
             let count = (SECTOR - within_sector).min(data.len() - done);
@@ -223,14 +285,20 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(done)
     }
 
-    fn root_entry(&mut self, wanted: Option<&[u8]>, cursor: &mut u32) -> Result<Option<(u64, [u8; 32])>> {
+    fn root_entry(
+        &mut self,
+        wanted: Option<&[u8]>,
+        cursor: &mut u32,
+    ) -> Result<Option<(u64, [u8; 32])>> {
         let target = *cursor;
         let mut cluster = self.geometry.root_cluster;
         let mut traversed = 0u32;
         loop {
             let base = self.cluster_sector(cluster)?;
             for sector_index in 0..self.geometry.sectors_per_cluster {
-                let sector_no = base.checked_add(u64::from(sector_index)).ok_or(KernelError::Corrupt)?;
+                let sector_no = base
+                    .checked_add(u64::from(sector_index))
+                    .ok_or(KernelError::Corrupt)?;
                 let mut sector = [0u8; SECTOR];
                 self.device.read(sector_no, &mut sector)?;
                 for slot in 0..16usize {
@@ -239,11 +307,16 @@ impl<D: BlockDevice> Fat32<D> {
                     let start = slot * 32;
                     let mut raw = [0u8; 32];
                     raw.copy_from_slice(&sector[start..start + 32]);
-                    if raw[0] == 0 { return Ok(None); }
-                    if raw[0] == 0xe5 || raw[11] == ATTR_LONG_NAME || raw[11] & ATTR_VOLUME_ID != 0 {
+                    if raw[0] == 0 {
+                        return Ok(None);
+                    }
+                    if raw[0] == 0xe5 || raw[11] == ATTR_LONG_NAME || raw[11] & ATTR_VOLUME_ID != 0
+                    {
                         continue;
                     }
-                    if raw[11] & 0xc0 != 0 { return Err(KernelError::Corrupt); }
+                    if raw[11] & 0xc0 != 0 {
+                        return Err(KernelError::Corrupt);
+                    }
                     if let Some(name) = wanted {
                         if short_name_eq(&raw, name) {
                             return Ok(Some((sector_no * 16 + slot as u64, raw)));
@@ -254,7 +327,9 @@ impl<D: BlockDevice> Fat32<D> {
                 }
             }
             traversed += 1;
-            if traversed > self.geometry.cluster_count { return Err(KernelError::Corrupt); }
+            if traversed > self.geometry.cluster_count {
+                return Err(KernelError::Corrupt);
+            }
             match self.next_cluster(cluster)? {
                 Some(next) => cluster = next,
                 None => return Ok(None),
@@ -264,32 +339,64 @@ impl<D: BlockDevice> Fat32<D> {
 
     fn lookup_root(&mut self, name: &[u8]) -> Result<Node> {
         let mut cursor = 0;
-        let (entry, raw) = self.root_entry(Some(name), &mut cursor)?.ok_or(KernelError::NotFound)?;
+        let (entry, raw) = self
+            .root_entry(Some(name), &mut cursor)?
+            .ok_or(KernelError::NotFound)?;
         let attr = raw[11];
         let cluster_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
         let cluster_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
         let first = (cluster_hi << 16) | cluster_lo;
         let size = u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
         let is_dir = attr & ATTR_DIRECTORY != 0;
-        if first == 0 && (is_dir || size != 0) { return Err(KernelError::Corrupt); }
-        if first != 0 && !self.cluster_valid(first) { return Err(KernelError::Corrupt); }
-        Ok(Node { start: first, size, is_dir, entry })
+        if first == 0 && (is_dir || size != 0) {
+            return Err(KernelError::Corrupt);
+        }
+        if first != 0 && !self.cluster_valid(first) {
+            return Err(KernelError::Corrupt);
+        }
+        Ok(Node {
+            start: first,
+            size,
+            is_dir,
+            entry,
+        })
     }
 }
 
 fn short_name_eq(raw: &[u8; 32], path: &[u8]) -> bool {
-    if path.is_empty() || path.len() > 12 || path.contains(&b'/') { return false; }
+    if path.is_empty() || path.len() > 12 || path.contains(&b'/') {
+        return false;
+    }
     let mut rendered = [0u8; 13];
     let mut len = 0usize;
-    let base_end = raw[..8].iter().rposition(|b| *b != b' ').map_or(0, |i| i + 1);
-    let ext_end = raw[8..11].iter().rposition(|b| *b != b' ').map_or(0, |i| i + 1);
-    if base_end == 0 { return false; }
-    for b in &raw[..base_end] { rendered[len] = ascii_upper(*b); len += 1; }
-    if ext_end != 0 {
-        rendered[len] = b'.'; len += 1;
-        for b in &raw[8..8 + ext_end] { rendered[len] = ascii_upper(*b); len += 1; }
+    let base_end = raw[..8]
+        .iter()
+        .rposition(|b| *b != b' ')
+        .map_or(0, |i| i + 1);
+    let ext_end = raw[8..11]
+        .iter()
+        .rposition(|b| *b != b' ')
+        .map_or(0, |i| i + 1);
+    if base_end == 0 {
+        return false;
     }
-    len == path.len() && rendered[..len].iter().zip(path).all(|(a,b)| *a == ascii_upper(*b))
+    for b in &raw[..base_end] {
+        rendered[len] = ascii_upper(*b);
+        len += 1;
+    }
+    if ext_end != 0 {
+        rendered[len] = b'.';
+        len += 1;
+        for b in &raw[8..8 + ext_end] {
+            rendered[len] = ascii_upper(*b);
+            len += 1;
+        }
+    }
+    len == path.len()
+        && rendered[..len]
+            .iter()
+            .zip(path)
+            .all(|(a, b)| *a == ascii_upper(*b))
 }
 
 fn ascii_upper(b: u8) -> u8 {
@@ -297,17 +404,27 @@ fn ascii_upper(b: u8) -> u8 {
 }
 
 fn render_short_name(raw: &[u8; 32]) -> Result<([u8; MAX_NAME], u8)> {
-    let base_end = raw[..8].iter().rposition(|b| *b != b' ').map_or(0, |i| i + 1);
-    let ext_end = raw[8..11].iter().rposition(|b| *b != b' ').map_or(0, |i| i + 1);
+    let base_end = raw[..8]
+        .iter()
+        .rposition(|b| *b != b' ')
+        .map_or(0, |i| i + 1);
+    let ext_end = raw[8..11]
+        .iter()
+        .rposition(|b| *b != b' ')
+        .map_or(0, |i| i + 1);
     let len = base_end + if ext_end > 0 { ext_end + 1 } else { 0 };
     if base_end == 0 || len > MAX_NAME || raw[..11].iter().any(|b| !b.is_ascii()) {
         return Err(KernelError::Corrupt);
     }
     let mut name = [0u8; MAX_NAME];
-    for i in 0..base_end { name[i] = raw[i]; }
+    for i in 0..base_end {
+        name[i] = raw[i];
+    }
     if ext_end > 0 {
         name[base_end] = b'.';
-        for i in 0..ext_end { name[base_end + 1 + i] = raw[8 + i]; }
+        for i in 0..ext_end {
+            name[base_end + 1 + i] = raw[8 + i];
+        }
     }
     Ok((name, len as u8))
 }
@@ -315,7 +432,12 @@ fn render_short_name(raw: &[u8; 32]) -> Result<([u8; MAX_NAME], u8)> {
 impl<D: BlockDevice> FileSystem for Fat32<D> {
     fn lookup(&mut self, path: &str) -> Result<Node> {
         if path == "/" {
-            return Ok(Node { start: self.geometry.root_cluster, size: 0, is_dir: true, entry: 0 });
+            return Ok(Node {
+                start: self.geometry.root_cluster,
+                size: 0,
+                is_dir: true,
+                entry: 0,
+            });
         }
         let name = path.strip_prefix('/').ok_or(KernelError::InvalidArgument)?;
         if name.is_empty() || name.contains('/') || name == "." || name == ".." {
@@ -324,42 +446,65 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         self.lookup_root(name.as_bytes())
     }
 
-    fn create(&mut self, _path: &str) -> Result<Node> { Err(KernelError::Unsupported) }
+    fn create(&mut self, _path: &str) -> Result<Node> {
+        Err(KernelError::Unsupported)
+    }
 
     fn read(&mut self, node: &Node, offset: u32, buffer: &mut [u8]) -> Result<usize> {
-        if node.is_dir { return Err(KernelError::IsDirectory); }
-        if offset >= node.size || buffer.is_empty() { return Ok(0); }
+        if node.is_dir {
+            return Err(KernelError::IsDirectory);
+        }
+        if offset >= node.size || buffer.is_empty() {
+            return Ok(0);
+        }
         let count = buffer.len().min((node.size - offset) as usize);
         self.read_file_bytes(node.start, offset, &mut buffer[..count])
     }
 
     fn write(&mut self, node: &mut Node, offset: u32, input: &[u8]) -> Result<usize> {
-        if node.is_dir { return Err(KernelError::IsDirectory); }
-        let end = offset.checked_add(u32::try_from(input.len()).map_err(|_| KernelError::NoSpace)?)
+        if node.is_dir {
+            return Err(KernelError::IsDirectory);
+        }
+        let end = offset
+            .checked_add(u32::try_from(input.len()).map_err(|_| KernelError::NoSpace)?)
             .ok_or(KernelError::NoSpace)?;
-        if end > node.size { return Err(KernelError::Unsupported); }
+        if end > node.size {
+            return Err(KernelError::Unsupported);
+        }
         self.write_file_bytes(node.start, offset, input)
     }
 
-    fn truncate(&mut self, _node: &mut Node) -> Result<()> { Err(KernelError::Unsupported) }
+    fn truncate(&mut self, _node: &mut Node) -> Result<()> {
+        Err(KernelError::Unsupported)
+    }
 
     fn next_entry(&mut self, node: &Node, cursor: &mut u32) -> Result<Option<DirEntry>> {
         if !node.is_dir || node.entry != 0 || node.start != self.geometry.root_cluster {
             return Err(KernelError::NotDirectory);
         }
-        let Some((_id, raw)) = self.root_entry(None, cursor)? else { return Ok(None); };
+        let Some((_id, raw)) = self.root_entry(None, cursor)? else {
+            return Ok(None);
+        };
         let attr = raw[11];
         let first = (u32::from(u16::from_le_bytes([raw[20], raw[21]])) << 16)
             | u32::from(u16::from_le_bytes([raw[26], raw[27]]));
         let size = u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
         let (name, name_len) = render_short_name(&raw)?;
         Ok(Some(DirEntry {
-            name, name_len,
-            node: Node { start: first, size, is_dir: attr & ATTR_DIRECTORY != 0, entry: 1 },
+            name,
+            name_len,
+            node: Node {
+                start: first,
+                size,
+                is_dir: attr & ATTR_DIRECTORY != 0,
+                entry: 1,
+            },
         }))
     }
 
-    fn sync(&mut self) -> Result<()> { self.device.flush() }
+    fn sync(&mut self) -> Result<()> {
+        self.device.flush()
+    }
 }
 
 #[cfg(test)]
@@ -367,15 +512,22 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
-    struct MemDisk { sectors: Vec<[u8; SECTOR]> }
+    struct MemDisk {
+        sectors: Vec<[u8; SECTOR]>,
+    }
     impl BlockDevice for MemDisk {
-        fn sector_count(&self) -> u64 { self.sectors.len() as u64 }
+        fn sector_count(&self) -> u64 {
+            self.sectors.len() as u64
+        }
         fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
             out.copy_from_slice(self.sectors.get(sector as usize).ok_or(KernelError::Io)?);
             Ok(())
         }
         fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
-            self.sectors.get_mut(sector as usize).ok_or(KernelError::Io)?.copy_from_slice(data);
+            self.sectors
+                .get_mut(sector as usize)
+                .ok_or(KernelError::Io)?
+                .copy_from_slice(data);
             Ok(())
         }
     }
@@ -385,7 +537,9 @@ mod tests {
         const FAT_SECTORS: usize = 512;
         const CLUSTERS: usize = 65_525;
         const TOTAL: usize = RESERVED + FAT_SECTORS + CLUSTERS;
-        let mut disk = MemDisk { sectors: std::vec![[0; SECTOR]; TOTAL] };
+        let mut disk = MemDisk {
+            sectors: std::vec![[0; SECTOR]; TOTAL],
+        };
         let b = &mut disk.sectors[0];
         b[0..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
         b[11..13].copy_from_slice(&512u16.to_le_bytes());
@@ -447,6 +601,9 @@ mod tests {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let mut node = fs.lookup("/HELLO.TXT").unwrap();
         assert_eq!(fs.write(&mut node, 0, b"HELLO").unwrap(), 5);
-        assert_eq!(fs.write(&mut node, 0, b"toolong"), Err(KernelError::Unsupported));
+        assert_eq!(
+            fs.write(&mut node, 0, b"toolong"),
+            Err(KernelError::Unsupported)
+        );
     }
 }
