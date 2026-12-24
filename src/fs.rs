@@ -429,7 +429,12 @@ fn root_name(path: &str) -> Result<&[u8], KernelError> {
         return Ok(&[]);
     }
     let name = path.strip_prefix('/').ok_or(KernelError::InvalidArgument)?;
-    if name.is_empty() || name.contains('/') || name.len() > NAME_BYTES {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.len() > NAME_BYTES
+    {
         return Err(KernelError::InvalidArgument);
     }
     if !name
@@ -720,6 +725,14 @@ mod vfs_adapter_tests {
         );
         assert_eq!(
             mounted.open(1, "/nested/name", O_CREAT | O_RDWR),
+            Err(KernelError::InvalidArgument)
+        );
+        assert_eq!(
+            mounted.open(1, "/..", O_CREAT | O_RDWR),
+            Err(KernelError::InvalidArgument)
+        );
+        assert_eq!(
+            mounted.open(1, "/.", O_CREAT | O_RDWR),
             Err(KernelError::InvalidArgument)
         );
     }
