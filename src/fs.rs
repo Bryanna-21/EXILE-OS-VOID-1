@@ -382,3 +382,240 @@ mod tests {
 
 // The mounted-filesystem descriptor layer is separate from NebulaFS v1.
 pub mod vfs;
+
+// K6.2: bridge the existing on-disk NebulaFS to the shared storage and VFS contracts.
+use crate::drivers::storage::{BlockDevice as SectorDevice, SECTOR};
+use crate::error::KernelError;
+use crate::fs::vfs::{self, FileSystem, Node};
+
+struct StorageAdapter<D>(D);
+
+impl<D: SectorDevice> BlockDevice for StorageAdapter<D> {
+    type Error = KernelError;
+
+    fn sector_count(&self) -> u64 {
+        self.0.sector_count()
+    }
+
+    fn read_sector(
+        &mut self,
+        sector: u64,
+        output: &mut [u8; SECTOR_SIZE],
+    ) -> Result<(), Self::Error> {
+        let output: &mut [u8; SECTOR] = output;
+        self.0.read(sector, output)
+    }
+
+    fn write_sector(
+        &mut self,
+        sector: u64,
+        input: &[u8; SECTOR_SIZE],
+    ) -> Result<(), Self::Error> {
+        let input: &[u8; SECTOR] = input;
+        self.0.write(sector, input)
+    }
+}
+
+fn map_fs_error(error: FsError<KernelError>) -> KernelError {
+    match error {
+        FsError::Device(error) => error,
+        FsError::NotFormatted | FsError::CorruptMetadata => KernelError::Corrupt,
+        FsError::UnsupportedVersion => KernelError::Unsupported,
+        FsError::NoSpace | FsError::FileTooLarge | FsError::BufferTooSmall => KernelError::NoSpace,
+        FsError::InvalidName => KernelError::InvalidArgument,
+        FsError::NotFound => KernelError::NotFound,
+        FsError::AlreadyExists => KernelError::AlreadyExists,
+    }
+}
+
+fn root_name(path: &str) -> Result<&[u8], KernelError> {
+    if path == "/" {
+        return Ok(&[]);
+    }
+    let name = path.strip_prefix('/').ok_or(KernelError::InvalidArgument)?;
+    if name.is_empty() || name.contains('/') || name.as_bytes().len() > NAME_BYTES {
+        return Err(KernelError::InvalidArgument);
+    }
+    if !name.as_bytes().iter().all(|b| {
+        matches!(*b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-')
+    }) {
+        return Err(KernelError::InvalidArgument);
+    }
+    Ok(name.as_bytes())
+}
+
+impl<D: SectorDevice> NebulaFs<StorageAdapter<D>> {
+    fn node_for_slot(&mut self, slot: usize) -> Result<Node, KernelError> {
+        if slot >= MAX_FILES {
+            return Err(KernelError::Corrupt);
+        }
+        let record = self.read_record(slot).map_err(map_fs_error)?;
+        if record[0] != USED {
+            return Err(KernelError::NotFound);
+        }
+        let size = u32::from_le_bytes(record[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
+        Ok(Node {
+            start: slot as u32,
+            size,
+            is_dir: false,
+            entry: slot as u64 + 1,
+        })
+    }
+
+    fn check_node(&mut self, node: &Node) -> Result<usize, KernelError> {
+        if node.is_dir || node.entry == 0 || node.entry > MAX_FILES as u64 {
+            return Err(if node.is_dir { KernelError::IsDirectory } else { KernelError::Corrupt });
+        }
+        let slot = node.entry as usize - 1;
+        let record = self.read_record(slot).map_err(map_fs_error)?;
+        if record[0] != USED || node.start as usize != slot {
+            return Err(KernelError::NotFound);
+        }
+        Ok(slot)
+    }
+}
+
+impl<D: SectorDevice> FileSystem for NebulaFs<StorageAdapter<D>> {
+    fn lookup(&mut self, path: &str) -> crate::error::Result<Node> {
+        let name = root_name(path)?;
+        if name.is_empty() {
+            return Ok(Node { start: 0, size: 0, is_dir: true, entry: 0 });
+        }
+        let slot = self.find_slot(name).map_err(map_fs_error)?.ok_or(KernelError::NotFound)?;
+        self.node_for_slot(slot)
+    }
+
+    fn create(&mut self, path: &str) -> crate::error::Result<Node> {
+        let name = root_name(path)?;
+        if name.is_empty() {
+            return Err(KernelError::AlreadyExists);
+        }
+        self.create(name).map_err(map_fs_error)?;
+        self.lookup(path)
+    }
+
+    fn read(&mut self, node: &Node, offset: u32, buffer: &mut [u8]) -> crate::error::Result<usize> {
+        let slot = self.check_node(node)?;
+        let record = self.read_record(slot).map_err(map_fs_error)?;
+        let size = u32::from_le_bytes(record[28..32].try_into().map_err(|_| KernelError::Corrupt)?) as usize;
+        let offset = offset as usize;
+        if offset >= size || buffer.is_empty() {
+            return Ok(0);
+        }
+        let count = buffer.len().min(size - offset);
+        let mut data = [0u8; MAX_FILE_BYTES];
+        self.read_file_slot(slot, &mut data).map_err(map_fs_error)?;
+        buffer[..count].copy_from_slice(&data[offset..offset + count]);
+        Ok(count)
+    }
+
+    fn write(&mut self, node: &mut Node, offset: u32, input: &[u8]) -> crate::error::Result<usize> {
+        let slot = self.check_node(node)?;
+        let start = offset as usize;
+        let end = start.checked_add(input.len()).ok_or(KernelError::NoSpace)?;
+        if end > MAX_FILE_BYTES {
+            return Err(KernelError::NoSpace);
+        }
+        let mut record = self.read_record(slot).map_err(map_fs_error)?;
+        let mut data = [0u8; MAX_FILE_BYTES];
+        self.read_file_slot(slot, &mut data).map_err(map_fs_error)?;
+        data[start..end].copy_from_slice(input);
+        self.write_file_data(slot, &data).map_err(map_fs_error)?;
+        let old_size = u32::from_le_bytes(record[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
+        let size = old_size.max(u32::try_from(end).map_err(|_| KernelError::NoSpace)?);
+        record[28..32].copy_from_slice(&size.to_le_bytes());
+        self.write_record(slot, &record).map_err(map_fs_error)?;
+        node.size = size;
+        Ok(input.len())
+    }
+
+    fn truncate(&mut self, node: &mut Node) -> crate::error::Result<()> {
+        let slot = self.check_node(node)?;
+        self.write_file_data(slot, &[0u8; MAX_FILE_BYTES]).map_err(map_fs_error)?;
+        let mut record = self.read_record(slot).map_err(map_fs_error)?;
+        record[28..32].copy_from_slice(&0u32.to_le_bytes());
+        self.write_record(slot, &record).map_err(map_fs_error)?;
+        node.size = 0;
+        Ok(())
+    }
+
+    fn next_entry(
+        &mut self,
+        node: &Node,
+        cursor: &mut u32,
+    ) -> crate::error::Result<Option<vfs::DirEntry>> {
+        if !node.is_dir || node.entry != 0 {
+            return Err(KernelError::NotDirectory);
+        }
+        while (*cursor as usize) < MAX_FILES {
+            let slot = *cursor as usize;
+            *cursor = cursor.checked_add(1).ok_or(KernelError::Corrupt)?;
+            let record = self.read_record(slot).map_err(map_fs_error)?;
+            if record[0] != USED {
+                continue;
+            }
+            let name_end = record[4..28].iter().position(|b| *b == 0).unwrap_or(NAME_BYTES);
+            if name_end == 0 || name_end > vfs::MAX_NAME {
+                return Err(KernelError::Corrupt);
+            }
+            let mut name = [0u8; vfs::MAX_NAME];
+            name[..name_end].copy_from_slice(&record[4..4 + name_end]);
+            let child = self.node_for_slot(slot)?;
+            return Ok(Some(vfs::DirEntry { name, name_len: name_end as u8, node: child }));
+        }
+        Ok(None)
+    }
+
+    fn sync(&mut self) -> crate::error::Result<()> {
+        self.device.0.flush()
+    }
+}
+
+/// A VFS mounted on the repository's bounded NebulaFS v1 format.
+pub struct NebulaVfs<D: SectorDevice> {
+    inner: vfs::Vfs<NebulaFs<StorageAdapter<D>>>,
+}
+
+impl<D: SectorDevice> NebulaVfs<D> {
+    pub fn format(device: D) -> crate::error::Result<Self> {
+        let fs = NebulaFs::format(StorageAdapter(device)).map_err(map_fs_error)?;
+        Ok(Self { inner: vfs::Vfs::new(fs) })
+    }
+
+    pub fn mount(device: D) -> crate::error::Result<Self> {
+        let fs = NebulaFs::mount(StorageAdapter(device)).map_err(map_fs_error)?;
+        Ok(Self { inner: vfs::Vfs::new(fs) })
+    }
+
+    pub fn open(&mut self, owner: usize, path: &str, flags: u32) -> crate::error::Result<usize> {
+        self.inner.open(owner, path, flags)
+    }
+
+    pub fn read(&mut self, owner: usize, fd: usize, output: &mut [u8]) -> crate::error::Result<usize> {
+        self.inner.read(owner, fd, output)
+    }
+
+    pub fn write(&mut self, owner: usize, fd: usize, input: &[u8]) -> crate::error::Result<usize> {
+        self.inner.write(owner, fd, input)
+    }
+
+    pub fn seek(&mut self, owner: usize, fd: usize, offset: u32) -> crate::error::Result<u32> {
+        self.inner.seek(owner, fd, offset)
+    }
+
+    pub fn read_dir(&mut self, owner: usize, fd: usize) -> crate::error::Result<Option<vfs::DirEntry>> {
+        self.inner.read_dir(owner, fd)
+    }
+
+    pub fn close(&mut self, owner: usize, fd: usize) -> crate::error::Result<()> {
+        self.inner.close(owner, fd)
+    }
+
+    pub fn close_owner(&mut self, owner: usize) -> crate::error::Result<()> {
+        self.inner.close_owner(owner)
+    }
+
+    pub fn sync(&mut self) -> crate::error::Result<()> {
+        self.inner.sync()
+    }
+}
