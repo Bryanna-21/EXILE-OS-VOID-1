@@ -12,6 +12,7 @@ static STOP_LOW: AtomicBool = AtomicBool::new(false);
 static SLEEP_DELTA: AtomicU64 = AtomicU64::new(u64::MAX);
 static PASSES: AtomicU64 = AtomicU64::new(0);
 static FAILS: AtomicU64 = AtomicU64::new(0);
+static DEADLINE_FIRED: AtomicBool = AtomicBool::new(false);
 static RO_PROBE: u64 = 0xdead_beef_cafe_f00d;
 static mut XPROBE: [u32; 2] = [arch::RETURN_INSN, arch::RETURN_INSN];
 
@@ -46,6 +47,42 @@ extern "C" fn sleeper(_: usize) {
 extern "C" fn brief(_: usize) {}
 #[inline(never)]
 extern "C" fn text_probe() {}
+
+fn deadline_callback(argument: u64) {
+    DEADLINE_FIRED.store(argument == 0x4b33, SeqCst);
+}
+
+fn timer_deadline_service() {
+    DEADLINE_FIRED.store(false, SeqCst);
+    let deadline = monotonic_ns().saturating_add(30_000_000);
+    let scheduled = schedule_deadline_callback(deadline, deadline_callback, 0x4b33);
+    let cancelled = schedule_deadline_callback(
+        deadline.saturating_add(1_000_000_000),
+        deadline_callback,
+        0xdead,
+    );
+    let cancel_ok = cancelled
+        .and_then(|id| cancel_deadline(id).map(|_| id))
+        .is_ok();
+    let mut fired = false;
+    for _ in 0..100 {
+        if DEADLINE_FIRED.load(SeqCst) {
+            fired = true;
+            break;
+        }
+        sleep(1);
+    }
+    check("deadline callback is deferred out of IRQ context and fires", scheduled.is_ok() && fired);
+    check("cancelled deadline never fires and its ID becomes stale", cancel_ok);
+    if let Ok(id) = scheduled {
+        check(
+            "expired callback deadline cannot be cancelled twice",
+            cancel_deadline(id) == Err(nebula_core::time::TimeError::StaleTimer),
+        );
+    } else {
+        check("expired callback deadline cannot be cancelled twice", false);
+    }
+}
 
 fn ticks() -> u64 {
     arch::syscall(SYS_TICKS, 0)
@@ -335,6 +372,7 @@ pub extern "C" fn supervisor(_: usize) {
     memory_protection();
     user_copy_fault_containment();
     physical_memory();
+    timer_deadline_service();
     scheduling();
     reclamation();
     user_mode();
