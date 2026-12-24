@@ -35,3 +35,13 @@ best-effort rollback on reported I/O errors. VFAT name publication and rename
 source retirement now update their bounded LFN/short-entry sequences through
 the batch path. Tests cover rollback across sectors and coalescing records in
 one sector. This does not provide journaling or crash atomicity.
+
+
+## 2026-12-25 — K6.15
+
+Added a power-loss test device that permanently rejects writes after a selected
+write boundary, including rollback attempts. A test interrupts a mirrored FAT
+update between copies, remounts the volume, and verifies that the primary and
+secondary FATs remain divergent and are not automatically repaired. This
+qualifies the current recovery boundary; it does not add a recovery mechanism,
+journal, or crash-atomic guarantee.
