@@ -1041,6 +1041,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_duplicate_names_and_read_only_file_mutation() {
+        let mut disk = fixture();
+        let data_start = 32 + 2 * 512;
+        disk.sectors[data_start][11] |= ATTR_READ_ONLY;
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.create("/HELLO.TXT"), Err(KernelError::AlreadyExists));
+        assert_eq!(fs.create("/TOO.LONG.NAME"), Err(KernelError::InvalidArgument));
+        let mut node = fs.lookup("/hello.txt").unwrap();
+        assert_eq!(
+            fs.write(&mut node, 0, b"blocked"),
+            Err(KernelError::PermissionDenied)
+        );
+    }
+
+    #[test]
     fn existing_file_write_is_bounded_to_allocated_size() {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let mut node = fs.lookup("/HELLO.TXT").unwrap();
