@@ -118,6 +118,12 @@ impl WaitQueue {
         self.len = 0;
         ready
     }
+
+    /// Discard every waiter, e.g. when the owning process slot is being torn down.
+    pub fn clear(&mut self) {
+        self.entries = [None; MAX_WAITERS];
+        self.len = 0;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
