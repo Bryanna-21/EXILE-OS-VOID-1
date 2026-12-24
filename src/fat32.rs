@@ -1228,9 +1228,7 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         let (source_parent, _, _) = self.parent_and_component(from)?;
         let (target_parent, target_name, target_len) = self.parent_and_component(to)?;
         let source = self.lookup_path(from)?;
-        if source_parent == target_parent
-            && from.rsplit('/').next() == to.rsplit('/').next()
-        {
+        if source_parent == target_parent && from.rsplit('/').next() == to.rsplit('/').next() {
             return Ok(());
         }
         if source.is_dir && source_parent != target_parent {
@@ -1795,19 +1793,24 @@ mod tests {
         let mut node = fs.create("/Old report name.txt").unwrap();
         fs.write(&mut node, 0, b"rename payload").unwrap();
         fs.rename("/Old report name.txt", "/New report name.txt").unwrap();
-        assert_eq!(fs.lookup("/A descriptive filename.txt"), Err(KernelError::NotFound));
+        assert_eq!(fs.lookup("/Old report name.txt"), Err(KernelError::NotFound));
         let renamed = fs.lookup("/New report name.txt").unwrap();
         let mut output = [0u8; 20];
         let count = fs.read(&renamed, 0, &mut output).unwrap();
         assert_eq!(&output[..count], b"rename payload");
         let mut cursor = 0;
-        let root = Node { start: fs.geometry.root_cluster, size: 0, is_dir: true, entry: 0 };
+        let root = Node {
+            start: fs.geometry.root_cluster,
+            size: 0,
+            is_dir: true,
+            entry: 0,
+        };
         let mut names = 0;
         while let Some(entry) = fs.next_entry(&root, &mut cursor).unwrap() {
-            if entry.name() == b"A much newer filename.txt" {
+            if entry.name() == b"New report name.txt" {
                 names += 1;
             }
-            assert_ne!(entry.name(), b"A descriptive filename.txt");
+            assert_ne!(entry.name(), b"Old report name.txt");
         }
         assert_eq!(names, 1);
     }
@@ -1818,8 +1821,8 @@ mod tests {
         fs.mkdir("/Archive").unwrap();
         let mut node = fs.create("/Annual report.txt").unwrap();
         fs.write(&mut node, 0, b"move payload").unwrap();
-        fs.rename("/A long report name.txt", "/Archive/Moved report.txt").unwrap();
-        assert_eq!(fs.lookup("/A long report name.txt"), Err(KernelError::NotFound));
+        fs.rename("/Annual report.txt", "/Archive/Moved report.txt").unwrap();
+        assert_eq!(fs.lookup("/Annual report.txt"), Err(KernelError::NotFound));
         let moved = fs.lookup("/Archive/Moved report.txt").unwrap();
         let mut output = [0u8; 16];
         let count = fs.read(&moved, 0, &mut output).unwrap();
@@ -1832,7 +1835,7 @@ mod tests {
         fs.create("/Source report.txt").unwrap();
         fs.create("/Target report.txt").unwrap();
         assert_eq!(
-            fs.rename("/Source long name.txt", "/Target long name.txt"),
+            fs.rename("/Source report.txt", "/Target report.txt"),
             Err(KernelError::AlreadyExists)
         );
         fs.mkdir("/Folder long name").unwrap();
