@@ -97,7 +97,9 @@ static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PROCESS_TABLE: ProcessTable = ProcessTable::new();
 static mut HANDLE_TABLE: HandleTable = HandleTable::new();
 static mut DRIVER_REGISTRY: DriverRegistry = DriverRegistry::new();
-static mut NEBULA_VFS: Option<nebula_core::fs::NebulaVfs<crate::virtio_storage::VirtioBlockDevice>> = None;
+static mut NEBULA_VFS: Option<
+    nebula_core::fs::NebulaVfs<crate::virtio_storage::VirtioBlockDevice>,
+> = None;
 static mut PROCESS_ACCOUNTED_TICKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut SLEEP_REPORT_START: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut SLEEP_REPORT_PENDING: [bool; MAX_THREADS] = [false; MAX_THREADS];
@@ -152,7 +154,9 @@ fn mount_nebula_filesystem(capacity: u64) {
     match nebula_core::fs::NebulaVfs::mount(device) {
         Ok(filesystem) => {
             // SAFETY: this runs during single-threaded boot before userspace starts.
-            unsafe { NEBULA_VFS = Some(filesystem); }
+            unsafe {
+                NEBULA_VFS = Some(filesystem);
+            }
             kprintln!("nebula-fs: existing volume mounted ({} sectors)", capacity);
         }
         Err(error) => {
@@ -166,7 +170,9 @@ fn mount_nebula_filesystem(capacity: u64) {
 
 /// Execute a bounded VFS operation while serializing the mounted filesystem.
 pub fn with_nebula_vfs<R>(
-    operation: impl FnOnce(&mut nebula_core::fs::NebulaVfs<crate::virtio_storage::VirtioBlockDevice>) -> R,
+    operation: impl FnOnce(
+        &mut nebula_core::fs::NebulaVfs<crate::virtio_storage::VirtioBlockDevice>,
+    ) -> R,
 ) -> Option<R> {
     locked(|| {
         // SAFETY: all VFS access is serialized by the single-CPU IRQ-masked lock.

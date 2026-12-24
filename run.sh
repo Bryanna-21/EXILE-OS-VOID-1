@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the Rust kernel on QEMU virt with FDT-described virtio block, network, GPU and input devices.
-# The block path performs a sector read and write/read-back test; network/GPU/input remain discovery-only.
+# The block path probes existing filesystem metadata without modifying unformatted media; other devices remain discovery-only.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -13,7 +13,6 @@ esac
 log="$(mktemp)"
 disk="$(mktemp)"
 truncate -s 16M "$disk"
-printf 'NEBULA-VIRTIO-BLOCK-OK' | dd of="$disk" bs=1 conv=notrunc status=none
 trap 'rm -f "$log" "$disk"' EXIT
 if ! timeout 90 "${q[@]}" -display none -monitor none \
   -drive "if=none,format=raw,file=$disk,id=vd0" \
@@ -38,8 +37,7 @@ grep -q "virtio-mmio: Block" "$log"
 grep -q "virtio-mmio: Network" "$log"
 grep -q "virtio-mmio: Gpu" "$log"
 grep -q "virtio-mmio: Input" "$log"
-grep -q "virtio-blk: sector 0 read OK" "$log"
-grep -q "virtio-blk: sector 1 write/readback OK" "$log"
+grep -q "nebula-fs: volume not mounted; media left unchanged" "$log"
 if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-INIT: Zig userspace entered" "$log"
   grep -q "NEBULA-INIT: validated block read" "$log"
