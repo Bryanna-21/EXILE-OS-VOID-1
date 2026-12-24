@@ -3292,6 +3292,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
     if n == SYS_FILE_READ || n == SYS_FILE_WRITE {
         if !from_user { fr.set_ret(ERR); return f; }
         let slot = sched().current;
+        let Ok(fd) = usize::try_from(a0) else { fr.set_ret(ERR); return f; };
         let readable = readable_user_ranges(slot);
         let mut request = UserFileIo { buffer: 0, length: 0 };
         let request_bytes = unsafe {
@@ -3305,7 +3306,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             let writable = writable_user_ranges(slot);
             if !user_buffer_valid(slot, request.buffer, request.length, true, &writable) { fr.set_ret(ERR); return f; }
             let mut buffer = [0u8; nebula_core::fs::MAX_FILE_BYTES];
-            let result = with_nebula_vfs(|filesystem| filesystem.read(slot, a0 as usize, &mut buffer[..length]));
+            let result = with_nebula_vfs(|filesystem| filesystem.read(slot, fd, &mut buffer[..length]));
             match result {
                 Some(Ok(count)) if copy_to_user(slot, request.buffer, &buffer[..count], &writable) => fr.set_ret(count as u64),
                 _ => fr.set_ret(ERR),
@@ -3313,7 +3314,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         } else {
             let mut buffer = [0u8; nebula_core::fs::MAX_FILE_BYTES];
             if !copy_from_user(slot, request.buffer, &mut buffer[..length], &readable) { fr.set_ret(ERR); return f; }
-            let result = with_nebula_vfs(|filesystem| filesystem.write(slot, a0 as usize, &buffer[..length]));
+            let result = with_nebula_vfs(|filesystem| filesystem.write(slot, fd, &buffer[..length]));
             fr.set_ret(match result { Some(Ok(count)) => count as u64, _ => ERR });
         }
         return f;
@@ -3321,25 +3322,28 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
     if n == SYS_FILE_SEEK {
         if !from_user || a1 > u32::MAX as u64 { fr.set_ret(ERR); return f; }
         let slot = sched().current;
-        let result = with_nebula_vfs(|filesystem| filesystem.seek(slot, a0 as usize, a1 as u32));
+        let Ok(fd) = usize::try_from(a0) else { fr.set_ret(ERR); return f; };
+        let result = with_nebula_vfs(|filesystem| filesystem.seek(slot, fd, a1 as u32));
         fr.set_ret(match result { Some(Ok(offset)) => offset as u64, _ => ERR });
         return f;
     }
     if n == SYS_FILE_CLOSE {
         if !from_user { fr.set_ret(ERR); return f; }
         let slot = sched().current;
-        let result = with_nebula_vfs(|filesystem| filesystem.close(slot, a0 as usize));
+        let Ok(fd) = usize::try_from(a0) else { fr.set_ret(ERR); return f; };
+        let result = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
         fr.set_ret(match result { Some(Ok(())) => 0, _ => ERR });
         return f;
     }
     if n == SYS_FILE_READ_DIR {
         if !from_user { fr.set_ret(ERR); return f; }
         let slot = sched().current;
+        let Ok(fd) = usize::try_from(a0) else { fr.set_ret(ERR); return f; };
         let writable = writable_user_ranges(slot);
         if !user_buffer_valid(slot, a1, core::mem::size_of::<UserDirectoryEntry>() as u64, true, &writable) {
             fr.set_ret(ERR); return f;
         }
-        let result = with_nebula_vfs(|filesystem| filesystem.read_dir(slot, a0 as usize));
+        let result = with_nebula_vfs(|filesystem| filesystem.read_dir(slot, fd));
         match result {
             Some(Ok(Some(entry))) => {
                 let value = UserDirectoryEntry { name: entry.name, name_len: entry.name_len, reserved: [0; 3], size: entry.node.size };
