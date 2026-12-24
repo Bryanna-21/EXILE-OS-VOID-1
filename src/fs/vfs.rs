@@ -42,6 +42,10 @@ pub trait FileSystem {
     fn write(&mut self, node: &mut Node, offset: u32, data: &[u8]) -> Result<usize>;
     fn truncate(&mut self, node: &mut Node) -> Result<()>;
     fn next_entry(&mut self, node: &Node, cursor: &mut u32) -> Result<Option<DirEntry>>;
+    fn mkdir(&mut self, _path: &str) -> Result<Node> { Err(KernelError::Unsupported) }
+    fn unlink(&mut self, _path: &str) -> Result<()> { Err(KernelError::Unsupported) }
+    fn rmdir(&mut self, _path: &str) -> Result<()> { Err(KernelError::Unsupported) }
+    fn rename(&mut self, _from: &str, _to: &str) -> Result<()> { Err(KernelError::Unsupported) }
     fn sync(&mut self) -> Result<()>;
 }
 
@@ -193,6 +197,11 @@ impl<F: FileSystem> Vfs<F> {
         }
         self.fs.sync()
     }
+
+    pub fn mkdir(&mut self, path: &str) -> Result<Node> { self.fs.mkdir(path) }
+    pub fn unlink(&mut self, path: &str) -> Result<()> { self.fs.unlink(path) }
+    pub fn rmdir(&mut self, path: &str) -> Result<()> { self.fs.rmdir(path) }
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<()> { self.fs.rename(from, to) }
 
     /// Flush filesystem metadata and pending data without closing descriptors.
     pub fn sync(&mut self) -> Result<()> {
