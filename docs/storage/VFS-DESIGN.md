@@ -15,6 +15,22 @@ The kernel-backed VFS descriptor table now dispatches through a mounted filesyst
 
 ## Deferred until filesystem and kernel contracts exist
 
-Still deferred: inode/dentry caches, nested mount namespaces, mount lifecycle callbacks, and per-process namespace isolation. FAT32 supports traversal of existing directory trees with 8.3 names, regular-file creation, read/write/growth, truncation, and directory-chain extension. Directory creation/removal, unlink/rename, VFAT long names, journaling, and sparse files remain unsupported. FAT32 host tests cover metadata persistence and mirrored FAT updates; QEMU exercises the userspace file-syscall round trip on AArch64 and ARMv7-A. NebulaFS v1 retains its bounded root-directory create/read/write behavior.
+Still deferred: inode/dentry caches, nested mount namespaces, mount lifecycle callbacks, and per-process namespace isolation. FAT32 supports traversal of existing directory trees with 8.3 names, regular-file creation, read/write/growth, truncation, and directory-chain extension. Cross-directory directory moves, journaling, crash-atomic metadata updates, and sparse files remain unsupported. Same-directory directory rename and cross-directory regular-file moves are covered by FAT32 host tests. FAT32 host tests cover metadata persistence and mirrored FAT updates; QEMU exercises the userspace file-syscall round trip on AArch64 and ARMv7-A. NebulaFS v1 retains its bounded root-directory create/read/write behavior.
 
 These must be added with a real filesystem vtable and a kernel resource-handle ABI. The implementation must not translate arbitrary userspace pointers directly into kernel block I/O.
+
+
+## K6.11 rename and move semantics
+
+Rename resolves both parent directories and validates the destination component
+against the VFAT name rules. It rejects an existing destination, preserves the
+source short-entry metadata and cluster chain, writes the destination LFN
+sequence plus short entry, and then marks the old LFN and short entries deleted.
+This ordering favors preserving file data over avoiding duplicate links if a
+later metadata write fails.
+
+Regular files may move between directories. Directories may be renamed within
+their existing parent; moving a directory across parents is explicitly rejected
+until the implementation can update `..` safely and prevent cycles. The
+operation does not claim crash atomicity or durability beyond the block-device
+contract.

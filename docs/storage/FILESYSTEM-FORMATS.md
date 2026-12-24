@@ -49,7 +49,7 @@ The journal requires a sector size greater than 16 bytes and two consecutive sec
 
 ## Limitations
 
-- FAT32 is not yet a complete general-purpose filesystem: VFAT long names, cross-directory moves, journaling, and FSInfo maintenance remain deferred.
+- FAT32 is not yet a complete general-purpose filesystem: cross-directory directory moves, journaling, crash-atomic metadata updates, and FSInfo maintenance remain deferred. Regular-file moves between directories and bounded VFAT long names are supported.
 - Neither filesystem provides encryption, wear leveling, or bad-block management.
 - A memory fixture proves algorithmic behavior only; it is not physical-device persistence verification.
 
@@ -63,3 +63,17 @@ live directory entry referencing freed clusters. Full chain validation is perfor
 freeing. Cross-directory moves, VFAT long-name records, journaling, and crash-atomic
 multi-sector updates remain unsupported. These operations do not alter the default boot
 path or automatically format media.
+
+
+### K6.8–K6.11 VFAT namespace updates
+
+K6.8 introduced a bounded, allocation-free VFAT record codec. K6.9 integrated
+validated long-name decoding into path lookup and directory iteration. K6.10
+integrated long-name creation and collision-checked 8.3 aliases. K6.11 adds
+VFAT-aware rename and regular-file moves between directories: it writes the
+destination name and directory entry before retiring the old LFN/short-entry
+sequence, preserving the data cluster chain. The operation is not a journaled
+transaction; a failure during old-entry cleanup can leave two directory links
+to the same file. Cross-directory directory moves remain unsupported because
+they require coordinated `..` updates and cycle checks. Same-directory
+directory rename is supported.
