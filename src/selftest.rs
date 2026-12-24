@@ -72,8 +72,14 @@ fn timer_deadline_service() {
         }
         sleep(1);
     }
-    check("deadline callback is deferred out of IRQ context and fires", scheduled.is_ok() && fired);
-    check("cancelled deadline never fires and its ID becomes stale", cancel_ok);
+    check(
+        "deadline callback is deferred out of IRQ context and fires",
+        scheduled.is_ok() && fired,
+    );
+    check(
+        "cancelled deadline never fires and its ID becomes stale",
+        cancel_ok,
+    );
     if let Ok(id) = scheduled {
         check(
             "expired callback deadline cannot be cancelled twice",
