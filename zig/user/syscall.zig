@@ -82,6 +82,7 @@ pub fn open(path: []const u8, flags: u32) abi.Error!usize {
 
 /// Read through the fixed two-word file-I/O request ABI.
 pub fn read(fd: usize, output: []u8) abi.Error!usize {
+    if (output.len == 0) return 0;
     if (output.len > abi.MAX_FILE_BYTES) return error.InvalidLength;
     const request = abi.FileIoRequest{ .buffer = @intCast(@intFromPtr(output.ptr)), .length = @intCast(output.len) };
     return @intCast(try abi.decode(invoke(abi.SYS_FILE_READ, @intCast(fd), @intCast(@intFromPtr(&request)))));
@@ -89,6 +90,7 @@ pub fn read(fd: usize, output: []u8) abi.Error!usize {
 
 /// Write through the fixed two-word file-I/O request ABI.
 pub fn writeFile(fd: usize, input: []const u8) abi.Error!usize {
+    if (input.len == 0) return 0;
     if (input.len > abi.MAX_FILE_BYTES) return error.InvalidLength;
     const request = abi.FileIoRequest{ .buffer = @intCast(@intFromPtr(input.ptr)), .length = @intCast(input.len) };
     return @intCast(try abi.decode(invoke(abi.SYS_FILE_WRITE, @intCast(fd), @intCast(@intFromPtr(&request)))));
