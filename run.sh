@@ -12,9 +12,20 @@ case "$arch" in
 esac
 log="$(mktemp)"
 disk="$(mktemp)"
-truncate -s 16M "$disk"
-if [[ "${NEBULA_FS_TEST:-0}" == "1" ]]; then
-  python3 scripts/mk-nebula-fs-image.py "$disk"
+nebula_test="${NEBULA_FS_TEST:-0}"
+fat32_test="${FAT32_FS_TEST:-0}"
+if [[ "$nebula_test" == "1" && "$fat32_test" == "1" ]]; then
+  echo "choose only one filesystem test image" >&2
+  exit 2
+fi
+if [[ "$fat32_test" == "1" ]]; then
+  truncate -s 34089472 "$disk"
+  python3 scripts/mk-fat32-image.py "$disk"
+else
+  truncate -s 16M "$disk"
+  if [[ "$nebula_test" == "1" ]]; then
+    python3 scripts/mk-nebula-fs-image.py "$disk"
+  fi
 fi
 trap 'rm -f "$log" "$disk"' EXIT
 if ! timeout 90 "${q[@]}" -display none -monitor none \
@@ -40,7 +51,7 @@ grep -q "virtio-mmio: Block" "$log"
 grep -q "virtio-mmio: Network" "$log"
 grep -q "virtio-mmio: Gpu" "$log"
 grep -q "virtio-mmio: Input" "$log"
-if [[ "${NEBULA_FS_TEST:-0}" == "1" ]]; then
+if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
   grep -q "nebula-fs: existing volume mounted" "$log"
 else
   grep -q "nebula-fs: volume not mounted; media left unchanged" "$log"
@@ -48,7 +59,7 @@ fi
 if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-INIT: Zig userspace entered" "$log"
   grep -q "NEBULA-INIT: validated block read" "$log"
-  if [[ "${NEBULA_FS_TEST:-0}" == "1" ]]; then
+  if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: file syscalls PASS" "$log"
   fi
 fi
