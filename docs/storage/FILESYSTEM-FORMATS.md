@@ -150,3 +150,10 @@ does not model controller caches, torn physical-sector writes, flush ordering,
 or phone storage hardware. FAT32 still has no journal, transaction log, or
 power-loss atomicity guarantee. The existing best-effort rollback only applies
 when the device remains writable after reporting an error.
+
+
+### K6.16 — FAT mirror consistency inspection and explicit repair
+
+K6.16 adds an allocation-free, read-only scan of both mirrored FAT copies. The report includes the number of sectors compared, the number of differing sectors, and the first differing sector index. The scan compares complete sectors and never changes the medium. Single-FAT volumes return `Unsupported` for mirror operations.
+
+An explicit primary-to-secondary repair method is available to a caller that has reviewed the inspection result and deliberately chosen the primary copy as the source. It performs a full read-only comparison before writing, then rereads and copies only differing sectors. Later reads or writes can still fail after earlier sectors have been copied. Mount never invokes inspection or repair and never silently reconciles mirrors. This operation is destructive to secondary-only information and is not atomic: write failure or power loss can leave a partially repaired mirror. The method does not establish that the primary FAT is semantically correct, does not journal changes, and does not provide a durability guarantee. A successful return reports sectors examined and sectors written; callers should run inspection again to verify equality.
