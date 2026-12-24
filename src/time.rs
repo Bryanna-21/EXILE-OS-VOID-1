@@ -265,6 +265,18 @@ mod tests {
     }
 
     #[test]
+    fn future_deadline_query_ignores_already_expired_entries() {
+        let mut queue = DeadlineQueue::new();
+        queue.schedule_at(10, 1).unwrap();
+        queue.schedule_at(30, 2).unwrap();
+        assert_eq!(queue.next_deadline_after(10), Some(30));
+        assert_eq!(queue.pop_expired(10).map(|item| item.1), Some(1));
+        assert_eq!(queue.next_deadline_after(10), Some(30));
+        assert_eq!(queue.pop_expired(30).map(|item| item.1), Some(2));
+        assert_eq!(queue.next_deadline_after(30), None);
+    }
+
+    #[test]
     fn deadline_capacity_is_bounded() {
         let mut queue = DeadlineQueue::new();
         for tag in 0..MAX_DEADLINES {
