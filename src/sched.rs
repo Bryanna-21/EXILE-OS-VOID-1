@@ -197,6 +197,20 @@ mod tests {
     }
 
     #[test]
+    fn elapsed_tick_catch_up_preserves_accounting_and_wakes_sleepers_on_switch() {
+        let mut scheduler = Scheduler::new();
+        let thread = scheduler.spawn(0x1000, 2).unwrap();
+        scheduler.switch(0);
+        scheduler.sleep_current(7);
+        scheduler.advance_time_by(7);
+        assert_eq!(scheduler.now, 7);
+        assert_eq!(scheduler.threads[thread].state, State::Sleeping(7));
+        scheduler.switch(0x2000);
+        assert_eq!(scheduler.threads[thread].state, State::Running);
+        assert_eq!(scheduler.threads[thread].ran_ticks, 0);
+    }
+
+    #[test]
     fn time_and_accounting_saturate_instead_of_wrapping() {
         let mut scheduler = Scheduler::new();
         scheduler.now = u64::MAX;
