@@ -15,6 +15,8 @@ const ATTR_READ_ONLY: u8 = 0x01;
 const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_LONG_NAME: u8 = 0x0f;
+
+type DirectoryRecord = (u64, [u8; 32], [u8; MAX_NAME], u8);
 const EOC_MIN: u32 = 0x0fff_fff8;
 const BAD_CLUSTER: u32 = 0x0fff_fff7;
 
@@ -554,7 +556,7 @@ impl<D: BlockDevice> Fat32<D> {
         directory_cluster: u32,
         wanted: Option<&[u8]>,
         cursor: &mut u32,
-    ) -> Result<Option<(u64, [u8; 32], [u8; MAX_NAME], u8)>> {
+    ) -> Result<Option<DirectoryRecord>> {
         if !self.cluster_valid(directory_cluster) {
             return Err(KernelError::Corrupt);
         }
@@ -603,8 +605,6 @@ impl<D: BlockDevice> Fat32<D> {
                         continue;
                     }
                     if raw[11] & 0xc0 != 0 {
-                        pending_len = 0;
-                        pending_overflow = false;
                         return Err(KernelError::Corrupt);
                     }
                     let long_name = if pending_len != 0 && !pending_overflow {
