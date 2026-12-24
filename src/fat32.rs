@@ -361,12 +361,12 @@ impl<D: BlockDevice> Fat32<D> {
         // and linking, update it first so a mirror failure cannot leave a newly
         // allocated cluster looking free. For freeing, update mirrors first and
         // the primary last so a partial failure leaks space rather than reuses it.
-        let copies = if value == 0 {
-            (0..self.geometry.fat_count).rev().collect::<heapless::Vec<u8, 2>>()
-        } else {
-            (0..self.geometry.fat_count).collect::<heapless::Vec<u8, 2>>()
-        };
-        for copy in copies {
+        for index in 0..self.geometry.fat_count {
+            let copy = if value == 0 {
+                self.geometry.fat_count - 1 - index
+            } else {
+                index
+            };
             let base = self
                 .geometry
                 .fat_start
