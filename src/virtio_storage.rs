@@ -1,8 +1,8 @@
 //! Serialized adapter from the polling VirtIO-MMIO block driver to the shared
 //! sector-oriented storage contract. All requests use kernel-owned DMA buffers.
 
-use crate::drivers::storage::{BlockDevice, SECTOR};
-use crate::error::{KernelError, Result};
+use nebula_core::drivers::storage::{BlockDevice, SECTOR};
+use nebula_core::error::{KernelError, Result};
 
 #[derive(Clone, Copy, Debug)]
 pub struct VirtioBlockDevice {
@@ -48,5 +48,11 @@ impl BlockDevice for VirtioBlockDevice {
         }
         crate::kernel::locked(|| crate::virtio_blk::write_sector(sector, input))
             .map_err(map_error)
+    }
+
+    // The current legacy transport does not negotiate VIRTIO_BLK_F_FLUSH.
+    // Do not report a durability barrier that the hardware path cannot provide.
+    fn flush(&mut self) -> Result<()> {
+        Err(KernelError::Unsupported)
     }
 }
