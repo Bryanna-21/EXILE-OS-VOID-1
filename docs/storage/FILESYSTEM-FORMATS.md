@@ -49,7 +49,7 @@ The journal requires a sector size greater than 16 bytes and two consecutive sec
 
 ## Limitations
 
-- FAT32 is not yet a complete general-purpose filesystem: cross-directory directory moves, journaling, crash-atomic metadata updates, and FSInfo maintenance remain deferred. Regular-file moves between directories and bounded VFAT long names are supported.
+- FAT32 is not yet a complete general-purpose filesystem: cross-directory directory moves, journaling, and crash-atomic metadata updates remain deferred. Regular-file moves between directories and bounded VFAT long names are supported.
 - Neither filesystem provides encryption, wear leveling, or bad-block management.
 - A memory fixture proves algorithmic behavior only; it is not physical-device persistence verification.
 
@@ -93,3 +93,20 @@ This is best-effort rollback for a reported runtime I/O error only. If restorati
 also fails, or power is lost between sector writes, FAT copies can still diverge.
 There is no journal, durable ordering guarantee, or crash-atomic transaction; the
 underlying block device's flush support remains unchanged.
+
+
+### K6.13 FAT32 FSInfo maintenance
+
+The BPB FSInfo sector pointer is validated against the reserved region. A missing
+pointer or invalid FSInfo signatures disables the advisory feature without
+blocking an otherwise valid FAT32 mount. Valid free-cluster and next-free values
+seed the allocator's scan hint; allocation still checks the FAT entry before
+claiming any cluster.
+
+Successful cluster allocation decrements a known free count and advances the
+next-free hint. Successful full-chain release increments a known count and
+points the next-free hint at the released chain. The FSInfo sector is updated
+with read-modify-write while preserving unrelated bytes. If an FSInfo update
+fails, the FAT mutation remains successful and the in-memory count becomes
+unknown. FSInfo is advisory only: no FAT scan or mirror-repair operation is
+performed, and stale hints never override FAT contents.
