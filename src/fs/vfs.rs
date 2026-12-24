@@ -12,7 +12,7 @@ const ACCESS: u32 = 3;
 pub const FIRST_FD: usize = 3;
 pub const MAX_OPEN: usize = 32;
 pub const MAX_PATH: usize = 128;
-pub const MAX_NAME: usize = 12;
+pub const MAX_NAME: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Node {
@@ -191,6 +191,11 @@ impl<F: FileSystem> Vfs<F> {
                 *f = None;
             }
         }
+        self.fs.sync()
+    }
+
+    /// Flush filesystem metadata and pending data without closing descriptors.
+    pub fn sync(&mut self) -> Result<()> {
         self.fs.sync()
     }
 }
