@@ -176,6 +176,16 @@ impl DeadlineQueue {
             .min()
     }
 
+    /// Earliest still-future deadline, regardless of whether it is polled or callback based.
+    pub fn next_deadline_after(&self, now_ns: u64) -> Option<u64> {
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|deadline| deadline.at_ns > now_ns)
+            .map(|deadline| deadline.at_ns)
+            .min()
+    }
+
     pub fn pop_expired(&mut self, now_ns: u64) -> Option<(TimerId, u64)> {
         let (slot, deadline) = self
             .entries
