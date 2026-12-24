@@ -24,7 +24,7 @@ use nebula_core::interrupt::{
 use nebula_core::process::{ProcessState, ProcessTable};
 use nebula_core::pt::Kind;
 use nebula_core::sched::{MAX_THREADS, Scheduler, State as ThreadState};
-use nebula_core::time::{DeadlineQueue, TimeError, Timekeeper, TimerId};
+use nebula_core::time::{DeadlineHandler, DeadlineQueue, TimeError, Timekeeper, TimerId};
 use nebula_core::uaccess;
 
 pub const HZ: u64 = 100;
@@ -112,6 +112,7 @@ static mut TIMEKEEPER: Option<Timekeeper> = None;
 static mut DEADLINES: DeadlineQueue = DeadlineQueue::new();
 static mut PSCI: PsciConduit = PsciConduit::Absent;
 static mut TICK_RELOAD: u64 = 0;
+static mut NEXT_TICK_NS: u64 = 0;
 pub static EXPECT_FAULT: AtomicBool = AtomicBool::new(false);
 pub static FAULT_SEEN: AtomicU64 = AtomicU64::new(0);
 pub static OUTCOME: [AtomicU64; MAX_THREADS] = [const { AtomicU64::new(0) }; MAX_THREADS];
@@ -227,8 +228,63 @@ pub fn schedule_deadline(at_ns: u64, tag: u64) -> Result<TimerId, TimeError> {
     locked(|| deadlines().schedule_at(at_ns, tag))
 }
 
+/// Schedule a callback for an absolute monotonic deadline. The callback is transferred
+/// to the deferred-work queue by the timer IRQ and never runs in interrupt context.
+pub fn schedule_deadline_callback(
+    at_ns: u64,
+    handler: DeadlineHandler,
+    argument: u64,
+) -> Result<TimerId, TimeError> {
+    locked(|| {
+        let now = timekeeper().update(arch::counter());
+        let id = deadlines().schedule_callback_at(at_ns, handler, argument)?;
+        arm_next_timer_locked(now);
+        Ok(id)
+    })
+}
+
 pub fn cancel_deadline(id: TimerId) -> Result<u64, TimeError> {
-    locked(|| deadlines().cancel(id))
+    locked(|| {
+        let tag = deadlines().cancel(id)?;
+        let now = timekeeper().update(arch::counter());
+        arm_next_timer_locked(now);
+        Ok(tag)
+    })
+}
+
+/// Retrieve a completed non-callback deadline. Callback deadlines are dispatched
+/// automatically through deferred work.
+pub fn pop_expired_deadline(now_ns: u64) -> Option<(TimerId, u64)> {
+    locked(|| deadlines().pop_expired(now_ns))
+}
+
+fn arm_next_timer_locked(now_ns: u64) {
+    let next_tick = unsafe { NEXT_TICK_NS };
+    let callback_deadline = if deferred_work().remaining_capacity() != 0 {
+        deadlines().next_callback_deadline()
+    } else {
+        None
+    };
+    let next = callback_deadline.map_or(next_tick, |deadline| deadline.min(next_tick));
+    let delta_ns = next.saturating_sub(now_ns).max(1);
+    let scaled = (delta_ns as u128) * (timekeeper().frequency() as u128);
+    let ticks = (scaled + 999_999_999) / 1_000_000_000;
+    let reload = ticks.clamp(1, i32::MAX as u128) as u64;
+    arch::timer_arm(reload);
+}
+
+fn collect_expired_deadlines(now_ns: u64) {
+    locked(|| {
+        while deferred_work().remaining_capacity() != 0 {
+            let Some((_, handler, argument)) = deadlines().pop_expired_callback(now_ns) else {
+                break;
+            };
+            if deferred_work().enqueue(handler, argument).is_err() {
+                fatal("deferred deadline queue capacity changed unexpectedly");
+            }
+        }
+        arm_next_timer_locked(now_ns);
+    });
 }
 
 fn frames() -> &'static mut FramePool<'static> {
@@ -990,6 +1046,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         *(&raw mut GIC) = Some(gic);
         *(&raw mut TIMEKEEPER) = Some(clock);
         TICK_RELOAD = freq / HZ;
+        NEXT_TICK_NS = clock.now_ns().saturating_add(1_000_000_000 / HZ);
     }
     kprintln!(
         "timer: {} Hz counter, {} Hz tick; gic: dist {:#x} cpu {:#x}",
@@ -1005,8 +1062,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     arch::timer_arm(tick_reload());
     arch::enable_irqs();
     loop {
-        arch::wfi(); // thread 0 is the idle thread
-        run_deferred_work(4);
+        collect_expired_deadlines(monotonic_ns());
+        if run_deferred_work(4) != 0 {
+            continue;
+        }
+        arch::wfi(); // thread 0 is the idle/deferred-work executor
     }
 }
 
@@ -2498,11 +2558,35 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 return f; // spurious
             }
             if id == TIMER_PPI {
-                arch::timer_arm(tick_reload());
+                let mut tick_due = false;
+                let now_ns = locked(|| {
+                    let now = timekeeper().update(arch::counter());
+                    let next_tick = unsafe { NEXT_TICK_NS };
+                    let interval = 1_000_000_000 / HZ;
+                    if now >= next_tick {
+                        let elapsed = 1 + (now - next_tick) / interval;
+                        sched().advance_time_by(elapsed);
+                        let advance = elapsed.saturating_mul(interval);
+                        // Saturation prevents a wrapped next-tick deadline.
+                        unsafe { NEXT_TICK_NS = next_tick.saturating_add(advance) };
+                        tick_due = true;
+                    }
+                    while deferred_work().remaining_capacity() != 0 {
+                        let Some((_, handler, argument)) =
+                            deadlines().pop_expired_callback(now)
+                        else {
+                            break;
+                        };
+                        if deferred_work().enqueue(handler, argument).is_err() {
+                            fatal("deferred deadline queue capacity changed unexpectedly");
+                        }
+                    }
+                    arm_next_timer_locked(now);
+                    now
+                });
+                let _ = now_ns;
                 gic.eoi(id);
-                let _ = timekeeper().update(arch::counter());
-                sched().advance_time();
-                return reschedule(f);
+                return if tick_due { reschedule(f) } else { f };
             }
             let _ = irq_table().dispatch(id);
             gic.eoi(id);
