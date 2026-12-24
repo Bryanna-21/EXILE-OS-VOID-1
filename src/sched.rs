@@ -243,6 +243,7 @@ mod tests {
         assert_eq!(replacement, first);
         let new_generation = scheduler.generation(replacement).unwrap();
         assert_ne!(old_generation, new_generation);
+        scheduler.switch(0);
         scheduler.block_current();
         assert!(!scheduler.wake_if_generation(replacement, old_generation));
         assert_eq!(scheduler.threads[replacement].state, State::Blocked);
