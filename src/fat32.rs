@@ -332,7 +332,10 @@ impl<D: BlockDevice> Fat32<D> {
             return Err(KernelError::Corrupt);
         }
         let offset = (byte % SECTOR as u64) as usize;
-        for copy in 0..self.geometry.fat_count {
+        // The first FAT is authoritative for allocation scans. Update mirror
+        // copies first and the primary copy last, so a partial mirror failure
+        // cannot make a still-allocated primary entry look free to the allocator.
+        for copy in (0..self.geometry.fat_count).rev() {
             let base = self
                 .geometry
                 .fat_start
