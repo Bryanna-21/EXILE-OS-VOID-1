@@ -2572,8 +2572,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                         tick_due = true;
                     }
                     while deferred_work().remaining_capacity() != 0 {
-                        let Some((_, handler, argument)) =
-                            deadlines().pop_expired_callback(now)
+                        let Some((_, handler, argument)) = deadlines().pop_expired_callback(now)
                         else {
                             break;
                         };
