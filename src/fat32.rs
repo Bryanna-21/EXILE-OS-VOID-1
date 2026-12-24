@@ -426,10 +426,7 @@ impl<D: BlockDevice> Fat32<D> {
                     let invalid_cluster = (is_directory && !self.cluster_valid(entry_cluster))
                         || (entry_cluster != 0 && !self.cluster_valid(entry_cluster))
                         || (!is_directory && size != 0 && entry_cluster == 0);
-                    if raw[11] & 0xc0 != 0
-                        || invalid_cluster
-                        || render_short_name(&raw).is_err()
-                    {
+                    if raw[11] & 0xc0 != 0 || invalid_cluster || render_short_name(&raw).is_err() {
                         report.invalid_entries = report.invalid_entries.saturating_add(1);
                     }
                 }
@@ -2152,7 +2149,7 @@ mod tests {
     #[test]
     fn directory_audit_counts_deleted_slots() {
         let mut disk = fixture();
-        disk.sectors[1056][32] = 0xe5;
+        disk.sectors[1056][0] = 0xe5;
         let mut fs = Fat32::mount(disk).unwrap();
         let root = fs.geometry.root_cluster;
         let report = fs.audit_directory(root).unwrap();
