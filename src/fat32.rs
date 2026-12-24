@@ -55,6 +55,19 @@ pub struct FatMirrorRepairReport {
     pub sectors_repaired: u32,
 }
 
+/// Read-only classification summary for the primary FAT copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatTableAuditReport {
+    pub entries_scanned: u32,
+    pub free_clusters: u32,
+    pub linked_clusters: u32,
+    pub end_of_chain_clusters: u32,
+    pub bad_clusters: u32,
+    pub reserved_entries: u32,
+    pub invalid_entries: u32,
+    pub first_invalid_cluster: Option<u32>,
+}
+
 pub struct Fat32<D: BlockDevice> {
     device: D,
     geometry: Geometry,
@@ -173,6 +186,73 @@ impl<D: BlockDevice> Fat32<D> {
             sectors_examined: inspection.sectors_compared,
             sectors_repaired: repaired,
         })
+    }
+
+    /// Audit every data-cluster entry in the primary FAT without modifying it.
+    ///
+    /// This classifies individual entries only. It does not prove that chains are
+    /// acyclic, uniquely owned, or reachable from directory entries.
+    pub fn audit_primary_fat(&mut self) -> Result<FatTableAuditReport> {
+        let mut report = FatTableAuditReport {
+            entries_scanned: 0,
+            free_clusters: 0,
+            linked_clusters: 0,
+            end_of_chain_clusters: 0,
+            bad_clusters: 0,
+            reserved_entries: 0,
+            invalid_entries: 0,
+            first_invalid_cluster: None,
+        };
+        let mut block = [0u8; SECTOR];
+        for sector_index in 0..self.geometry.fat_sectors {
+            let sector = self
+                .geometry
+                .fat_start
+                .checked_add(u64::from(sector_index))
+                .ok_or(KernelError::Corrupt)?;
+            self.device.read(sector, &mut block)?;
+            for slot in 0..(SECTOR / 4) {
+                let cluster = sector_index
+                    .checked_mul((SECTOR / 4) as u32)
+                    .and_then(|base| base.checked_add(slot as u32))
+                    .ok_or(KernelError::Corrupt)?;
+                if cluster < 2 || !self.cluster_valid(cluster) {
+                    continue;
+                }
+                let offset = slot * 4;
+                let value = u32::from_le_bytes(
+                    block[offset..offset + 4]
+                        .try_into()
+                        .map_err(|_| KernelError::Corrupt)?,
+                ) & 0x0fff_ffff;
+                report.entries_scanned = report.entries_scanned.saturating_add(1);
+                match value {
+                    0 => {
+                        report.free_clusters = report.free_clusters.saturating_add(1);
+                    }
+                    1 | 0x0fff_fff0..=0x0fff_fff6 => {
+                        report.reserved_entries = report.reserved_entries.saturating_add(1);
+                    }
+                    BAD_CLUSTER => {
+                        report.bad_clusters = report.bad_clusters.saturating_add(1);
+                    }
+                    EOC_MIN..=0x0fff_ffff => {
+                        report.end_of_chain_clusters =
+                            report.end_of_chain_clusters.saturating_add(1);
+                    }
+                    _ if self.cluster_valid(value) => {
+                        report.linked_clusters = report.linked_clusters.saturating_add(1);
+                    }
+                    _ => {
+                        if report.first_invalid_cluster.is_none() {
+                            report.first_invalid_cluster = Some(cluster);
+                        }
+                        report.invalid_entries = report.invalid_entries.saturating_add(1);
+                    }
+                }
+            }
+        }
+        Ok(report)
     }
 
     pub fn into_device(self) -> D {
@@ -1808,6 +1888,40 @@ mod tests {
             u32::from_le_bytes(mirror[16..20].try_into().unwrap()),
             0xb000_0000
         );
+    }
+
+    #[test]
+    fn primary_fat_audit_classifies_entries_without_writing() {
+        let mut disk = fixture();
+        disk.sectors[32][16..20].copy_from_slice(&0x0fff_fff0u32.to_le_bytes());
+        disk.sectors[32][20..24].copy_from_slice(&BAD_CLUSTER.to_le_bytes());
+        disk.sectors[32][24..28].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        let before = disk.sectors[32];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_primary_fat().unwrap();
+        assert_eq!(report.entries_scanned, 65_525);
+        assert_eq!(report.free_clusters, 65_520);
+        assert_eq!(report.end_of_chain_clusters, 2);
+        assert_eq!(report.bad_clusters, 1);
+        assert_eq!(report.reserved_entries, 1);
+        assert_eq!(report.invalid_entries, 1);
+        assert_eq!(report.first_invalid_cluster, Some(6));
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[32], before);
+    }
+
+    #[test]
+    fn primary_fat_audit_reports_fixture_baseline() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let report = fs.audit_primary_fat().unwrap();
+        assert_eq!(report.entries_scanned, 65_525);
+        assert_eq!(report.free_clusters, 65_523);
+        assert_eq!(report.end_of_chain_clusters, 2);
+        assert_eq!(report.linked_clusters, 0);
+        assert_eq!(report.bad_clusters, 0);
+        assert_eq!(report.reserved_entries, 0);
+        assert_eq!(report.invalid_entries, 0);
+        assert_eq!(report.first_invalid_cluster, None);
     }
 
     #[test]

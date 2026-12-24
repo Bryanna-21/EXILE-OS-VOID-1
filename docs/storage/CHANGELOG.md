@@ -50,3 +50,12 @@ journal, or crash-atomic guarantee.
 ## 2026-12-25 — K6.16
 
 Added read-only full-sector comparison of mirrored FAT copies and an explicit, caller-invoked primary-to-secondary repair operation with a read-only preflight. Mount remains non-mutating. Repair is destructive to secondary-only information and can be interrupted; no journaling, semantic validation of the primary copy, or crash-atomic guarantee is claimed.
+
+
+## 2026-12-25 — K6.17
+
+Added a bounded-memory, read-only scan of the primary FAT's data-cluster
+entries. The audit classifies free, linked, end-of-chain, bad, reserved, and
+invalid values and reports the first invalid cluster. It performs no writes
+and does not claim full chain, directory reachability, cross-link, or mirror
+consistency validation.
