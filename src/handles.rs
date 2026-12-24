@@ -7,6 +7,7 @@ pub const RIGHT_READ: Rights = 1 << 0;
 pub const RIGHT_WRITE: Rights = 1 << 1;
 pub const RIGHT_TRANSFER: Rights = 1 << 2;
 pub const RIGHT_CONTROL: Rights = 1 << 3;
+pub const RIGHTS_ALL: Rights = RIGHT_READ | RIGHT_WRITE | RIGHT_TRANSFER | RIGHT_CONTROL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectType {
@@ -66,6 +67,9 @@ impl HandleTable {
         object_type: ObjectType,
         rights: Rights,
     ) -> Result<u64, HandleError> {
+        if owner_pid == 0 || rights == 0 || rights & !RIGHTS_ALL != 0 {
+            return Err(HandleError::Invalid);
+        }
         let slot = self
             .entries
             .iter()
@@ -110,6 +114,58 @@ impl HandleTable {
         Ok(entry)
     }
 
+    /// Authorize access to a kernel object without exposing its internal object ID
+    /// as a user-controlled authority token. A matching capability must belong to
+    /// the caller and contain every requested right.
+    pub fn authorize_object(
+        &self,
+        owner_pid: u64,
+        object_id: u32,
+        object_type: ObjectType,
+        required: Rights,
+    ) -> Result<Entry, HandleError> {
+        if owner_pid == 0 || required == 0 || required & !RIGHTS_ALL != 0 {
+            return Err(HandleError::Invalid);
+        }
+        let mut matching_object = false;
+        for entry in self.entries.iter().flatten() {
+            if entry.object_id != object_id || entry.object_type != object_type {
+                continue;
+            }
+            matching_object = true;
+            if entry.owner_pid == owner_pid && entry.rights & required == required {
+                return Ok(*entry);
+            }
+        }
+        if matching_object {
+            Err(HandleError::Unauthorized)
+        } else {
+            Err(HandleError::Stale)
+        }
+    }
+
+    /// Revoke all grants for one object from one process, invalidating old handles.
+    pub fn revoke_object(
+        &mut self,
+        owner_pid: u64,
+        object_id: u32,
+        object_type: ObjectType,
+    ) -> usize {
+        let mut removed = 0;
+        for slot in 0..MAX_HANDLES {
+            if self.entries[slot].is_some_and(|entry| {
+                entry.owner_pid == owner_pid
+                    && entry.object_id == object_id
+                    && entry.object_type == object_type
+            }) {
+                self.entries[slot] = None;
+                self.generations[slot] = self.generations[slot].wrapping_add(1).max(1);
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     pub fn transfer(
         &mut self,
         from: u64,
@@ -117,6 +173,9 @@ impl HandleTable {
         handle: u64,
         rights: Rights,
     ) -> Result<u64, HandleError> {
+        if from == 0 || to == 0 || from == to || rights == 0 || rights & !RIGHTS_ALL != 0 {
+            return Err(HandleError::Invalid);
+        }
         let (slot, entry) = self.find(handle)?;
         if entry.owner_pid != from {
             return Err(HandleError::WrongOwner);
@@ -196,6 +255,43 @@ mod tests {
             table.authorize(8, moved, RIGHT_READ),
             Err(HandleError::Stale)
         );
+    }
+
+    #[test]
+    fn object_authorization_enforces_owner_and_each_right() {
+        let mut table = HandleTable::new();
+        let handle = table
+            .insert(0x101, 1, ObjectType::Device, RIGHT_READ | RIGHT_WRITE)
+            .unwrap();
+        assert_eq!(
+            table.authorize_object(0x101, 1, ObjectType::Device, RIGHT_READ),
+            Ok(table.authorize(0x101, handle, RIGHT_READ).unwrap())
+        );
+        assert_eq!(
+            table.authorize_object(0x102, 1, ObjectType::Device, RIGHT_READ),
+            Err(HandleError::Unauthorized)
+        );
+        assert_eq!(
+            table.authorize_object(0x101, 1, ObjectType::Device, RIGHT_CONTROL),
+            Err(HandleError::Unauthorized)
+        );
+        assert_eq!(
+            table.authorize_object(0x101, 1, ObjectType::File, RIGHT_READ),
+            Err(HandleError::Stale)
+        );
+    }
+
+    #[test]
+    fn grants_reject_invalid_rights_and_revoke_object_is_generation_safe() {
+        let mut table = HandleTable::new();
+        assert_eq!(table.insert(0, 1, ObjectType::Device, RIGHT_READ), Err(HandleError::Invalid));
+        assert_eq!(table.insert(1, 1, ObjectType::Device, 0), Err(HandleError::Invalid));
+        assert_eq!(table.insert(1, 1, ObjectType::Device, 1 << 12), Err(HandleError::Invalid));
+        let old = table.insert(1, 1, ObjectType::Device, RIGHT_READ).unwrap();
+        assert_eq!(table.revoke_object(1, 1, ObjectType::Device), 1);
+        assert_eq!(table.authorize(1, old, RIGHT_READ), Err(HandleError::Stale));
+        let fresh = table.insert(1, 1, ObjectType::Device, RIGHT_READ).unwrap();
+        assert_ne!(old, fresh);
     }
 
     #[test]
