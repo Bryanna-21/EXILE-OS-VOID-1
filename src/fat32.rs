@@ -1555,6 +1555,36 @@ mod tests {
         }
     }
 
+    /// Simulates power loss: after the configured number of durable writes,
+    /// every subsequent write fails, including best-effort rollback attempts.
+    struct CrashDisk {
+        inner: MemDisk,
+        writes_before_loss: usize,
+        power_lost: bool,
+    }
+
+    impl BlockDevice for CrashDisk {
+        fn sector_count(&self) -> u64 {
+            self.inner.sector_count()
+        }
+
+        fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
+            self.inner.read(sector, out)
+        }
+
+        fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
+            if self.power_lost {
+                return Err(KernelError::Io);
+            }
+            if self.writes_before_loss == 0 {
+                self.power_lost = true;
+                return Err(KernelError::Io);
+            }
+            self.writes_before_loss -= 1;
+            self.inner.write(sector, data)
+        }
+    }
+
     fn fixture() -> MemDisk {
         const RESERVED: usize = 32;
         const FAT_SECTORS: usize = 512;
@@ -1692,6 +1722,59 @@ mod tests {
             u32::from_le_bytes(mirror[16..20].try_into().unwrap()),
             0xb000_0000
         );
+    }
+
+    #[test]
+    fn simulated_power_loss_during_fat_mirroring_exposes_divergence() {
+        let crash = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: 1,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        assert_eq!(fs.set_fat_entry(4, 0x0fff_ffff), Err(KernelError::Io));
+        let disk = fs.into_device().inner;
+        let mut primary = [0u8; SECTOR];
+        let mut mirror = [0u8; SECTOR];
+        let mut disk = disk;
+        disk.read(32, &mut primary).unwrap();
+        disk.read(544, &mut mirror).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(primary[16..20].try_into().unwrap()),
+            0x0fff_ffff
+        );
+        assert_eq!(u32::from_le_bytes(mirror[16..20].try_into().unwrap()), 0);
+
+        // Current mount selects the primary FAT but deliberately does not repair
+        // or reconcile the divergent secondary copy.
+        let mut remounted = Fat32::mount(disk).unwrap();
+        assert_eq!(remounted.fat_entry(4).unwrap(), 0x0fff_ffff);
+        let mut disk = remounted.into_device();
+        disk.read(544, &mut mirror).unwrap();
+        assert_eq!(u32::from_le_bytes(mirror[16..20].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn simulated_power_loss_during_directory_batch_leaves_partial_metadata() {
+        let crash = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: 1,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        let mut first = [0u8; 32];
+        first[0] = b'A';
+        let mut second = [0u8; 32];
+        second[0] = b'B';
+        let entries = [(1000 * 16, first), (1001 * 16, second)];
+        assert_eq!(fs.write_directory_entries(&entries), Err(KernelError::Io));
+
+        let disk = fs.into_device().inner;
+        assert_eq!(disk.sectors[1000][0], b'A');
+        assert_eq!(disk.sectors[1001][0], 0);
+        // A readable BPB is not evidence that the interrupted namespace batch
+        // was completed or repaired.
+        assert!(Fat32::mount(disk).is_ok());
     }
 
     #[test]

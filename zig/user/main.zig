@@ -1,27 +1,34 @@
 const syscall = @import("syscall.zig");
 const abi = @import("abi.zig");
 
+fn fileTestFailure(stage: []const u8) bool {
+    _ = syscall.write("NEBULA-INIT: file test failed at ") catch {};
+    _ = syscall.write(stage) catch {};
+    _ = syscall.write("\\n") catch {};
+    return false;
+}
+
 fn fileSyscallSelfTest() bool {
-    const fd = syscall.open("/k6test", abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return false;
+    const fd = syscall.open("/k6test", abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return fileTestFailure("open-create");
     const payload = "Nebula K6.4 file syscall roundtrip";
-    const written = syscall.writeFile(fd, payload) catch return false;
-    if (written != payload.len) return false;
-    const offset = syscall.seek(fd, 0) catch return false;
-    if (offset != 0) return false;
+    const written = syscall.writeFile(fd, payload) catch return fileTestFailure("write");
+    if (written != payload.len) return fileTestFailure("write-count");
+    const offset = syscall.seek(fd, 0) catch return fileTestFailure("seek");
+    if (offset != 0) return fileTestFailure("seek-result");
 
     var output: [payload.len]u8 = undefined;
-    const count = syscall.read(fd, &output) catch return false;
-    if (count != payload.len) return false;
+    const count = syscall.read(fd, &output) catch return fileTestFailure("read");
+    if (count != payload.len) return fileTestFailure("read-count");
     for (payload, 0..) |byte, index| {
-        if (output[index] != byte) return false;
+        if (output[index] != byte) return fileTestFailure("read-content");
     }
-    syscall.close(fd) catch return false;
+    syscall.close(fd) catch return fileTestFailure("close-file");
 
-    const directory = syscall.open("/", abi.O_RDONLY) catch return false;
+    const directory = syscall.open("/", abi.O_RDONLY) catch return fileTestFailure("open-root");
     var entry: abi.DirectoryEntry = undefined;
     var found = false;
     while (true) {
-        const has_entry = syscall.readDir(directory, &entry) catch return false;
+        const has_entry = syscall.readDir(directory, &entry) catch return fileTestFailure("read-dir");
         if (!has_entry) break;
         if (entry.name_len == 6) {
             var matches = true;
@@ -33,8 +40,9 @@ fn fileSyscallSelfTest() bool {
             if (matches) found = true;
         }
     }
-    syscall.close(directory) catch return false;
-    return found;
+    syscall.close(directory) catch return fileTestFailure("close-directory");
+    if (!found) return fileTestFailure("directory-entry-not-found");
+    return true;
 }
 
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
