@@ -71,6 +71,11 @@ jobs:
       - name: Boot ARMv7-A and require self-test PASS
         run: ./run.sh armv7
 
+      - name: Boot both architectures with NebulaFS and exercise file syscalls
+        run: |
+          NEBULA_FS_TEST=1 ./run.sh aarch64
+          NEBULA_FS_TEST=1 ./run.sh armv7
+
       - name: Run QEMU acceptance matrix
         env:
           REPEAT: "1"
