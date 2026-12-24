@@ -59,7 +59,6 @@ extern "C" fn deadline_waiter(_: usize) {
     DEADLINE_WAKE.store(true, SeqCst);
 }
 
-
 fn timer_deadline_service() {
     DEADLINE_FIRED.store(false, SeqCst);
     let deadline = monotonic_ns().saturating_add(30_000_000);
