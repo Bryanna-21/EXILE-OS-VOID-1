@@ -143,7 +143,9 @@ pub struct KernelMutex {
 }
 
 impl Default for KernelMutex {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl KernelMutex {
