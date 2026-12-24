@@ -219,7 +219,10 @@ mod tests {
             queue.enqueue(deferred_handler, value).unwrap();
         }
         assert_eq!(queue.remaining_capacity(), 0);
-        assert_eq!(queue.enqueue(deferred_handler, 99), Err(WorkQueueError::Full));
+        assert_eq!(
+            queue.enqueue(deferred_handler, 99),
+            Err(WorkQueueError::Full)
+        );
         assert_eq!(queue.pop().map(|item| item.1), Some(0));
         assert_eq!(queue.remaining_capacity(), 1);
         queue.enqueue(deferred_handler, 99).unwrap();
