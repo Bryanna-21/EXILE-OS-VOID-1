@@ -626,12 +626,20 @@ impl<D: BlockDevice> Fat32<D> {
             }
             let mut found = false;
             for suffix in 1u32..=999_999 {
-                let digits = suffix.to_string();
-                let prefix_len = 8usize.checked_sub(digits.len() + 1).ok_or(KernelError::NoSpace)?;
+                let mut digit_buffer = [0u8; 6];
+                let mut value = suffix;
+                let mut digit_count = 0usize;
+                while value != 0 {
+                    digit_count += 1;
+                    digit_buffer[6 - digit_count] = b'0' + (value % 10) as u8;
+                    value /= 10;
+                }
+                let digits = &digit_buffer[6 - digit_count..];
+                let prefix_len = 8usize.checked_sub(digit_count + 1).ok_or(KernelError::NoSpace)?;
                 alias[..8].fill(b' ');
                 alias[..prefix_len].copy_from_slice(&clean_stem[..stem_len.min(prefix_len)]);
                 alias[prefix_len] = b'~';
-                alias[prefix_len + 1..prefix_len + 1 + digits.len()].copy_from_slice(digits.as_bytes());
+                alias[prefix_len + 1..prefix_len + 1 + digit_count].copy_from_slice(digits);
                 if !self.alias_in_use(directory, &alias)? {
                     found = true;
                     break;
@@ -1051,7 +1059,8 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         let mut raw = [0u8; 32];
         raw[11] = 0x20;
         let id = self.write_named_entry(directory, name, raw)?;
-        self.node_from_entry(id, &self.directory_entry_at(id)?)
+        let entry = self.directory_entry_at(id)?;
+        self.node_from_entry(id, &entry)
     }
 
     fn mkdir(&mut self, path: &str) -> Result<Node> {
