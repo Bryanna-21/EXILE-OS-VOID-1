@@ -350,7 +350,6 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     /// Update every FAT copy while preserving each entry's reserved high nibble.
-    /// Update every FAT copy while preserving each entry's reserved high nibble.
     ///
     /// If a later mirror write fails, restore already-written sectors in reverse
     /// order. This is best-effort error rollback, not a power-loss transaction:
