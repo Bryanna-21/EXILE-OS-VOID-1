@@ -23,3 +23,11 @@ crash atomicity, journaling, or a guarantee when rollback itself fails.
 ## 2026-12-25 — K6.13
 
 Added bounded FAT32 FSInfo parsing and best-effort maintenance of free-cluster and next-free hints. Invalid FSInfo signatures disable the advisory feature without preventing a valid FAT32 volume from mounting; allocation decisions continue to consult the FAT itself. FSInfo write failures do not invalidate successful FAT mutations.
+
+
+## 2026-12-25 — K6.13
+
+Added validated FAT32 FSInfo parsing and best-effort free-count/next-free hint
+maintenance. Valid hints guide the allocation scan but never replace checking
+the authoritative FAT. Invalid FSInfo signatures disable the feature without
+blocking mount; failed FSInfo writes do not fail successful FAT mutations.
