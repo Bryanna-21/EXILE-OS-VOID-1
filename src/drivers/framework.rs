@@ -8,6 +8,7 @@ pub const MAX_DRIVERS: usize = 8;
 pub const MAX_DEVICES: usize = 16;
 const SLOT_BITS: u32 = 8;
 const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
+const MAX_GENERATION: u32 = u32::MAX >> SLOT_BITS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverError {
@@ -206,7 +207,7 @@ impl DriverRegistry {
             .position(|record| record.is_none_or(|r| r.state == DeviceState::Removed))
             .ok_or(DriverError::Full)?;
         if self.devices[slot].is_some() {
-            self.generations[slot] = self.generations[slot].wrapping_add(1).max(1);
+            self.generations[slot] = (self.generations[slot] % MAX_GENERATION) + 1;
         }
         let handle = DeviceHandle::new(slot, self.generations[slot]);
         self.devices[slot] = Some(DeviceRecord {
@@ -415,4 +416,62 @@ mod tests {
             Err(DriverError::Full)
         );
     }
+    #[test]
+    fn shared_interrupt_claims_require_both_devices_to_opt_in() {
+        let mut registry = DriverRegistry::new();
+        let shared = DeviceResources {
+            mmio_base: 0x1000,
+            mmio_size: 0x200,
+            irq: Some(44),
+            irq_shared: true,
+        };
+        registry.discover(1, 2, shared).unwrap();
+        assert_eq!(
+            registry.discover(
+                1,
+                3,
+                DeviceResources {
+                    mmio_base: 0x2000,
+                    ..shared
+                }
+            ).unwrap_err(),
+            DriverError::ResourceConflict
+        );
+        let second = DeviceResources {
+            mmio_base: 0x2000,
+            ..shared
+        };
+        assert!(registry.discover(1, 3, second).is_ok());
+        assert_eq!(
+            registry.discover(
+                1,
+                4,
+                DeviceResources {
+                    mmio_base: 0x3000,
+                    irq: Some(44),
+                    irq_shared: false,
+                }
+            ),
+            Err(DriverError::ResourceConflict)
+        );
+    }
+
+    #[test]
+    fn device_registry_capacity_is_bounded() {
+        let mut registry = DriverRegistry::new();
+        for slot in 0..MAX_DEVICES {
+            registry
+                .discover(
+                    1,
+                    slot as u32 + 1,
+                    resources(0x1000 + slot as u64 * 0x1000, 32 + slot as u32),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            registry.discover(1, 99, resources(0x20_000, 99)),
+            Err(DriverError::Full)
+        );
+    }
+
 }
