@@ -306,14 +306,24 @@ impl<D: BlockDevice> Fat32<D> {
                 next_free_is_free: None,
             });
         };
-        let sector = self.geometry.volume_start
+        let sector = self
+            .geometry
+            .volume_start
             .checked_add(u64::from(relative))
             .ok_or(KernelError::Corrupt)?;
         let mut block = [0u8; SECTOR];
         self.device.read(sector, &mut block)?;
         let lead = u32::from_le_bytes(block[0..4].try_into().map_err(|_| KernelError::Corrupt)?);
-        let structure = u32::from_le_bytes(block[484..488].try_into().map_err(|_| KernelError::Corrupt)?);
-        let trail = u32::from_le_bytes(block[508..512].try_into().map_err(|_| KernelError::Corrupt)?);
+        let structure = u32::from_le_bytes(
+            block[484..488]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let trail = u32::from_le_bytes(
+            block[508..512]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
         let signatures_valid = lead == FSINFO_LEAD_SIGNATURE
             && structure == FSINFO_STRUCT_SIGNATURE
             && trail == FSINFO_TRAIL_SIGNATURE;
@@ -329,14 +339,27 @@ impl<D: BlockDevice> Fat32<D> {
                 next_free_is_free: None,
             });
         }
-        let raw_free = u32::from_le_bytes(block[488..492].try_into().map_err(|_| KernelError::Corrupt)?);
-        let recorded_free_clusters = if raw_free == FSINFO_UNKNOWN || raw_free > self.geometry.cluster_count {
-            None
+        let raw_free = u32::from_le_bytes(
+            block[488..492]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let recorded_free_clusters =
+            if raw_free == FSINFO_UNKNOWN || raw_free > self.geometry.cluster_count {
+                None
+            } else {
+                Some(raw_free)
+            };
+        let next = u32::from_le_bytes(
+            block[492..496]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let next_free_cluster = if self.cluster_valid(next) {
+            Some(next)
         } else {
-            Some(raw_free)
+            None
         };
-        let next = u32::from_le_bytes(block[492..496].try_into().map_err(|_| KernelError::Corrupt)?);
-        let next_free_cluster = if self.cluster_valid(next) { Some(next) } else { None };
         let next_free_is_free = match next_free_cluster {
             Some(cluster) => Some(self.fat_entry(cluster)? == 0),
             None => None,
