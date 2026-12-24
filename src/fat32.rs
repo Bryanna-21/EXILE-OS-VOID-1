@@ -617,13 +617,75 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(raw)
     }
 
+    // Apply up to three adjacent directory records as one bounded metadata
+    // operation. Sectors are snapshotted before any write; if a write reports
+    // failure, restore the attempted sector and every earlier sector in reverse
+    // order because a failed block write may have partially reached the device.
+    fn write_directory_entries(&mut self, entries: &[(u64, [u8; 32])]) -> Result<()> {
+        if entries.is_empty() || entries.len() > 3 {
+            return Err(KernelError::InvalidArgument);
+        }
+        let mut sector_ids = [0u64; 3];
+        let mut originals = [[0u8; SECTOR]; 3];
+        let mut updated = [[0u8; SECTOR]; 3];
+        let mut sector_count = 0usize;
+
+        for (id, raw) in entries {
+            let sector_no = id / 16;
+            let slot = (id % 16) as usize;
+            let index = match sector_ids[..sector_count]
+                .iter()
+                .position(|existing| *existing == sector_no)
+            {
+                Some(index) => index,
+                None => {
+                    if sector_count == sector_ids.len() {
+                        return Err(KernelError::InvalidArgument);
+                    }
+                    self.device.read(sector_no, &mut originals[sector_count])?;
+                    updated[sector_count] = originals[sector_count];
+                    sector_ids[sector_count] = sector_no;
+                    sector_count += 1;
+                    sector_count - 1
+                }
+            };
+            let start = slot * 32;
+            updated[index][start..start + 32].copy_from_slice(raw);
+        }
+
+        for index in 0..sector_count {
+            if let Err(error) = self.device.write(sector_ids[index], &updated[index]) {
+                // Include the failed write: an I/O error does not guarantee that
+                // the device left the target sector untouched.
+                for rollback in (0..=index).rev() {
+                    let _ = self
+                        .device
+                        .write(sector_ids[rollback], &originals[rollback]);
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn write_directory_entry(&mut self, id: u64, raw: &[u8; 32]) -> Result<()> {
-        let sector_no = id / 16;
-        let slot = (id % 16) as usize;
-        let mut sector = [0u8; SECTOR];
-        self.device.read(sector_no, &mut sector)?;
-        sector[slot * 32..slot * 32 + 32].copy_from_slice(raw);
-        self.device.write(sector_no, &sector)
+        self.write_directory_entries(&[(id, *raw)])
+    }
+
+    fn mark_directory_entries_deleted(&mut self, ids: &[u64]) -> Result<()> {
+        if ids.is_empty() || ids.len() > 3 {
+            return Err(KernelError::InvalidArgument);
+        }
+        let mut entries = [(0u64, [0u8; 32]); 3];
+        for (index, id) in ids.iter().enumerate() {
+            let mut raw = self.directory_entry_at(*id)?;
+            if raw[0] == 0 || raw[0] == 0xe5 {
+                return Err(KernelError::NotFound);
+            }
+            raw[0] = 0xe5;
+            entries[index] = (*id, raw);
+        }
+        self.write_directory_entries(&entries[..ids.len()])
     }
 
     fn free_directory_slots(&mut self, first: u32, needed: usize) -> Result<u64> {
@@ -778,25 +840,15 @@ impl<D: BlockDevice> Fat32<D> {
         let (alias, records, lfn_count) = self.prepare_long_name(directory, name)?;
         raw[..11].copy_from_slice(&alias);
         let first = self.free_directory_slots(directory, lfn_count + 1)?;
-        let mut written = 0usize;
-        for (index, record) in records.iter().take(lfn_count).enumerate() {
-            if let Err(error) = self.write_directory_entry(first + index as u64, record) {
-                for rollback in 0..written {
-                    let _ = self.mark_entry_deleted(first + rollback as u64);
-                }
-                return Err(error);
-            }
-            written += 1;
-        }
         let short_id = first
             .checked_add(lfn_count as u64)
             .ok_or(KernelError::Corrupt)?;
-        if let Err(error) = self.write_directory_entry(short_id, &raw) {
-            for rollback in 0..written {
-                let _ = self.mark_entry_deleted(first + rollback as u64);
-            }
-            return Err(error);
+        let mut entries = [(0u64, [0u8; 32]); 3];
+        for (index, record) in records.iter().take(lfn_count).enumerate() {
+            entries[index] = (first + index as u64, *record);
         }
+        entries[lfn_count] = (short_id, raw);
+        self.write_directory_entries(&entries[..lfn_count + 1])?;
         Ok(short_id)
     }
 
@@ -1348,11 +1400,13 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         source_alias.copy_from_slice(&raw[..11]);
         let (old_lfn_ids, old_lfn_count) =
             self.preceding_lfn_slots(source_parent, source.entry, &source_alias)?;
-        for id in old_lfn_ids.iter().take(old_lfn_count) {
-            self.mark_entry_deleted(*id)?;
-        }
-        // If this write fails, the destination remains the surviving namespace link.
-        self.mark_entry_deleted(source.entry)?;
+        let mut retired = [0u64; 3];
+        retired[..old_lfn_count].copy_from_slice(&old_lfn_ids[..old_lfn_count]);
+        retired[old_lfn_count] = source.entry;
+        // Retire the old VFAT sequence and short entry together. If the bounded
+        // sector update fails, best-effort rollback keeps the source namespace
+        // entry intact; the already-published destination remains safe.
+        self.mark_directory_entries_deleted(&retired[..old_lfn_count + 1])?;
         Ok(())
     }
 
@@ -1638,6 +1692,45 @@ mod tests {
             u32::from_le_bytes(mirror[16..20].try_into().unwrap()),
             0xb000_0000
         );
+    }
+
+    #[test]
+    fn directory_entry_batch_rolls_back_prior_and_failed_sector_writes() {
+        let mut disk = fixture();
+        disk.sectors[1000][..].fill(0x31);
+        disk.sectors[1001][..].fill(0x72);
+        let original_a = disk.sectors[1000];
+        let original_b = disk.sectors[1001];
+        let fault = FaultDisk {
+            inner: disk,
+            writes_before_failure: 1,
+            failed: false,
+        };
+        let mut fs = Fat32::mount(fault).unwrap();
+        let mut first = [0u8; 32];
+        first[0] = b'A';
+        let mut second = [0u8; 32];
+        second[0] = b'B';
+        let entries = [(1000 * 16, first), (1001 * 16, second)];
+        assert_eq!(fs.write_directory_entries(&entries), Err(KernelError::Io));
+        let disk = fs.into_device();
+        assert!(disk.failed);
+        assert_eq!(disk.inner.sectors[1000], original_a);
+        assert_eq!(disk.inner.sectors[1001], original_b);
+    }
+
+    #[test]
+    fn directory_entry_batch_coalesces_records_in_the_same_sector() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut first = [0u8; 32];
+        first[0] = b'A';
+        let mut second = [0u8; 32];
+        second[0] = b'B';
+        let entries = [(1000 * 16, first), (1000 * 16 + 1, second)];
+        fs.write_directory_entries(&entries).unwrap();
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[1000][0], b'A');
+        assert_eq!(disk.sectors[1000][32], b'B');
     }
 
     #[test]

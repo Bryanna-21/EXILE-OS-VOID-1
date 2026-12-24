@@ -110,3 +110,25 @@ with read-modify-write while preserving unrelated bytes. If an FSInfo update
 fails, the FAT mutation remains successful and the in-memory count becomes
 unknown. FSInfo is advisory only: no FAT scan or mirror-repair operation is
 performed, and stale hints never override FAT contents.
+
+
+
+### K6.14 FAT32 directory-entry write resilience
+
+Directory-entry updates now use bounded sector read-modify-write transactions for
+up to three records, matching the filesystem's two-record VFAT long-name limit
+plus its short entry. All affected sectors are read and staged before writes;
+multiple records in one sector are coalesced into one sector write. If a sector
+write reports an error, the implementation attempts to restore the failed sector
+and every earlier sector touched by that batch in reverse order.
+
+VFAT name publication now stages its LFN records and short entry as one batch,
+rather than exposing a partial sequence when a later sector write fails.
+Rename cleanup similarly retires the old LFN sequence and short entry in one
+bounded batch after the destination name has been published. Single-entry
+metadata writes use the same rollback path.
+
+Rollback is best-effort. A device may fail during restoration, and power loss
+can still interrupt a multi-sector operation. This is not journaling, durable
+ordering, or crash atomicity; a failed rollback can leave directory metadata
+inconsistent. The block-device flush limitation is unchanged.

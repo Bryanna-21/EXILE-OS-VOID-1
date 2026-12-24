@@ -26,3 +26,12 @@ Added validated FAT32 FSInfo parsing and best-effort free-count/next-free hint
 maintenance. Valid hints guide the allocation scan but never replace checking
 the authoritative FAT. Invalid FSInfo signatures disable the feature without
 blocking mount; failed FSInfo writes do not fail successful FAT mutations.
+
+
+## 2026-12-25 — K6.14
+
+Added bounded, allocation-free FAT32 directory-sector write batching with
+best-effort rollback on reported I/O errors. VFAT name publication and rename
+source retirement now update their bounded LFN/short-entry sequences through
+the batch path. Tests cover rollback across sectors and coalescing records in
+one sector. This does not provide journaling or crash atomicity.
