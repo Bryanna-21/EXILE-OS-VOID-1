@@ -29,8 +29,22 @@ This document records the implemented ABI in `src/kernel.rs` and the AArch64 / A
 | 10 | GETPID | none | Returns current process ID |
 | 11 | MMAP | none | Map the caller's private one-page user data window; returns its base address |
 | 12 | MUNMAP | none | Unmap and zero the caller's private user data page |
+| 16 | FILE_OPEN | NUL-terminated path in arg0, flags in arg1 | Open a process-owned VFS descriptor |
+| 17 | FILE_READ | fd in arg0, FileIoRequest pointer in arg1 | Read into a validated writable user buffer |
+| 18 | FILE_WRITE | fd in arg0, FileIoRequest pointer in arg1 | Write from a validated readable user buffer |
+| 19 | FILE_SEEK | fd in arg0, absolute offset in arg1 | Set descriptor offset, bounded by file size |
+| 20 | FILE_CLOSE | fd in arg0 | Close caller-owned descriptor |
+| 21 | FILE_READ_DIR | directory fd in arg0, DirectoryEntry pointer in arg1 | Return 1 for an entry or 0 at end |
 
 The kernel error sentinel is `u64::MAX`.
+
+## File descriptor rules
+
+- Descriptors are allocated from the bounded VFS table and owned by the current scheduler process slot. Other processes cannot use them.
+- Paths are absolute, NUL-terminated UTF-8 strings shorter than 128 bytes. NebulaFS v1 currently supports root-level files and the root directory only.
+- Reads and writes use a fixed 16-byte C-layout request containing a 64-bit user buffer address and 64-bit length. Each transfer is bounded to 2048 bytes; the kernel validates both request and payload ranges.
+- DirectoryEntry is a 32-byte C-layout record: 24-byte name, one-byte name length, three reserved bytes, and a 32-bit file size.
+- Descriptors are closed automatically when their owner exits or faults. Close releases the descriptor but is not a durability barrier; the current VirtIO transport does not negotiate the optional cache-flush feature.
 
 ## Buffer and IPC rules
 
