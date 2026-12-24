@@ -508,12 +508,7 @@ impl<D: SectorDevice> FileSystem for NebulaFs<StorageAdapter<D>> {
         self.lookup(path)
     }
 
-    fn read(
-        &mut self,
-        node: &Node,
-        offset: u32,
-        buffer: &mut [u8],
-    ) -> crate::error::Result<usize> {
+    fn read(&mut self, node: &Node, offset: u32, buffer: &mut [u8]) -> crate::error::Result<usize> {
         let slot = self.check_node(node)?;
         let record = self.read_record(slot).map_err(map_fs_error)?;
         let size = u32::from_le_bytes(
@@ -621,7 +616,9 @@ impl<D: SectorDevice> NebulaVfs<D> {
 
     pub fn mount(device: D) -> crate::error::Result<Self> {
         let fs = NebulaFs::mount(StorageAdapter(device)).map_err(map_fs_error)?;
-        Ok(Self { inner: vfs::Vfs::new(fs) })
+        Ok(Self {
+            inner: vfs::Vfs::new(fs),
+        })
     }
 
     pub fn open(&mut self, owner: usize, path: &str, flags: u32) -> crate::error::Result<usize> {
@@ -665,7 +662,6 @@ impl<D: SectorDevice> NebulaVfs<D> {
         self.inner.sync()
     }
 }
-
 
 #[cfg(test)]
 mod vfs_adapter_tests {
