@@ -760,8 +760,9 @@ mod tests {
     fn fixture() -> MemDisk {
         const RESERVED: usize = 32;
         const FAT_SECTORS: usize = 512;
+        const FAT_COPIES: usize = 2;
         const CLUSTERS: usize = 65_525;
-        const TOTAL: usize = RESERVED + FAT_SECTORS + CLUSTERS;
+        const TOTAL: usize = RESERVED + FAT_COPIES * FAT_SECTORS + CLUSTERS;
         let mut disk = MemDisk {
             sectors: std::vec![[0; SECTOR]; TOTAL],
         };
@@ -770,7 +771,7 @@ mod tests {
         b[11..13].copy_from_slice(&512u16.to_le_bytes());
         b[13] = 1;
         b[14..16].copy_from_slice(&(RESERVED as u16).to_le_bytes());
-        b[16] = 1;
+        b[16] = FAT_COPIES as u8;
         b[17..19].copy_from_slice(&0u16.to_le_bytes());
         b[19..21].copy_from_slice(&0u16.to_le_bytes());
         b[22..24].copy_from_slice(&0u16.to_le_bytes());
@@ -784,7 +785,9 @@ mod tests {
         disk.sectors[fat][4..8].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
         disk.sectors[fat][8..12].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
         disk.sectors[fat][12..16].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
-        let data_start = RESERVED + FAT_SECTORS;
+        let data_start = RESERVED + FAT_COPIES * FAT_SECTORS;
+        let second_fat = RESERVED + FAT_SECTORS;
+        disk.sectors[second_fat][..16].copy_from_slice(&disk.sectors[RESERVED][..16]);
         disk.sectors[data_start][0..11].copy_from_slice(b"HELLO   TXT");
         disk.sectors[data_start][11] = 0x20;
         disk.sectors[data_start][26..28].copy_from_slice(&3u16.to_le_bytes());
@@ -822,6 +825,88 @@ mod tests {
         let mut disk = fixture();
         disk.sectors[0][11] = 1;
         assert!(Fat32::mount(disk).is_err());
+    }
+
+    #[test]
+    fn creates_files_and_grows_chains_across_cluster_boundaries() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut node = fs.create("/BIG.BIN").unwrap();
+        let payload = [0x5au8; 700];
+        assert_eq!(fs.write(&mut node, 0, &payload).unwrap(), payload.len());
+        assert_eq!(node.size, 700);
+        assert_ne!(node.start, 0);
+        let disk = fs.into_device();
+        let mut mounted = Fat32::mount(disk).unwrap();
+        let node = mounted.lookup("/big.bin").unwrap();
+        let mut output = [0u8; 700];
+        assert_eq!(mounted.read(&node, 0, &mut output).unwrap(), 700);
+        assert_eq!(output, payload);
+
+        let disk = mounted.into_device();
+        let mut probe = [0u8; SECTOR];
+        let first_fat_sector = 32u64;
+        let second_fat_sector = 544u64;
+        let mut first = [0u8; SECTOR];
+        let mut second = [0u8; SECTOR];
+        let mut disk = disk;
+        disk.read(first_fat_sector, &mut first).unwrap();
+        disk.read(second_fat_sector, &mut second).unwrap();
+        assert_eq!(&first[16..20], &second[16..20]);
+        assert_eq!(&first[20..24], &second[20..24]);
+        disk.read(0, &mut probe).unwrap();
+    }
+
+    #[test]
+    fn resolves_existing_subdirectories_and_creates_nested_files() {
+        let mut disk = fixture();
+        let data_start = 32 + 2 * 512;
+        let root = &mut disk.sectors[data_start];
+        root[32..43].copy_from_slice(b"SUBDIR     ");
+        root[43] = ATTR_DIRECTORY;
+        root[32 + 26..32 + 28].copy_from_slice(&4u16.to_le_bytes());
+        let first_fat = &mut disk.sectors[32];
+        first_fat[16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        let second_fat = &mut disk.sectors[544];
+        second_fat[16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+
+        let mut fs = Fat32::mount(disk).unwrap();
+        let directory = fs.lookup("/subdir").unwrap();
+        assert!(directory.is_dir);
+        let mut file = fs.create("/SUBDIR/INNER.TXT").unwrap();
+        assert_eq!(fs.write(&mut file, 0, b"nested data").unwrap(), 11);
+        let nested = fs.lookup("/subdir/inner.txt").unwrap();
+        let mut output = [0u8; 16];
+        let count = fs.read(&nested, 0, &mut output).unwrap();
+        assert_eq!(&output[..count], b"nested data");
+
+        let mut cursor = 0;
+        let entry = fs.next_entry(&directory, &mut cursor).unwrap().unwrap();
+        assert_eq!(entry.name(), b"INNER.TXT");
+        assert!(fs.next_entry(&directory, &mut cursor).unwrap().is_none());
+    }
+
+    #[test]
+    fn extends_a_full_directory_cluster_and_links_both_fat_copies() {
+        let mut disk = fixture();
+        let data_start = 32 + 2 * 512;
+        for slot in 1..16usize {
+            let start = slot * 32;
+            disk.sectors[data_start][start..start + 11].copy_from_slice(b"FILLER     ");
+            disk.sectors[data_start][start + 11] = 0x20;
+            disk.sectors[data_start][start..start + 8].copy_from_slice(
+                format!("F{:07}", slot).as_bytes()
+            );
+        }
+        let mut fs = Fat32::mount(disk).unwrap();
+        let node = fs.create("/AFTER.BIN").unwrap();
+        assert_eq!(node.entry / 16, (data_start + 2) as u64);
+        let mut mounted_disk = fs.into_device();
+        let mut fat_a = [0u8; SECTOR];
+        let mut fat_b = [0u8; SECTOR];
+        mounted_disk.read(32, &mut fat_a).unwrap();
+        mounted_disk.read(544, &mut fat_b).unwrap();
+        assert_eq!(&fat_a[8..12], &4u32.to_le_bytes());
+        assert_eq!(&fat_b[8..12], &4u32.to_le_bytes());
     }
 
     #[test]
