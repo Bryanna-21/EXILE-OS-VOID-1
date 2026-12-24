@@ -2442,10 +2442,7 @@ mod tests {
         assert_eq!(empty.allocated_clusters, Some(0));
         assert!(empty.chain_complete);
         assert!(empty.has_enough_clusters);
-        assert_eq!(
-            fs.audit_file_chain(0, 1),
-            Err(KernelError::InvalidArgument)
-        );
+        assert_eq!(fs.audit_file_chain(0, 1), Err(KernelError::InvalidArgument));
     }
 
     #[test]
