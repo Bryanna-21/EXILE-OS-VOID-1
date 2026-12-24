@@ -65,7 +65,7 @@ fn timer_deadline_service() {
     let deadline = monotonic_ns().saturating_add(30_000_000);
     let scheduled = schedule_deadline_callback(deadline, deadline_callback, 0x4b33);
     let cancelled = schedule_deadline_callback(
-        deadline.saturating_add(1_000_000_000),
+        deadline.saturating_add(50_000_000),
         deadline_callback,
         0xdead,
     );
@@ -84,9 +84,10 @@ fn timer_deadline_service() {
         "deadline callback is deferred out of IRQ context and fires",
         scheduled.is_ok() && fired,
     );
+    sleep(8);
     check(
         "cancelled deadline never fires and its ID becomes stale",
-        cancel_ok,
+        cancel_ok && DEADLINE_FIRED.load(SeqCst),
     );
     if let Ok(id) = scheduled {
         check(
