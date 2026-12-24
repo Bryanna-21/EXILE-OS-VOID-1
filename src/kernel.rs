@@ -3346,6 +3346,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             let result =
                 with_nebula_vfs(|filesystem| filesystem.read(slot, fd, &mut buffer[..length]));
             match result {
+                Some(Ok(0)) => fr.set_ret(0),
                 Some(Ok(count))
                     if copy_to_user(slot, request.buffer, &buffer[..count], &writable) =>
                 {
