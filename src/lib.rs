@@ -10,6 +10,7 @@ pub mod boot;
 pub mod drivers;
 pub mod elf;
 pub mod error;
+pub mod fat32;
 pub mod fdt;
 pub mod frame;
 pub mod frame_pool;
