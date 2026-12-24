@@ -13,6 +13,7 @@ pub mod error;
 pub mod fdt;
 pub mod frame;
 pub mod frame_pool;
+pub mod fat32;
 pub mod fs;
 pub mod handles;
 pub mod heap;
