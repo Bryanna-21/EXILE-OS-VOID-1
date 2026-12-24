@@ -193,3 +193,16 @@ reports malformed long-name sequences, invalid short-entry attributes or
 cluster references, and whether a directory end marker was found. The scan
 uses one sector buffer and bounded VFAT scratch space. It does not recurse,
 prove global cluster ownership, or repair records. Mount does not invoke it.
+
+
+### K6.20 — read-only FSInfo consistency audit
+
+K6.20 adds a caller-invoked audit that compares FAT32's advisory FSInfo free
+cluster count and next-free hint with the authoritative primary FAT. It reports
+whether the FSInfo sector exists, whether all three signatures are valid, the
+recorded free count when known, the actual free-cluster count, whether those
+counts agree, and whether the suggested next-free cluster is genuinely free.
+Unknown, out-of-range, absent, or malformed hints are reported as unknown
+rather than trusted. The scan is read-only and does not update FSInfo, alter
+allocation hints, repair the FAT, or run during mount. The result validates
+only these FSInfo hints; it is not a full filesystem integrity check.
