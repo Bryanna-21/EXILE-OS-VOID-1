@@ -1,22 +1,43 @@
 # K6 — Driver Framework and Devices
 
-## Operational QEMU paths
+## Generic driver lifecycle
 
-- PL011 serial is used for kernel logging and Zig init output.
-- GICv2 and the architectural timer deliver the current scheduler tick.
-- VirtIO-MMIO block initialization and polling sector reads are exercised by the existing QEMU boot test.
-- The block module contains a bounded single-request sector write path and the syscall ABI has a sector-write entry. QEMU boot now writes a marker to sector 1, reads it back and verifies the marker on both architectures.
+The kernel now has a bounded, allocation-free driver registry in `src/drivers/framework.rs`:
 
-## Discovery-only paths
+- Up to 8 registered driver descriptors and 16 discovered devices.
+- Vendor/device matching with an explicit wildcard-vendor option.
+- Generation-tagged device handles; a removed slot can be reused without making an old handle valid again.
+- Device lifecycle states: discovered, bound, probing, active, failed, removing and removed.
+- Explicit probe success/failure and two-phase removal transitions.
+- MMIO range validation and overlap rejection.
+- IRQ resource collision checks. Shared IRQ claims are accepted only when both devices explicitly opt in.
+- Deterministic errors for capacity exhaustion, stale handles, invalid transitions, unmatched devices and conflicting resources.
 
-- VirtIO network, GPU and input devices are identified from VirtIO-MMIO transport registers. There are no packet TX/RX queues, display presentation path or userspace input delivery yet.
+The registry owns metadata and resource claims. It does not pretend to own the hardware-specific driver implementation or DMA mapping.
 
-## Missing framework functionality
+## Live QEMU block-driver integration
 
-There is not yet a generic driver model with lifecycle, matching, resource ownership, interrupt registration, DMA mapping/bounce buffers, recovery or device removal. Block I/O is a polling single-queue implementation, not an interrupt-driven request subsystem. There is no mounted filesystem or persistence service.
+- Boot registers a VirtIO-MMIO block driver descriptor.
+- Every validated VirtIO-MMIO device is recorded with its MMIO window and optional IRQ claim.
+- The block device is matched, bound and transitioned through probing.
+- A successful `virtio_blk::initialize` moves the device to active; initialization failure records a failed probe.
+- Network, GPU, input and other unmatched devices remain discovery-only and are not advertised as operational.
+- Existing sector-0 read and sector-1 write/read-back checks remain intact on AArch64 and ARMv7-A.
+
+## Storage and VFS foundation
+
+PR #28 added the shared block-device contract, bounded borrowed RAM disk, NebulaFS v1 and fixed-capacity VFS descriptor layer. These are host-testable foundations. The production VirtIO path still uses a serialized, polling single-request queue; the filesystem is not yet mounted as the running root filesystem and is not exposed through file syscalls.
+
+## Remaining K6 work
+
+- Replace the single polling request with a bounded asynchronous or interrupt-driven request queue.
+- Add explicit DMA mapping/bounce-buffer ownership and cache-maintenance policy; current QEMU block DMA uses static identity-mapped kernel buffers.
+- Add driver callbacks and controlled resource release for real device removal/recovery.
+- Mount a persistent filesystem through a production VirtIO block adapter and expose process-owned file descriptors through a versioned syscall ABI.
+- Implement packet I/O, display presentation and userspace input delivery. These remain discovery-only.
 
 ## Validation
 
-QEMU serial, GIC/timer, sector-0 read and sector-1 write/read-back tests passed on AArch64 and ARMv7-A in run `51146523442`. Network, GPU and input remain discovery-only and must not be advertised as operational.
+Host tests cover matching, lifecycle transitions, stale device handles, MMIO overlap, IRQ conflicts/shared-IRQ opt-in, unmatched devices and bounded registry exhaustion. Pull-request CI must additionally pass Rust formatting, host tests/Clippy, Zig ABI/userspace checks, both architecture builds and QEMU boot/acceptance tests.
 
-**Status:** Partially implemented; selected QEMU devices work, but K6 is not complete.
+**Status:** K6 remains partially implemented. The generic registry and live VirtIO block binding are implemented here; the remaining items above are not claimed complete.
