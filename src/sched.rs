@@ -122,9 +122,14 @@ impl Scheduler {
     }
 
     pub fn advance_time(&mut self) {
-        self.now = self.now.saturating_add(1);
+        self.advance_time_by(1);
+    }
+
+    /// Account for elapsed scheduler ticks without replaying one operation per missed tick.
+    pub fn advance_time_by(&mut self, ticks: u64) {
+        self.now = self.now.saturating_add(ticks);
         self.threads[self.current].ran_ticks =
-            self.threads[self.current].ran_ticks.saturating_add(1);
+            self.threads[self.current].ran_ticks.saturating_add(ticks);
     }
 
     /// Save `sp` for the outgoing thread, choose the next, return its saved sp.
