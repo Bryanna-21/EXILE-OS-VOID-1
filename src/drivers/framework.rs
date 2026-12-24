@@ -432,6 +432,7 @@ mod tests {
                 3,
                 DeviceResources {
                     mmio_base: 0x2000,
+                    irq_shared: false,
                     ..shared
                 }
             ).unwrap_err(),
