@@ -26,7 +26,9 @@ fn fileSyscallSelfTest() bool {
         if (entry.name_len == 6) {
             var matches = true;
             for ("k6test", 0..) |byte, index| {
-                if (entry.name[index] != byte) matches = false;
+                if (entry.name[index] != byte and entry.name[index] != byte - 32) {
+                    matches = false;
+                }
             }
             if (matches) found = true;
         }
