@@ -706,8 +706,8 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
             });
         }
         let name = path.strip_prefix('/').ok_or(KernelError::InvalidArgument)?;
-        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-            return Err(KernelError::Unsupported);
+        if name.is_empty() {
+            return Err(KernelError::InvalidArgument);
         }
         self.lookup_path(path)
     }
@@ -1059,13 +1059,11 @@ mod tests {
     }
 
     #[test]
-    fn existing_file_write_is_bounded_to_allocated_size() {
+    fn existing_file_write_can_extend_the_file_within_its_cluster() {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let mut node = fs.lookup("/HELLO.TXT").unwrap();
         assert_eq!(fs.write(&mut node, 0, b"HELLO").unwrap(), 5);
-        assert_eq!(
-            fs.write(&mut node, 0, b"toolong"),
-            Err(KernelError::Unsupported)
-        );
+        assert_eq!(fs.write(&mut node, 0, b"toolong").unwrap(), 7);
+        assert_eq!(node.size, 7);
     }
 }
