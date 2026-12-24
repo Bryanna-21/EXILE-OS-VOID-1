@@ -42,3 +42,14 @@ were made before the final lint and formatting pass.
 Real hardware, cache behaviour (QEMU does not model it), interrupt storms, long-running
 stability, memory exhaustion under load, hostile firmware or device trees beyond the
 parser tests, and any security review by someone other than the author.
+
+
+## K6.11 FAT32 VFAT rename/move verification
+
+The K6.11 branch adds host regression cases for long-name rename, old-name
+removal, directory iteration after rename, regular-file moves across parent
+directories with data preservation, destination collisions, and rejection of
+cross-directory directory moves. The tests use an in-memory FAT32 image; they
+do not establish physical-media durability or power-loss atomicity. Record
+workflow results for the exact K6.11 head before treating this branch as
+qualified.
