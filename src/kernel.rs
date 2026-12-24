@@ -12,6 +12,9 @@ use nebula_core::address_space_a64::{Aarch64PageTableBackend, Aarch64PageTableSt
 use nebula_core::boot::{
     AddressRange, Architecture, BootHandoff, CpuTopology, ExceptionLevel, MemoryHandoff, RegionKind,
 };
+use nebula_core::drivers::framework::{
+    DeviceResources, DeviceState, DriverDescriptor, DriverRegistry,
+};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
@@ -93,6 +96,7 @@ static mut PROCESS_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PARENT_IDS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut PROCESS_TABLE: ProcessTable = ProcessTable::new();
 static mut HANDLE_TABLE: HandleTable = HandleTable::new();
+static mut DRIVER_REGISTRY: DriverRegistry = DriverRegistry::new();
 static mut PROCESS_ACCOUNTED_TICKS: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut SLEEP_REPORT_START: [u64; MAX_THREADS] = [0; MAX_THREADS];
 static mut SLEEP_REPORT_PENDING: [bool; MAX_THREADS] = [false; MAX_THREADS];
@@ -167,6 +171,11 @@ fn process_has_block_right(slot: usize, required: nebula_core::handles::Rights) 
             .authorize_object(pid, BLOCK_DEVICE_OBJECT_ID, ObjectType::Device, required)
             .is_ok()
     })
+}
+
+fn driver_registry() -> &'static mut DriverRegistry {
+    // SAFETY: the registry is initialized and mutated during single-threaded boot only.
+    unsafe { &mut *(&raw mut DRIVER_REGISTRY) }
 }
 
 fn irq_table() -> &'static mut InterruptTable {
@@ -941,6 +950,15 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         arch::image_start(),
         arch::image_end()
     );
+    driver_registry()
+        .register_driver(DriverDescriptor::new("virtio-mmio-block", None, 2))
+        .unwrap_or_else(|error| {
+            kprintln!(
+                "driver registry: block driver registration failed: {:?}",
+                error
+            );
+            fatal("could not register the VirtIO block driver");
+        });
     for device in info.virtio.iter().flatten() {
         match crate::virtio::probe(device.base, device.size) {
             Ok(found) => {
@@ -952,9 +970,53 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                     found.base,
                     device.irq
                 );
+                let resources = DeviceResources {
+                    mmio_base: device.base,
+                    mmio_size: device.size,
+                    irq: device.irq,
+                    irq_shared: false,
+                };
+                let handle = driver_registry()
+                    .discover(found.vendor_id, found.device_id, resources)
+                    .unwrap_or_else(|error| {
+                        kprintln!(
+                            "driver registry: rejected {:?} at {:#x}: {:?}",
+                            found.kind,
+                            found.base,
+                            error
+                        );
+                        fatal("device resource claim rejected");
+                    });
                 if let crate::virtio::DeviceKind::Block = found.kind {
+                    let driver = driver_registry().bind(handle).unwrap_or_else(|error| {
+                        kprintln!("driver registry: block device match failed: {:?}", error);
+                        fatal("no driver matched the discovered block device");
+                    });
+                    if driver_registry().begin_probe(handle).is_err() {
+                        fatal("invalid VirtIO block driver probe transition");
+                    }
+                    kprintln!(
+                        "driver: {} bound to {:?} at {:#x}; probe started",
+                        driver,
+                        found.kind,
+                        found.base
+                    );
                     match crate::virtio_blk::initialize(found.base, device.size) {
                         Ok(capacity) => {
+                            if driver_registry().activate(handle).is_err()
+                                || driver_registry().snapshot(handle).map(|d| d.state)
+                                    != Ok(DeviceState::Active)
+                            {
+                                fatal("VirtIO block driver activation transition failed");
+                            }
+                            kprintln!(
+                                "driver: {} active; MMIO {:#x}+{:#x}, IRQ {:?}, capacity {} sectors",
+                                driver,
+                                device.base,
+                                device.size,
+                                device.irq,
+                                capacity
+                            );
                             let mut sector = [0u8; 512];
                             const MARKER: &[u8] = b"NEBULA-VIRTIO-BLOCK-OK";
                             match crate::virtio_blk::read_sector(0, &mut sector) {
@@ -997,9 +1059,17 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                             }
                         }
                         Err(error) => {
+                            if driver_registry().fail_probe(handle).is_err() {
+                                fatal("VirtIO block driver failure transition rejected");
+                            }
                             kprintln!("virtio-blk: initialization failed: {:?}", error)
                         }
                     }
+                } else {
+                    kprintln!(
+                        "driver: no registered match for {:?}; device remains discovery-only",
+                        found.kind
+                    );
                 }
             }
             Err(e) => kprintln!(

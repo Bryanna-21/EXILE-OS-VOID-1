@@ -49,7 +49,7 @@ See K5-SYSCALL-AND-KERNEL-ABI.md.
 
 ## K6 — Driver framework and devices (partially implemented)
 
-PL011, GICv2, architectural timer and VirtIO block sector reads/writes are used on QEMU virt. VirtIO block sector writes are verified by a sector-1 write/read-back regression on AArch64 and ARMv7-A. Network, GPU and input are discovery-only; no packet I/O, display presentation or input event delivery is qualified. A generic driver lifecycle, DMA ownership, request queues, mounted filesystem, network packet I/O and display/input delivery remain outstanding.
+PL011, GICv2, architectural timer and VirtIO block sector reads/writes are used on QEMU virt. A bounded generic driver registry now provides vendor/device matching, generation-tagged device handles, MMIO/IRQ resource claims and lifecycle transitions; the live VirtIO block device is bound and activated through it. PR #28 added the block-storage contract, RAM disk, NebulaFS v1 and fixed-capacity VFS descriptor foundation, but no persistent root filesystem is mounted or exposed through file syscalls. VirtIO block I/O remains a serialized polling single-request queue with static identity-mapped DMA buffers. Network, GPU and input are discovery-only. Interrupt-driven request queues, explicit DMA mapping/bounce buffers, filesystem syscall integration, network packet I/O and display/input delivery remain outstanding.
 
 See K6-DRIVER-FRAMEWORK.md.
 
