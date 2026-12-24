@@ -47,7 +47,7 @@ pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
     return abi.decode(invoke(abi.SYS_SPAWN, @intCast(entry), @intCast(arg)));
 }
 
-/// Poll a child process. Null means it is still running; a value is its encoded exit status.
+/// Block until the direct child exits, then return its encoded exit status.
 pub fn wait(pid: u64) abi.Error!?u64 {
     const result = try abi.decode(invoke(abi.SYS_WAIT, pid, 0));
     return if (result == 0) null else result;
@@ -84,6 +84,7 @@ pub fn send(pid: u64, message: *const abi.IpcMessage) abi.Error!usize {
     return @intCast(result);
 }
 
+/// Block until a message is available, then copy it into the caller's buffer.
 pub fn receive(message: *abi.IpcMessage) abi.Error!?usize {
     const result = try abi.decode(invoke(abi.SYS_RECV, @intCast(@intFromPtr(message)), 0));
     return if (result == 0) null else @as(usize, @intCast(result));
