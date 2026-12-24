@@ -6,6 +6,7 @@
 //! metadata updates remain unsupported.
 use crate::drivers::storage::{BlockDevice, SECTOR};
 use crate::error::{KernelError, Result};
+use crate::fat32_lfn;
 use crate::fs::vfs::{DirEntry, FileSystem, MAX_NAME, Node};
 
 const MBR_SIGNATURE: [u8; 2] = [0x55, 0xaa];
@@ -553,7 +554,7 @@ impl<D: BlockDevice> Fat32<D> {
         directory_cluster: u32,
         wanted: Option<&[u8]>,
         cursor: &mut u32,
-    ) -> Result<Option<(u64, [u8; 32])>> {
+    ) -> Result<Option<(u64, [u8; 32], [u8; MAX_NAME], u8)>> {
         if !self.cluster_valid(directory_cluster) {
             return Err(KernelError::Corrupt);
         }
@@ -561,6 +562,9 @@ impl<D: BlockDevice> Fat32<D> {
         let mut ordinal = 0u32;
         let mut cluster = directory_cluster;
         let mut traversed = 0u32;
+        let mut pending = [[0u8; 32]; 2];
+        let mut pending_len = 0usize;
+        let mut pending_overflow = false;
         loop {
             let base = self.cluster_sector(cluster)?;
             for sector_index in 0..self.geometry.sectors_per_cluster {
@@ -579,26 +583,66 @@ impl<D: BlockDevice> Fat32<D> {
                     if raw[0] == 0 {
                         return Ok(None);
                     }
-                    if raw[0] == 0xe5
-                        || raw[0] == b'.'
-                        || raw[11] == ATTR_LONG_NAME
-                        || raw[11] & ATTR_VOLUME_ID != 0
-                    {
+                    if raw[0] == 0xe5 {
+                        pending_len = 0;
+                        pending_overflow = false;
+                        continue;
+                    }
+                    if raw[11] == ATTR_LONG_NAME {
+                        if pending_len < pending.len() {
+                            pending[pending_len] = raw;
+                            pending_len += 1;
+                        } else {
+                            pending_overflow = true;
+                        }
+                        continue;
+                    }
+                    if raw[0] == b'.' || raw[11] & ATTR_VOLUME_ID != 0 {
+                        pending_len = 0;
+                        pending_overflow = false;
                         continue;
                     }
                     if raw[11] & 0xc0 != 0 {
+                        pending_len = 0;
+                        pending_overflow = false;
                         return Err(KernelError::Corrupt);
                     }
+                    let long_name = if pending_len != 0 && !pending_overflow {
+                        let alias: &[u8; 11] = raw[..11]
+                            .try_into()
+                            .map_err(|_| KernelError::Corrupt)?;
+                        fat32_lfn::decode(&pending[..pending_len], alias).ok()
+                    } else {
+                        None
+                    };
+                    pending_len = 0;
+                    pending_overflow = false;
+                    let (display_name, display_len) = match long_name {
+                        Some(decoded) => decoded,
+                        None => render_short_name(&raw)?,
+                    };
                     if let Some(name) = wanted {
-                        if short_name_eq(&raw, name) {
-                            return Ok(Some((sector_no * 16 + slot as u64, raw)));
+                        if short_name_eq(&raw, name)
+                            || name_eq(&display_name[..display_len as usize], name)
+                        {
+                            return Ok(Some((
+                                sector_no * 16 + slot as u64,
+                                raw,
+                                display_name,
+                                display_len,
+                            )));
                         }
                     } else if current >= target {
-                        return Ok(Some((sector_no * 16 + slot as u64, raw)));
+                        return Ok(Some((
+                            sector_no * 16 + slot as u64,
+                            raw,
+                            display_name,
+                            display_len,
+                        )));
                     }
                 }
             }
-            traversed += 1;
+            traversed = traversed.checked_add(1).ok_or(KernelError::Corrupt)?;
             if traversed > self.geometry.cluster_count {
                 return Err(KernelError::Corrupt);
             }
@@ -674,11 +718,11 @@ impl<D: BlockDevice> Fat32<D> {
             .split('/');
         loop {
             let component = components.next().ok_or(KernelError::InvalidArgument)?;
-            if !valid_short_name(component.as_bytes()) {
+            if !valid_lfn_component(component) {
                 return Err(KernelError::InvalidArgument);
             }
             let mut cursor = 0;
-            let (entry, raw) = self
+            let (entry, raw, _, _) = self
                 .directory_entry(directory, Some(component.as_bytes()), &mut cursor)?
                 .ok_or(KernelError::NotFound)?;
             let node = self.node_from_entry(entry, &raw)?;
@@ -692,6 +736,32 @@ impl<D: BlockDevice> Fat32<D> {
             }
         }
     }
+}
+
+fn valid_lfn_component(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name != "."
+        && name != ".."
+        && !name.ends_with(' ')
+        && !name.ends_with('.')
+        && name.chars().all(|ch| {
+            !ch.is_control() && !matches!(ch, '/' | '\\\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+}
+
+fn name_eq(stored: &[u8], wanted: &[u8]) -> bool {
+    stored.len() == wanted.len()
+        && stored
+            .iter()
+            .zip(wanted)
+            .all(|(left, right)| {
+                if left.is_ascii() && right.is_ascii() {
+                    ascii_upper(*left) == ascii_upper(*right)
+                } else {
+                    left == right
+                }
+            })
 }
 
 fn valid_short_name(path: &[u8]) -> bool {
@@ -963,7 +1033,7 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         }
         let source = self.lookup_path(from)?;
         let mut cursor = 0;
-        if let Some((target_id, _)) = self.directory_entry(
+        if let Some((target_id, _, _, _)) = self.directory_entry(
             target_parent,
             Some(
                 short_name_to_path(&target_short)
@@ -1061,10 +1131,9 @@ impl<D: BlockDevice> FileSystem for Fat32<D> {
         if !node.is_dir || !self.cluster_valid(node.start) {
             return Err(KernelError::NotDirectory);
         }
-        let Some((entry_id, raw)) = self.directory_entry(node.start, None, cursor)? else {
+        let Some((entry_id, raw, name, name_len)) = self.directory_entry(node.start, None, cursor)? else {
             return Ok(None);
         };
-        let (name, name_len) = render_short_name(&raw)?;
         Ok(Some(DirEntry {
             name,
             name_len,
@@ -1196,6 +1265,62 @@ mod tests {
         assert_eq!(mounted.rmdir("/DOCS"), Err(KernelError::Busy));
         mounted.close(7, directory).unwrap();
         mounted.rmdir("/DOCS").unwrap();
+    }
+
+    fn install_lfn_entry(disk: &mut MemDisk, name: &str, alias: &[u8; 11], corrupt: bool) {
+        let data_start = 32 + 2 * 512;
+        let (mut records, count) = fat32_lfn::encode(name, alias).unwrap();
+        if corrupt {
+            records[0][13] ^= 0x80;
+        }
+        for (index, record) in records.iter().take(count).enumerate() {
+            let start = index * 32;
+            disk.sectors[data_start][start..start + 32].copy_from_slice(record);
+        }
+        let mut short = [0u8; 32];
+        short[..11].copy_from_slice(alias);
+        short[11] = 0x20;
+        short[26..28].copy_from_slice(&3u16.to_le_bytes());
+        short[28..32].copy_from_slice(&5u32.to_le_bytes());
+        let start = count * 32;
+        disk.sectors[data_start][start..start + 32].copy_from_slice(&short);
+    }
+
+    #[test]
+    fn resolves_and_lists_valid_vfat_long_names() {
+        use crate::fs::vfs::O_RDONLY;
+
+        let mut disk = fixture();
+        let alias = *b"LONGFI~1TXT";
+        install_lfn_entry(&mut disk, "Long filename.txt", &alias, false);
+        let mut mounted = crate::fs::NebulaVfs::mount(disk).unwrap();
+        let node = mounted.filesystem().lookup("/long filename.txt").unwrap();
+        assert_eq!(node.size, 5);
+        let fd = mounted.open(11, "/", O_RDONLY).unwrap();
+        let entry = mounted.read_dir(11, fd).unwrap().unwrap();
+        assert_eq!(entry.name(), b"Long filename.txt");
+        mounted.close(11, fd).unwrap();
+    }
+
+    #[test]
+    fn malformed_vfat_sequence_falls_back_to_short_alias() {
+        let mut disk = fixture();
+        let alias = *b"LONGFI~1TXT";
+        install_lfn_entry(&mut disk, "Long filename.txt", &alias, true);
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.lookup("/Long filename.txt"), Err(KernelError::NotFound));
+        assert_eq!(fs.lookup("/LONGFI~1.TXT").unwrap().size, 5);
+        let mut cursor = 0;
+        let entry = fs.next_entry(
+            &Node {
+                start: fs.geometry.root_cluster,
+                size: 0,
+                is_dir: true,
+                entry: 0,
+            },
+            &mut cursor,
+        ).unwrap().unwrap();
+        assert_eq!(entry.name(), b"LONGFI~1.TXT");
     }
 
     #[test]
