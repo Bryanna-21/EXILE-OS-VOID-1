@@ -7,10 +7,10 @@ pub mod address_space_a32;
 #[cfg(target_arch = "aarch64")]
 pub mod address_space_a64;
 pub mod boot;
-pub mod elf;
-pub mod fdt;
 pub mod drivers;
+pub mod elf;
 pub mod error;
+pub mod fdt;
 pub mod frame;
 pub mod frame_pool;
 pub mod fs;
