@@ -161,13 +161,17 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_exactly_full_lfn_slots() {
+    fn round_trips_full_and_partial_lfn_slots_within_vfs_limit() {
         let alias = *b"LONGNA~1TXT";
-        for name in ["1234567890123", "12345678901234567890123456"] {
+        for name in ["1234567890123", "123456789012345678901234"] {
             let (records, count) = encode(name, &alias).unwrap();
             let (decoded, len) = decode(&records[..count], &alias).unwrap();
             assert_eq!(&decoded[..len as usize], name.as_bytes());
         }
+        assert_eq!(
+            encode("12345678901234567890123456", &alias),
+            Err(KernelError::InvalidArgument)
+        );
     }
 
     #[test]
@@ -175,15 +179,9 @@ mod tests {
         let alias = *b"LONGNA~1TXT";
         let (mut records, count) = encode("Long filename", &alias).unwrap();
         let other = *b"OTHER~1 TXT";
-        assert_eq!(
-            decode(&records[..count], &other),
-            Err(KernelError::Corrupt)
-        );
+        assert_eq!(decode(&records[..count], &other), Err(KernelError::Corrupt));
         records[0][0] ^= 1;
-        assert_eq!(
-            decode(&records[..count], &alias),
-            Err(KernelError::Corrupt)
-        );
+        assert_eq!(decode(&records[..count], &alias), Err(KernelError::Corrupt));
     }
 
     #[test]
