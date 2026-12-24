@@ -655,12 +655,20 @@ impl<D: SectorDevice> NebulaVfs<D> {
         self.inner.read_dir(owner, fd)
     }
 
+    /// Descriptor close is not a durability barrier. Writes are synchronous; this
+    /// transport does not implement the optional block-cache flush feature.
     pub fn close(&mut self, owner: usize, fd: usize) -> crate::error::Result<()> {
-        self.inner.close(owner, fd)
+        match self.inner.close(owner, fd) {
+            Err(KernelError::Unsupported) => Ok(()),
+            result => result,
+        }
     }
 
     pub fn close_owner(&mut self, owner: usize) -> crate::error::Result<()> {
-        self.inner.close_owner(owner)
+        match self.inner.close_owner(owner) {
+            Err(KernelError::Unsupported) => Ok(()),
+            result => result,
+        }
     }
 
     pub fn sync(&mut self) -> crate::error::Result<()> {
