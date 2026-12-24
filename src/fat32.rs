@@ -490,46 +490,6 @@ impl<D: BlockDevice> Fat32<D> {
         self.device.write(sector_no, &sector)
     }
 
-    fn free_directory_slot(&mut self, first: u32) -> Result<u64> {
-        if !self.cluster_valid(first) {
-            return Err(KernelError::Corrupt);
-        }
-        let mut cluster = first;
-        let mut traversed = 0u32;
-        loop {
-            let base = self.cluster_sector(cluster)?;
-            for sector_index in 0..self.geometry.sectors_per_cluster {
-                let sector_no = base
-                    .checked_add(u64::from(sector_index))
-                    .ok_or(KernelError::Corrupt)?;
-                let mut sector = [0u8; SECTOR];
-                self.device.read(sector_no, &mut sector)?;
-                for slot in 0..16usize {
-                    let first_byte = sector[slot * 32];
-                    if first_byte == 0 || first_byte == 0xe5 {
-                        return sector_no
-                            .checked_mul(16)
-                            .and_then(|v| v.checked_add(slot as u64))
-                            .ok_or(KernelError::Corrupt);
-                    }
-                }
-            }
-            traversed = traversed.checked_add(1).ok_or(KernelError::Corrupt)?;
-            if traversed > self.geometry.cluster_count {
-                return Err(KernelError::Corrupt);
-            }
-            match self.next_cluster(cluster)? {
-                Some(next) => cluster = next,
-                None => {
-                    let next = self.allocate_cluster()?;
-                    self.set_fat_entry(cluster, next)?;
-                    let sector = self.cluster_sector(next)?;
-                    return sector.checked_mul(16).ok_or(KernelError::Corrupt);
-                }
-            }
-        }
-    }
-
     fn free_directory_slots(&mut self, first: u32, needed: usize) -> Result<u64> {
         if !self.cluster_valid(first) || needed == 0 {
             return Err(KernelError::InvalidArgument);
@@ -614,11 +574,11 @@ impl<D: BlockDevice> Fat32<D> {
             let mut clean_stem = [0u8; 24];
             let mut stem_len = 0usize;
             for ch in stem.chars() {
-                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                    if stem_len < clean_stem.len() {
-                        clean_stem[stem_len] = ascii_upper(ch as u8);
-                        stem_len += 1;
-                    }
+                if (ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+                    && stem_len < clean_stem.len()
+                {
+                    clean_stem[stem_len] = ascii_upper(ch as u8);
+                    stem_len += 1;
                 }
             }
             if stem_len == 0 {
