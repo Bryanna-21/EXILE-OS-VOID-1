@@ -514,7 +514,8 @@ impl<D: BlockDevice> Fat32<D> {
                     candidate + 1
                 };
                 self.fsinfo_next_free = self.allocation_hint;
-                self.fsinfo_free_count = self.fsinfo_free_count.and_then(|free| free.checked_sub(1));
+                self.fsinfo_free_count =
+                    self.fsinfo_free_count.and_then(|free| free.checked_sub(1));
                 if self.persist_fsinfo().is_err() {
                     self.fsinfo_free_count = None;
                 }
@@ -1548,7 +1549,10 @@ mod tests {
         disk.read(1, &mut info).unwrap();
         assert_eq!(u32::from_le_bytes(info[488..492].try_into().unwrap()), 65_522);
         assert_eq!(u32::from_le_bytes(info[492..496].try_into().unwrap()), 6);
-        assert_eq!(u32::from_le_bytes(info[0..4].try_into().unwrap()), FSINFO_LEAD_SIGNATURE);
+        assert_eq!(
+            u32::from_le_bytes(info[0..4].try_into().unwrap()),
+            FSINFO_LEAD_SIGNATURE
+        );
     }
 
     #[test]
