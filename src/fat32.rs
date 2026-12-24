@@ -1693,6 +1693,51 @@ mod tests {
     }
 
     #[test]
+    fn directory_entry_batch_rolls_back_prior_and_failed_sector_writes() {
+        let mut disk = fixture();
+        disk.sectors[1000][..].fill(0x31);
+        disk.sectors[1001][..].fill(0x72);
+        let original_a = disk.sectors[1000];
+        let original_b = disk.sectors[1001];
+        let fault = FaultDisk {
+            inner: disk,
+            writes_before_failure: 1,
+            failed: false,
+        };
+        let mut fs = Fat32::mount(fault).unwrap();
+        let mut first = [0u8; 32];
+        first[0] = b'A';
+        let mut second = [0u8; 32];
+        second[0] = b'B';
+        let entries = [
+            (1000 * 16, first),
+            (1001 * 16, second),
+        ];
+        assert_eq!(
+            fs.write_directory_entries(&entries),
+            Err(KernelError::Io)
+        );
+        let disk = fs.into_device();
+        assert!(disk.failed);
+        assert_eq!(disk.inner.sectors[1000], original_a);
+        assert_eq!(disk.inner.sectors[1001], original_b);
+    }
+
+    #[test]
+    fn directory_entry_batch_coalesces_records_in_the_same_sector() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut first = [0u8; 32];
+        first[0] = b'A';
+        let mut second = [0u8; 32];
+        second[0] = b'B';
+        let entries = [(1000 * 16, first), (1000 * 16 + 1, second)];
+        fs.write_directory_entries(&entries).unwrap();
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[1000][0], b'A');
+        assert_eq!(disk.sectors[1000][32], b'B');
+    }
+
+    #[test]
     fn creates_and_reads_vfat_long_file_names_with_unique_aliases() {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let first = fs.create("/Long filename.txt").unwrap();
