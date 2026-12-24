@@ -746,7 +746,7 @@ fn valid_lfn_component(name: &str) -> bool {
         && !name.ends_with(' ')
         && !name.ends_with('.')
         && name.chars().all(|ch| {
-            !ch.is_control() && !matches!(ch, '/' | '\\\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
         })
 }
 
