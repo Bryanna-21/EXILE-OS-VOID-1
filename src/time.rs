@@ -180,7 +180,7 @@ impl DeadlineQueue {
             .iter()
             .enumerate()
             .filter_map(|(slot, entry)| entry.map(|d| (slot, d)))
-            .filter(|(_, d)| d.at_ns <= now_ns)
+            .filter(|(_, d)| d.at_ns <= now_ns && d.handler.is_none())
             .min_by_key(|(_, d)| d.at_ns)?;
         self.entries[slot] = None;
         self.generations[slot] = self.generations[slot].wrapping_add(1).max(1);
