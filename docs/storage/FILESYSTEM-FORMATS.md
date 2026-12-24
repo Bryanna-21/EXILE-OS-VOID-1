@@ -16,13 +16,15 @@ K6.5 provides root-directory lookup and iteration, 8.3 short names, file reads, 
 - Mirrored updates to every FAT copy declared by the BPB.
 - Directory-chain extension when a directory has no free entry slots.
 - Zero-initialization of newly allocated clusters before they are linked into a live chain.
-- Persistence tests covering remount, nested lookup, multi-cluster growth, directory extension, and mirrored FAT updates.
+- File truncation with cluster-chain release after the directory entry is detached.
+- Host persistence tests covering remount, nested lookup, multi-cluster growth, directory extension, truncation, and mirrored FAT updates.
+- QEMU file-syscall round trips on both AArch64 and ARMv7-A using a generated FAT32 volume.
 
 The supported namespace remains deliberately bounded:
 
 - VFAT long-name records are skipped; only validated 8.3 names are accepted.
 - Existing directories can be traversed, but directory creation/removal and file unlink/rename are not implemented.
-- Truncation and sparse-file semantics are not implemented.
+- Sparse-file semantics are not implemented; VFS seeks remain bounded to the current file size.
 - File writes are synchronous sector read-modify-write operations. There is no journal, copy-on-write metadata transaction, or crash-atomic guarantee across FAT copies and directory entries.
 - The first FAT copy is used for allocation decisions. Writes are mirrored to all declared FAT copies; divergent copies are not repaired.
 - FSInfo free-count and next-free hints are not updated.
@@ -47,6 +49,6 @@ The journal requires a sector size greater than 16 bytes and two consecutive sec
 
 ## Limitations
 
-- FAT32 is not yet a complete general-purpose filesystem: VFAT names, directory creation/removal, unlink/rename, truncation, journaling, and FSInfo maintenance remain deferred.
+- FAT32 is not yet a complete general-purpose filesystem: VFAT names, directory creation/removal, unlink/rename, journaling, and FSInfo maintenance remain deferred.
 - Neither filesystem provides encryption, wear leveling, or bad-block management.
 - A memory fixture proves algorithmic behavior only; it is not physical-device persistence verification.
