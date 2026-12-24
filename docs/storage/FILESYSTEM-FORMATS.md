@@ -4,19 +4,28 @@
 
 NebulaFS v1 is the native, bounded filesystem used by early userspace. It is mounted through the shared VFS and supports a fixed root directory, bounded file data, create/read/write/seek, and directory iteration. It remains the default test format and is never formatted automatically during boot.
 
-## FAT32 interoperability (K6.5)
+## FAT32 interoperability (K6.5–K6.6)
 
-The shared VFS mount path now detects and mounts either NebulaFS v1 or FAT32 without writing to the medium. FAT32 discovery accepts an MBR partition of type 0x0B/0x0C or a FAT32 superfloppy BPB. Mount validation checks the BPB geometry, FAT capacity, data-region bounds, root cluster, partition extent, and FAT32 minimum cluster count before following on-disk references.
+The shared VFS mount path detects and mounts either NebulaFS v1 or FAT32 without writing to the medium. FAT32 discovery accepts an MBR partition of type 0x0B/0x0C or a FAT32 superfloppy BPB. Mount validation checks the BPB geometry, FAT capacity, data-region bounds, root cluster, partition extent, and FAT32 minimum cluster count before following on-disk references.
 
-Current FAT32 scope is intentionally conservative:
+K6.5 provides root-directory lookup and iteration, 8.3 short names, file reads, and bounded in-place writes. K6.6 extends this with:
 
-- Root directory only; nested directory traversal is deferred.
-- 8.3 short names are supported; VFAT long-name records are skipped.
-- Root directory iteration, file lookup, reads, and in-place writes are supported.
-- In-place writes are restricted to the file's existing size and already allocated cluster chain.
-- File creation, deletion, rename, truncation, cluster-chain growth, and FAT allocation are not supported.
-- FAT metadata is not modified by file writes; data writes use sector read-modify-write.
-- The implementation reads the first FAT copy. It does not repair divergent FAT copies or provide journaling.
+- Traversal through existing nested directories using absolute paths and 8.3 components.
+- Creation of regular files in the root or an existing directory through VFS `O_CREAT`.
+- Allocation of free data clusters and extension of existing file chains as writes grow a file.
+- Mirrored updates to every FAT copy declared by the BPB.
+- Directory-chain extension when a directory has no free entry slots.
+- Zero-initialization of newly allocated clusters before they are linked into a live chain.
+- Persistence tests covering remount, nested lookup, multi-cluster growth, directory extension, and mirrored FAT updates.
+
+The supported namespace remains deliberately bounded:
+
+- VFAT long-name records are skipped; only validated 8.3 names are accepted.
+- Existing directories can be traversed, but directory creation/removal and file unlink/rename are not implemented.
+- Truncation and sparse-file semantics are not implemented.
+- File writes are synchronous sector read-modify-write operations. There is no journal, copy-on-write metadata transaction, or crash-atomic guarantee across FAT copies and directory entries.
+- The first FAT copy is used for allocation decisions. Writes are mirrored to all declared FAT copies; divergent copies are not repaired.
+- FSInfo free-count and next-free hints are not updated.
 - Device flush capability depends on the underlying block driver; the current VirtIO transport reports flush as unsupported.
 
 Unsupported operations return an error rather than silently changing filesystem structure. A blank, unrecognized, or malformed medium is left unchanged. FAT32 support does not replace or reformat NebulaFS volumes.
@@ -38,6 +47,6 @@ The journal requires a sector size greater than 16 bytes and two consecutive sec
 
 ## Limitations
 
-- FAT32 currently provides root-only namespace access and does not allocate or extend files.
-- Neither filesystem provides journaling, encryption, wear leveling, or bad-block management.
+- FAT32 is not yet a complete general-purpose filesystem: VFAT names, directory creation/removal, unlink/rename, truncation, journaling, and FSInfo maintenance remain deferred.
+- Neither filesystem provides encryption, wear leveling, or bad-block management.
 - A memory fixture proves algorithmic behavior only; it is not physical-device persistence verification.
