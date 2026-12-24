@@ -170,6 +170,10 @@ impl DeferredWorkQueue {
         self.len
     }
 
+    pub const fn remaining_capacity(&self) -> usize {
+        DEFERRED_CAPACITY - self.len
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
