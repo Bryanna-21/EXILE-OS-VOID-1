@@ -1125,6 +1125,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     arch::enable_irqs();
     loop {
         collect_expired_deadlines(monotonic_ns());
+        arch::syscall(SYS_YIELD, 0);
         arch::wfi(); // thread 0 is the idle thread; deferred callbacks run on the worker
     }
 }
