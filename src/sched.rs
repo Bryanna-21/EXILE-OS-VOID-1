@@ -223,10 +223,11 @@ mod tests {
         let thread = scheduler.spawn(0x1000, 2).unwrap();
         scheduler.switch(0);
         scheduler.sleep_current(7);
+        scheduler.switch(0x2000);
         scheduler.advance_time_by(7);
         assert_eq!(scheduler.now, 7);
         assert_eq!(scheduler.threads[thread].state, State::Sleeping(7));
-        scheduler.switch(0x2000);
+        scheduler.switch(0x3000);
         assert_eq!(scheduler.threads[thread].state, State::Running);
         assert_eq!(scheduler.threads[thread].ran_ticks, 0);
     }
