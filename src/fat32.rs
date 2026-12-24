@@ -77,6 +77,23 @@ impl<D: BlockDevice> Fat32<D> {
         }
         let mut b = [0u8; SECTOR];
         device.read(start, &mut b)?;
+        if b[510..512] != MBR_SIGNATURE {
+            return Err(KernelError::BadFormat);
+        }
+        let bytes_per_sector = u16::from_le_bytes([b[11], b[12]]);
+        let spc = u32::from(b[13]);
+        let reserved = u32::from(u16::from_le_bytes([b[14], b[15]]));
+        let fats = b[16];
+        let root_entries = u16::from_le_bytes([b[17], b[18]]);
+        let total16 = u16::from_le_bytes([b[19], b[20]]);
+        let fat16 = u16::from_le_bytes([b[22], b[23]]);
+        let total32 =
+            u32::from_le_bytes(b[32..36].try_into().map_err(|_| KernelError::Corrupt)?);
+        let fat32 =
+            u32::from_le_bytes(b[36..40].try_into().map_err(|_| KernelError::Corrupt)?);
+        let version = u16::from_le_bytes(b[42..44].try_into().map_err(|_| KernelError::Corrupt)?);
+        let root = u32::from_le_bytes(b[44..48].try_into().map_err(|_| KernelError::Corrupt)?)
+            & 0x0fff_ffff;
 
         if bytes_per_sector != SECTOR as u16
             || spc == 0
