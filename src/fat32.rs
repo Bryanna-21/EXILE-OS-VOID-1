@@ -14,7 +14,6 @@ const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_LONG_NAME: u8 = 0x0f;
 const EOC_MIN: u32 = 0x0fff_fff8;
 const BAD_CLUSTER: u32 = 0x0fff_fff7;
-const MAX_SECTOR_BYTES: usize = SECTOR;
 
 #[derive(Clone, Copy, Debug)]
 struct Geometry {
@@ -26,7 +25,6 @@ struct Geometry {
     sectors_per_cluster: u32,
     cluster_count: u32,
     root_cluster: u32,
-    fat_count: u8,
 }
 
 pub struct Fat32<D: BlockDevice> {
@@ -59,6 +57,7 @@ impl<D: BlockDevice> Fat32<D> {
                 }
             }
         }
+        if has_mbr && candidate.is_none() { return Err(KernelError::BadFormat); }
         let (start, limit) = candidate.unwrap_or((0, device.sector_count()));
         let geometry = Self::parse_geometry(&mut device, start, limit)?;
         Ok(Self { device, geometry })
@@ -130,7 +129,6 @@ impl<D: BlockDevice> Fat32<D> {
             sectors_per_cluster: spc,
             cluster_count: clusters as u32,
             root_cluster: root,
-            fat_count: fats,
         })
     }
 
@@ -227,6 +225,7 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     fn root_entry(&mut self, wanted: Option<&[u8]>, cursor: &mut u32) -> Result<Option<(u64, [u8; 32])>> {
+        let target = *cursor;
         let mut cluster = self.geometry.root_cluster;
         let mut traversed = 0u32;
         loop {
@@ -250,7 +249,7 @@ impl<D: BlockDevice> Fat32<D> {
                         if short_name_eq(&raw, name) {
                             return Ok(Some((sector_no * 16 + slot as u64, raw)));
                         }
-                    } else if ordinal >= 0 {
+                    } else if ordinal >= target {
                         return Ok(Some((sector_no * 16 + slot as u64, raw)));
                     }
                 }
@@ -387,7 +386,7 @@ mod tests {
         const FAT_SECTORS: usize = 512;
         const CLUSTERS: usize = 65_525;
         const TOTAL: usize = RESERVED + FAT_SECTORS + CLUSTERS;
-        let mut disk = MemDisk { sectors: vec![[0; SECTOR]; TOTAL] };
+        let mut disk = MemDisk { sectors: std::vec![[0; SECTOR]; TOTAL] };
         let b = &mut disk.sectors[0];
         b[0..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
         b[11..13].copy_from_slice(&512u16.to_le_bytes());
@@ -406,6 +405,7 @@ mod tests {
         disk.sectors[fat][0..4].copy_from_slice(&0x0fff_fff8u32.to_le_bytes());
         disk.sectors[fat][4..8].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
         disk.sectors[fat][8..12].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        disk.sectors[fat][12..16].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
         let data_start = RESERVED + FAT_SECTORS;
         disk.sectors[data_start][0..11].copy_from_slice(b"HELLO   TXT");
         disk.sectors[data_start][11] = 0x20;
