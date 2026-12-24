@@ -1792,8 +1792,12 @@ mod tests {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let mut node = fs.create("/Old report name.txt").unwrap();
         fs.write(&mut node, 0, b"rename payload").unwrap();
-        fs.rename("/Old report name.txt", "/New report name.txt").unwrap();
-        assert_eq!(fs.lookup("/Old report name.txt"), Err(KernelError::NotFound));
+        fs.rename("/Old report name.txt", "/New report name.txt")
+            .unwrap();
+        assert_eq!(
+            fs.lookup("/Old report name.txt"),
+            Err(KernelError::NotFound)
+        );
         let renamed = fs.lookup("/New report name.txt").unwrap();
         let mut output = [0u8; 20];
         let count = fs.read(&renamed, 0, &mut output).unwrap();
@@ -1821,7 +1825,8 @@ mod tests {
         fs.mkdir("/Archive").unwrap();
         let mut node = fs.create("/Annual report.txt").unwrap();
         fs.write(&mut node, 0, b"move payload").unwrap();
-        fs.rename("/Annual report.txt", "/Archive/Moved report.txt").unwrap();
+        fs.rename("/Annual report.txt", "/Archive/Moved report.txt")
+            .unwrap();
         assert_eq!(fs.lookup("/Annual report.txt"), Err(KernelError::NotFound));
         let moved = fs.lookup("/Archive/Moved report.txt").unwrap();
         let mut output = [0u8; 16];
