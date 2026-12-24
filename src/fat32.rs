@@ -154,10 +154,14 @@ impl<D: BlockDevice> Fat32<D> {
         let mut primary = [0u8; SECTOR];
         let mut secondary = [0u8; SECTOR];
         for index in 0..self.geometry.fat_sectors {
-            let primary_sector = self.geometry.fat_start
-                .checked_add(u64::from(index)).ok_or(KernelError::Corrupt)?;
+            let primary_sector = self
+                .geometry
+                .fat_start
+                .checked_add(u64::from(index))
+                .ok_or(KernelError::Corrupt)?;
             let secondary_sector = primary_sector
-                .checked_add(u64::from(self.geometry.fat_sectors)).ok_or(KernelError::Corrupt)?;
+                .checked_add(u64::from(self.geometry.fat_sectors))
+                .ok_or(KernelError::Corrupt)?;
             self.device.read(primary_sector, &mut primary)?;
             self.device.read(secondary_sector, &mut secondary)?;
             if primary != secondary {
@@ -1844,10 +1848,7 @@ mod tests {
             power_lost: false,
         };
         let mut fs = Fat32::mount(crash).unwrap();
-        assert_eq!(
-            fs.repair_secondary_fat_from_primary(),
-            Err(KernelError::Io)
-        );
+        assert_eq!(fs.repair_secondary_fat_from_primary(), Err(KernelError::Io));
         let disk = fs.into_device().inner;
         assert_eq!(disk.sectors[544][16..20], 0x0fff_ffffu32.to_le_bytes());
         assert_eq!(disk.sectors[545][0], 0);
