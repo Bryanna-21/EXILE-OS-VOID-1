@@ -94,6 +94,7 @@ impl<D: BlockDevice> Fat32<D> {
         let root_entries = u16::from_le_bytes([b[17], b[18]]);
         let total16 = u16::from_le_bytes([b[19], b[20]]);
         let fat16 = u16::from_le_bytes([b[22], b[23]]);
+        let ext_flags = u16::from_le_bytes([b[40], b[41]]);
         let total32 = u32::from_le_bytes(b[32..36].try_into().map_err(|_| KernelError::Corrupt)?);
         let fat32 = u32::from_le_bytes(b[36..40].try_into().map_err(|_| KernelError::Corrupt)?);
         let version = u16::from_le_bytes(b[42..44].try_into().map_err(|_| KernelError::Corrupt)?);
@@ -109,6 +110,7 @@ impl<D: BlockDevice> Fat32<D> {
             || root_entries != 0
             || total16 != 0
             || fat16 != 0
+            || ext_flags != 0
             || fat32 == 0
             || version != 0
             || total32 == 0
@@ -221,10 +223,33 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(Some(value))
     }
 
+    fn validate_chain_prefix(&mut self, first: u32, steps: u32) -> Result<()> {
+        let mut slow = first;
+        let mut fast = Some(first);
+        for _ in 0..steps {
+            let Some(next_slow) = self.next_cluster(slow)? else {
+                return Ok(());
+            };
+            slow = next_slow;
+            fast = match fast {
+                Some(value) => match self.next_cluster(value)? {
+                    Some(one) => self.next_cluster(one)?,
+                    None => None,
+                },
+                None => None,
+            };
+            if fast == Some(slow) {
+                return Err(KernelError::Corrupt);
+            }
+        }
+        Ok(())
+    }
+
     fn cluster_at(&mut self, first: u32, index: u32) -> Result<u32> {
         if !self.cluster_valid(first) || index >= self.geometry.cluster_count {
             return Err(KernelError::Corrupt);
         }
+        self.validate_chain_prefix(first, index)?;
         let mut current = first;
         for _ in 0..index {
             current = self.next_cluster(current)?.ok_or(KernelError::Corrupt)?;
@@ -393,6 +418,7 @@ impl<D: BlockDevice> Fat32<D> {
         if !self.cluster_valid(*first) || needed > self.geometry.cluster_count {
             return Err(KernelError::NoSpace);
         }
+        self.validate_chain_prefix(*first, needed)?;
         let mut current = *first;
         let mut length = 1u32;
         while length < needed {
@@ -1038,6 +1064,27 @@ mod tests {
         disk.read(544, &mut second).unwrap();
         assert_eq!(&first[12..16], &[0; 4]);
         assert_eq!(&second[12..16], &[0; 4]);
+    }
+
+    #[test]
+    fn rejects_cyclic_file_chains_before_following_repeated_clusters() {
+        let mut disk = fixture();
+        let first_fat = &mut disk.sectors[32];
+        first_fat[12..16].copy_from_slice(&3u32.to_le_bytes());
+        let second_fat = &mut disk.sectors[544];
+        second_fat[12..16].copy_from_slice(&3u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let mut node = fs.lookup("/HELLO.TXT").unwrap();
+        node.size = 700;
+        let mut output = [0u8; 700];
+        assert_eq!(fs.read(&node, 0, &mut output), Err(KernelError::Corrupt));
+    }
+
+    #[test]
+    fn rejects_non_mirrored_active_fat_mode() {
+        let mut disk = fixture();
+        disk.sectors[0][40..42].copy_from_slice(&0x0080u16.to_le_bytes());
+        assert_eq!(Fat32::mount(disk).err(), Some(KernelError::BadFormat));
     }
 
     #[test]
