@@ -324,7 +324,9 @@ impl<D: BlockDevice> Fat32<D> {
         if !self.cluster_valid(cluster) || value > 0x0fff_ffff {
             return Err(KernelError::Corrupt);
         }
-        let byte = u64::from(cluster).checked_mul(4).ok_or(KernelError::Corrupt)?;
+        let byte = u64::from(cluster)
+            .checked_mul(4)
+            .ok_or(KernelError::Corrupt)?;
         let sector_index = byte / SECTOR as u64;
         if sector_index >= u64::from(self.geometry.fat_sectors) {
             return Err(KernelError::Corrupt);
