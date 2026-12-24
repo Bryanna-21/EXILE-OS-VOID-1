@@ -1739,8 +1739,14 @@ mod tests {
         let mut disk = disk;
         disk.read(32, &mut primary).unwrap();
         disk.read(544, &mut mirror).unwrap();
-        assert_eq!(u32::from_le_bytes(primary[16..20].try_into().unwrap()), 0x0fff_ffff);
-        assert_eq!(u32::from_le_bytes(mirror[16..20].try_into().unwrap()), 0);
+        assert_eq!(
+            u32::from_le_bytes(primary[16..20].try_into().unwrap()),
+            0x0fff_ffff
+        );
+        assert_eq!(
+            u32::from_le_bytes(mirror[16..20].try_into().unwrap()),
+            0
+        );
 
         // Current mount selects the primary FAT but deliberately does not repair
         // or reconcile the divergent secondary copy.
@@ -1749,6 +1755,29 @@ mod tests {
         let mut disk = remounted.into_device();
         disk.read(544, &mut mirror).unwrap();
         assert_eq!(u32::from_le_bytes(mirror[16..20].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn simulated_power_loss_during_directory_batch_leaves_partial_metadata() {
+        let crash = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: 1,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        let mut first = [0u8; 32];
+        first[0] = b'A';
+        let mut second = [0u8; 32];
+        second[0] = b'B';
+        let entries = [(1000 * 16, first), (1001 * 16, second)];
+        assert_eq!(fs.write_directory_entries(&entries), Err(KernelError::Io));
+
+        let disk = fs.into_device().inner;
+        assert_eq!(disk.sectors[1000][0], b'A');
+        assert_eq!(disk.sectors[1001][0], 0);
+        // A readable BPB is not evidence that the interrupted namespace batch
+        // was completed or repaired.
+        assert!(Fat32::mount(disk).is_ok());
     }
 
     #[test]
