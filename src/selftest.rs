@@ -13,6 +13,7 @@ static SLEEP_DELTA: AtomicU64 = AtomicU64::new(u64::MAX);
 static PASSES: AtomicU64 = AtomicU64::new(0);
 static FAILS: AtomicU64 = AtomicU64::new(0);
 static DEADLINE_FIRED: AtomicBool = AtomicBool::new(false);
+static DEADLINE_WAKE: AtomicBool = AtomicBool::new(false);
 static RO_PROBE: u64 = 0xdead_beef_cafe_f00d;
 static mut XPROBE: [u32; 2] = [arch::RETURN_INSN, arch::RETURN_INSN];
 
@@ -52,6 +53,13 @@ fn deadline_callback(argument: u64) {
     DEADLINE_FIRED.store(argument == 0x4b33, SeqCst);
 }
 
+extern "C" fn deadline_waiter(_: usize) {
+    locked(|| sched().block_current());
+    arch::syscall(SYS_YIELD, 0);
+    DEADLINE_WAKE.store(true, SeqCst);
+}
+
+
 fn timer_deadline_service() {
     DEADLINE_FIRED.store(false, SeqCst);
     let deadline = monotonic_ns().saturating_add(30_000_000);
@@ -88,6 +96,25 @@ fn timer_deadline_service() {
     } else {
         check("expired callback deadline cannot be cancelled twice", false);
     }
+
+    DEADLINE_WAKE.store(false, SeqCst);
+    let waiter = spawn_kernel(deadline_waiter, 0, 8);
+    let Some(waiter) = waiter else {
+        check("timer deadline wakes a blocked scheduler thread", false);
+        return;
+    };
+    for _ in 0..10 {
+        if state(waiter) == State::Blocked {
+            break;
+        }
+        sleep(1);
+    }
+    let armed = schedule_thread_wakeup(waiter, monotonic_ns().saturating_add(20_000_000));
+    sleep(5);
+    check(
+        "timer deadline wakes a blocked scheduler thread",
+        armed.is_ok() && join(waiter) && DEADLINE_WAKE.load(SeqCst),
+    );
 }
 
 fn ticks() -> u64 {
