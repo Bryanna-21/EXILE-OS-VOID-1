@@ -1494,16 +1494,15 @@ mod tests {
     }
 
     #[test]
-    fn renames_entries_and_rejects_cross_directory_moves() {
+    fn renames_entries_and_moves_files_across_directories() {
         let mut fs = Fat32::mount(fixture()).unwrap();
         fs.rename("/HELLO.TXT", "/GREET.TXT").unwrap();
         assert_eq!(fs.lookup("/HELLO.TXT"), Err(KernelError::NotFound));
         assert_eq!(fs.lookup("/greet.txt").unwrap().size, 5);
         fs.mkdir("/OTHER").unwrap();
-        assert_eq!(
-            fs.rename("/GREET.TXT", "/OTHER/GREET.TXT"),
-            Err(KernelError::Unsupported)
-        );
+        fs.rename("/GREET.TXT", "/OTHER/GREET.TXT").unwrap();
+        assert_eq!(fs.lookup("/GREET.TXT"), Err(KernelError::NotFound));
+        assert_eq!(fs.lookup("/OTHER/GREET.TXT").unwrap().size, 5);
     }
 
     #[test]
