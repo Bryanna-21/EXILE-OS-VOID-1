@@ -62,12 +62,6 @@ impl<D: BlockDevice> Fat32<D> {
             }
         }
         let (start, limit) = candidate.unwrap_or((0, device.sector_count()));
-        #[cfg(test)]
-        eprintln!(
-            "mount start={start} limit={limit} sectors={} has_mbr={has_mbr} candidate={candidate:?} types={:02x?}",
-            device.sector_count(),
-            [sector[450], sector[466], sector[482], sector[498]]
-        );
         let geometry = Self::parse_geometry(&mut device, start, limit)?;
         Ok(Self { device, geometry })
     }
@@ -78,48 +72,11 @@ impl<D: BlockDevice> Fat32<D> {
 
     fn parse_geometry(device: &mut D, start: u64, limit: u64) -> Result<Geometry> {
         let end = start.checked_add(limit).ok_or(KernelError::Corrupt)?;
-        #[cfg(test)]
-        eprintln!(
-            "parse range start={start} limit={limit} end={end} sectors={}",
-            device.sector_count()
-        );
         if limit == 0 || end > device.sector_count() {
             return Err(KernelError::Corrupt);
         }
         let mut b = [0u8; SECTOR];
         device.read(start, &mut b)?;
-        #[cfg(test)]
-        eprintln!("parse signature={:02x?}", &b[510..512]);
-        if b[510..512] != MBR_SIGNATURE {
-            return Err(KernelError::BadFormat);
-        }
-        #[cfg(test)]
-        eprintln!("parse fields begin");
-        let bytes_per_sector = u16::from_le_bytes([b[11], b[12]]);
-        let spc = u32::from(b[13]);
-        let reserved = u32::from_le_bytes(b[14..16].try_into().map_err(|_| KernelError::Corrupt)?);
-        #[cfg(test)]
-        eprintln!("parse reserved={reserved}");
-        let fats = b[16];
-        let root_entries = u16::from_le_bytes([b[17], b[18]]);
-        let total16 = u16::from_le_bytes([b[19], b[20]]);
-        let fat16 = u16::from_le_bytes([b[22], b[23]]);
-        let total32 = u32::from_le_bytes(b[32..36].try_into().map_err(|_| KernelError::Corrupt)?);
-        #[cfg(test)]
-        eprintln!("parse total32={total32}");
-        let fat32 = u32::from_le_bytes(b[36..40].try_into().map_err(|_| KernelError::Corrupt)?);
-        #[cfg(test)]
-        eprintln!("parse fat32={fat32}");
-        let version = u16::from_le_bytes(b[42..44].try_into().map_err(|_| KernelError::Corrupt)?);
-        #[cfg(test)]
-        eprintln!("parse version={version}");
-        let root = u32::from_le_bytes(b[44..48].try_into().map_err(|_| KernelError::Corrupt)?)
-            & 0x0fff_ffff;
-        #[cfg(test)]
-        eprintln!(
-            "parse start={start} limit={limit} end={end} dev={} bps={bytes_per_sector} spc={spc} reserved={reserved} fats={fats} root_entries={root_entries} total16={total16} fat16={fat16} total32={total32} fat32={fat32} version={version} root={root}",
-            device.sector_count()
-        );
 
         if bytes_per_sector != SECTOR as u16
             || spc == 0
@@ -164,11 +121,6 @@ impl<D: BlockDevice> Fat32<D> {
             .ok_or(KernelError::Corrupt)?;
         let data_start = start.checked_add(data_rel).ok_or(KernelError::Corrupt)?;
         let volume_end = start.checked_add(total).ok_or(KernelError::Corrupt)?;
-        #[cfg(test)]
-        eprintln!(
-            "geometry start={start} limit={limit} end={end} device={} total={total} fat_area={fat_area} data_rel={data_rel} clusters={clusters} fat_entries={fat_entries} root={root} volume_end={volume_end}",
-            device.sector_count()
-        );
         if volume_end > device.sector_count() {
             return Err(KernelError::Corrupt);
         }
@@ -606,20 +558,6 @@ mod tests {
         let mut disk = fixture();
         let mut probe = [0u8; SECTOR];
         disk.read(0, &mut probe).unwrap();
-        eprintln!(
-            "probe sectors={} bps={} spc={} reserved={} fats={} total16={} total32={} fat16={} fat32={} root={} signature={:02x?}",
-            disk.sector_count(),
-            u16::from_le_bytes([probe[11], probe[12]]),
-            probe[13],
-            u16::from_le_bytes([probe[14], probe[15]]),
-            probe[16],
-            u16::from_le_bytes([probe[19], probe[20]]),
-            u32::from_le_bytes(probe[32..36].try_into().unwrap()),
-            u16::from_le_bytes([probe[22], probe[23]]),
-            u32::from_le_bytes(probe[36..40].try_into().unwrap()),
-            u32::from_le_bytes(probe[44..48].try_into().unwrap()),
-            &probe[510..512],
-        );
         let mut fs = Fat32::mount(disk).unwrap();
         let node = fs.lookup("/hello.txt").unwrap();
         let mut out = [0u8; 8];
