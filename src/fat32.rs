@@ -570,7 +570,24 @@ mod tests {
 
     #[test]
     fn mounts_fat32_and_reads_root_file() {
-        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut disk = fixture();
+        let mut probe = [0u8; SECTOR];
+        disk.read(0, &mut probe).unwrap();
+        eprintln!(
+            "probe sectors={} bps={} spc={} reserved={} fats={} total16={} total32={} fat16={} fat32={} root={} signature={:02x?}",
+            disk.sector_count(),
+            u16::from_le_bytes([probe[11], probe[12]]),
+            probe[13],
+            u16::from_le_bytes([probe[14], probe[15]]),
+            probe[16],
+            u16::from_le_bytes([probe[19], probe[20]]),
+            u32::from_le_bytes(probe[32..36].try_into().unwrap()),
+            u16::from_le_bytes([probe[22], probe[23]]),
+            u32::from_le_bytes(probe[36..40].try_into().unwrap()),
+            u32::from_le_bytes(probe[44..48].try_into().unwrap()),
+            &probe[510..512],
+        );
+        let mut fs = Fat32::mount(disk).unwrap();
         let node = fs.lookup("/hello.txt").unwrap();
         let mut out = [0u8; 8];
         let count = fs.read(&node, 0, &mut out).unwrap();
