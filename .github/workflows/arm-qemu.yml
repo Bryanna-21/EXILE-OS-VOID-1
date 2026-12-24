@@ -76,6 +76,11 @@ jobs:
           NEBULA_FS_TEST=1 ./run.sh aarch64
           NEBULA_FS_TEST=1 ./run.sh armv7
 
+      - name: Boot both architectures with FAT32 and exercise create, truncate and file syscalls
+        run: |
+          FAT32_FS_TEST=1 ./run.sh aarch64
+          FAT32_FS_TEST=1 ./run.sh armv7
+
       - name: Run QEMU acceptance matrix
         env:
           REPEAT: "1"
