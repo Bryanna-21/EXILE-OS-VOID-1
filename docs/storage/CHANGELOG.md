@@ -81,3 +81,8 @@ checks, and explicit end-marker reporting. No repair or mount-time scan occurs.
 Added a read-only FSInfo consistency audit. It compares valid advisory free
 cluster and next-free hints against the primary FAT, reports absent or invalid
 FSInfo signatures and stale hints, and performs no repairs or mount-time scan.
+
+
+## 2026-12-25 — K6.21
+
+Added a read-only per-file allocation-chain audit. It computes the minimum cluster count implied by the logical file size, reports cycles and incomplete chains, and identifies chains too short for their declared contents. No writes, repairs, recursive directory traversal, or global ownership claims are made.
