@@ -292,7 +292,10 @@ pub fn schedule_thread_wakeup(slot: usize, at_ns: u64) -> Result<TimerId, TimeEr
             return Err(TimeError::InvalidTimer);
         }
         let thread = &sched().threads[slot];
-        if !matches!(thread.state, ThreadState::Blocked | ThreadState::Sleeping(_)) {
+        if !matches!(
+            thread.state,
+            ThreadState::Blocked | ThreadState::Sleeping(_)
+        ) {
             return Err(TimeError::InvalidTimer);
         }
         sched().generation(slot).ok_or(TimeError::InvalidTimer)
