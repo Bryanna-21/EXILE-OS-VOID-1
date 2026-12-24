@@ -470,6 +470,7 @@ mod tests {
                 4,
                 DeviceResources {
                     mmio_base: 0x3000,
+                    mmio_size: 0x200,
                     irq: Some(44),
                     irq_shared: false,
                 }
