@@ -11,7 +11,7 @@ The initial VFS core is bounded and allocation-free:
 - Resolution selects the longest mount prefix and checks path-component boundaries (/data does not match /database).
 - Mount and unmount operations reject duplicates and unknown mount points.
 
-The kernel-backed VFS descriptor table now dispatches through a mounted filesystem implementation. K6.5 mounts NebulaFS v1 or FAT32 by on-disk signature/partition metadata and exposes the selected backend through the same process-owned file descriptor syscalls.
+The kernel-backed VFS descriptor table now dispatches through a mounted filesystem implementation. K6.5 mounts NebulaFS v1 or FAT32 by on-disk signature/partition metadata and exposes the selected backend through the same process-owned file descriptor syscalls. K6.6 adds FAT32 traversal through existing directories, regular-file creation, cluster allocation, file growth, and directory-chain extension; the syscall ABI is unchanged.
 
 ## Deferred until filesystem and kernel contracts exist
 
