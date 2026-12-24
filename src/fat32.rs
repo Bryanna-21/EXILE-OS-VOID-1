@@ -277,7 +277,6 @@ impl<D: BlockDevice> Fat32<D> {
         let mut fast = Some(first);
         for _ in 0..self.geometry.cluster_count {
             let Some(next_slow) = self.next_cluster(slow)? else {
-                fast = None;
                 break;
             };
             slow = next_slow;
