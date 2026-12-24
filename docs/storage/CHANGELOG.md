@@ -59,3 +59,11 @@ entries. The audit classifies free, linked, end-of-chain, bad, reserved, and
 invalid values and reports the first invalid cluster. It performs no writes
 and does not claim full chain, directory reachability, cross-link, or mirror
 consistency validation.
+
+
+## 2026-12-25 — K6.18
+
+Added a read-only, constant-memory audit for an individual FAT32 cluster chain.
+The audit detects cycles, counts clusters in a chain that reaches end-of-chain,
+and propagates invalid-link or device-I/O errors. It does not walk directories
+or perform repairs.
