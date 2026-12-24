@@ -92,6 +92,11 @@ impl<D: BlockDevice> Fat32<D> {
         let version = u16::from_le_bytes(b[42..44].try_into().map_err(|_| KernelError::Corrupt)?);
         let root = u32::from_le_bytes(b[44..48].try_into().map_err(|_| KernelError::Corrupt)?)
             & 0x0fff_ffff;
+        #[cfg(test)]
+        eprintln!(
+            "parse start={start} limit={limit} end={end} dev={} bps={bytes_per_sector} spc={spc} reserved={reserved} fats={fats} root_entries={root_entries} total16={total16} fat16={fat16} total32={total32} fat32={fat32} version={version} root={root}",
+            device.sector_count()
+        );
 
         if bytes_per_sector != SECTOR as u16
             || spc == 0
