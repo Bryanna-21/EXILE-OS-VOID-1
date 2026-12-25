@@ -153,6 +153,17 @@ pub struct FatFsInfoAuditReport {
     pub next_free_is_free: Option<bool>,
 }
 
+/// Combined, read-only results from the explicit FAT32 volume audit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatVolumeAuditReport {
+    /// None for volumes configured with only one FAT copy.
+    pub fat_mirror: Option<FatMirrorReport>,
+    pub fat_table: FatTableAuditReport,
+    pub fsinfo: FatFsInfoAuditReport,
+    pub directory_tree: FatTreeAuditReport,
+    pub cluster_ownership: FatClusterOwnershipAuditReport,
+}
+
 pub struct Fat32<D: BlockDevice> {
     device: D,
     geometry: Geometry,
@@ -1004,6 +1015,35 @@ impl<D: BlockDevice> Fat32<D> {
             }
         }
         Ok(report)
+    }
+
+    /// Run the explicit, read-only audit suite against the volume root.
+    ///
+    /// The caller supplies the cluster-ownership bitmap required by
+    /// `audit_cluster_ownership`. This intentionally performs several
+    /// independent scans; it is not called by mount or normal file operations.
+    /// No repair is attempted. A one-FAT volume reports `fat_mirror: None`.
+    pub fn audit_volume(
+        &mut self,
+        ownership: &mut [u8],
+    ) -> Result<FatVolumeAuditReport> {
+        let root = self.geometry.root_cluster;
+        let fat_table = self.audit_primary_fat()?;
+        let fat_mirror = if self.geometry.fat_count > 1 {
+            Some(self.inspect_fat_mirrors()?)
+        } else {
+            None
+        };
+        let fsinfo = self.audit_fsinfo()?;
+        let directory_tree = self.audit_directory_tree(root)?;
+        let cluster_ownership = self.audit_cluster_ownership(root, ownership)?;
+        Ok(FatVolumeAuditReport {
+            fat_mirror,
+            fat_table,
+            fsinfo,
+            directory_tree,
+            cluster_ownership,
+        })
     }
 
     pub fn into_device(self) -> D {
@@ -3307,6 +3347,36 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(entry.name(), b"LONGFI~1.TXT");
+    }
+
+    #[test]
+    fn volume_audit_combines_existing_read_only_checks() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
+        let mut ownership = std::vec![0u8; required];
+        let report = fs.audit_volume(&mut ownership).unwrap();
+
+        let mirror = report.fat_mirror.unwrap();
+        assert_eq!(mirror.mismatched_sectors, 0);
+        assert_eq!(report.fat_table.invalid_entries, 0);
+        assert_eq!(report.fsinfo.actual_free_clusters, report.fat_table.free_clusters);
+        assert_eq!(report.directory_tree.directories_scanned, 1);
+        assert_eq!(report.directory_tree.files_scanned, 1);
+        assert_eq!(report.cluster_ownership.repeated_cluster_references, 0);
+        assert_eq!(report.cluster_ownership.orphaned_allocated_clusters, Some(0));
+    }
+
+    #[test]
+    fn volume_audit_reports_fat_mirror_divergence_without_repairing() {
+        let mut disk = fixture();
+        disk.sectors[544][100] ^= 0x40;
+        let mut fs = Fat32::mount(disk).unwrap();
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
+        let mut ownership = std::vec![0u8; required];
+        let report = fs.audit_volume(&mut ownership).unwrap();
+        assert_eq!(report.fat_mirror.unwrap().mismatched_sectors, 1);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[544][100], 0x40);
     }
 
     #[test]
