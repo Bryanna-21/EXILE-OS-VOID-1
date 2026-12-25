@@ -868,7 +868,8 @@ impl<D: BlockDevice> Fat32<D> {
             }
         }
 
-        if report.repeated_cluster_references == 0
+        if first == self.geometry.root_cluster
+            && report.repeated_cluster_references == 0
             && report.incomplete_entries == 0
             && report.directories_skipped_at_depth_limit == 0
         {
@@ -2773,7 +2774,6 @@ mod tests {
     #[test]
     fn cluster_ownership_audit_reports_unreferenced_allocations() {
         let mut disk = fixture();
-        let data_start = 32 + 2 * 512;
         for fat_sector in [32usize, 544usize] {
             disk.sectors[fat_sector][16..20]
                 .copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
@@ -2786,7 +2786,6 @@ mod tests {
             .unwrap();
         assert_eq!(report.orphaned_allocated_clusters, Some(1));
         assert_eq!(report.clusters_marked, 2);
-        let _ = data_start;
     }
 
     #[test]
