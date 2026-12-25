@@ -111,3 +111,14 @@ explicit workspace sizing, and unknown orphan totals on incomplete scans avoid
 false completeness claims. No media writes, automatic repairs, or mount-time
 scans are performed.
 
+
+## 2026-12-25 — K6.25
+
+Added an explicit read-only FAT32 volume audit that aggregates primary FAT
+classification, mirrored-FAT comparison (when a secondary copy exists), FSInfo
+hint validation, directory-tree checks, and cluster-ownership/orphan analysis.
+The caller supplies the ownership bitmap. The operation is intentionally
+separate from mount and normal I/O, performs multiple full scans, and never
+repairs metadata. Component reports remain visible so callers can distinguish
+mirror divergence, advisory FSInfo problems, malformed directory trees, and
+ownership conflicts instead of receiving a misleading single "healthy" flag.
