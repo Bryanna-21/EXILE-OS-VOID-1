@@ -2423,14 +2423,16 @@ mod tests {
         let mut disk = fixture();
         disk.sectors[1056][28..32].copy_from_slice(&513u32.to_le_bytes());
         let mut fs = Fat32::mount(disk).unwrap();
-        let report = fs.audit_directory_file_chains(fs.geometry.root_cluster).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
         assert_eq!(report.files_with_short_chains, 1);
 
         let mut disk = fixture();
         disk.sectors[32][12..16].copy_from_slice(&3u32.to_le_bytes());
         disk.sectors[544][12..16].copy_from_slice(&3u32.to_le_bytes());
         let mut fs = Fat32::mount(disk).unwrap();
-        let report = fs.audit_directory_file_chains(fs.geometry.root_cluster).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
         assert_eq!(report.files_with_cycles, 1);
     }
 
@@ -2440,14 +2442,16 @@ mod tests {
         disk.sectors[1056][26..28].copy_from_slice(&0u16.to_le_bytes());
         disk.sectors[1056][28..32].copy_from_slice(&0u32.to_le_bytes());
         let mut fs = Fat32::mount(disk).unwrap();
-        let report = fs.audit_directory_file_chains(fs.geometry.root_cluster).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
         assert_eq!(report.empty_files, 1);
 
         let mut disk = fixture();
         disk.sectors[1056][26..28].copy_from_slice(&0u16.to_le_bytes());
         disk.sectors[1056][28..32].copy_from_slice(&1u32.to_le_bytes());
         let mut fs = Fat32::mount(disk).unwrap();
-        let report = fs.audit_directory_file_chains(fs.geometry.root_cluster).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
         assert_eq!(report.invalid_file_entries, 1);
     }
 
