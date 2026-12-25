@@ -127,6 +127,20 @@ pub struct FatTreeAuditReport {
     pub maximum_depth_reached: u32,
 }
 
+/// Read-only cluster ownership and orphan summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatClusterOwnershipAuditReport {
+    pub clusters_in_volume: u32,
+    pub bitmap_bytes_required: usize,
+    pub clusters_marked: u32,
+    pub repeated_cluster_references: u32,
+    pub orphaned_allocated_clusters: Option<u32>,
+    pub incomplete_entries: u32,
+    pub directories_scanned: u32,
+    pub files_scanned: u32,
+    pub directories_skipped_at_depth_limit: u32,
+}
+
 /// Read-only comparison of advisory FSInfo hints with the primary FAT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FatFsInfoAuditReport {
@@ -728,6 +742,183 @@ impl<D: BlockDevice> Fat32<D> {
     /// back to an ancestor are reported as cycles. Directories beyond the depth
     /// bound are counted but not entered; this is not a global cross-link or
     /// cluster-ownership analysis.
+    fn audit_mark_cluster_chain(
+        &mut self,
+        first: u32,
+        ownership: &mut [u8],
+        report: &mut FatClusterOwnershipAuditReport,
+    ) -> Result<bool> {
+        if !self.cluster_valid(first) {
+            return Err(KernelError::Corrupt);
+        }
+        let mut cluster = first;
+        let mut traversed = 0u32;
+        loop {
+            let bit = (cluster - 2) as usize;
+            let mask = 1u8 << (bit % 8);
+            if ownership[bit / 8] & mask != 0 {
+                report.repeated_cluster_references =
+                    report.repeated_cluster_references.saturating_add(1);
+                return Ok(false);
+            }
+            ownership[bit / 8] |= mask;
+            report.clusters_marked = report.clusters_marked.saturating_add(1);
+            traversed = traversed.checked_add(1).ok_or(KernelError::Corrupt)?;
+            if traversed > self.geometry.cluster_count {
+                return Err(KernelError::Corrupt);
+            }
+            match self.next_cluster(cluster)? {
+                Some(next) => cluster = next,
+                None => return Ok(true),
+            }
+        }
+    }
+
+    /// Audit cluster ownership reachable from a directory tree.
+    ///
+    /// Caller-provided scratch memory must contain at least ceil(cluster_count / 8)
+    /// bytes. The required prefix is cleared before use. This operation is read-only
+    /// and never runs during mount. Orphan counts are returned only when traversal
+    /// encountered no invalid entries, repeated references, or depth truncation.
+    pub fn audit_cluster_ownership(
+        &mut self,
+        first: u32,
+        ownership: &mut [u8],
+    ) -> Result<FatClusterOwnershipAuditReport> {
+        const MAX_DEPTH: usize = 16;
+        if !self.cluster_valid(first) {
+            return Err(KernelError::InvalidArgument);
+        }
+        let required = (self.geometry.cluster_count as usize)
+            .checked_add(7)
+            .ok_or(KernelError::InvalidArgument)?
+            / 8;
+        if ownership.len() < required {
+            return Err(KernelError::InvalidArgument);
+        }
+        ownership[..required].fill(0);
+        let mut report = FatClusterOwnershipAuditReport {
+            clusters_in_volume: self.geometry.cluster_count,
+            bitmap_bytes_required: required,
+            clusters_marked: 0,
+            repeated_cluster_references: 0,
+            orphaned_allocated_clusters: None,
+            incomplete_entries: 0,
+            directories_scanned: 0,
+            files_scanned: 0,
+            directories_skipped_at_depth_limit: 0,
+        };
+        if !self.audit_mark_cluster_chain(first, ownership, &mut report)? {
+            return Err(KernelError::Corrupt);
+        }
+        let mut directory_clusters = [0u32; MAX_DEPTH];
+        let mut directory_cursors = [0u32; MAX_DEPTH];
+        directory_clusters[0] = first;
+        let mut depth = 1usize;
+        report.directories_scanned = 1;
+
+        while depth != 0 {
+            let frame = depth - 1;
+            let entry = self.directory_entry(
+                directory_clusters[frame],
+                None,
+                &mut directory_cursors[frame],
+            )?;
+            let Some((_, raw, _, _)) = entry else {
+                depth -= 1;
+                continue;
+            };
+            let high = u16::from_le_bytes([raw[20], raw[21]]) as u32;
+            let low = u16::from_le_bytes([raw[26], raw[27]]) as u32;
+            let first_cluster = (high << 16) | low;
+            if raw[11] & ATTR_DIRECTORY != 0 {
+                if raw[11] & 0xc0 != 0 || !self.cluster_valid(first_cluster) {
+                    report.incomplete_entries = report.incomplete_entries.saturating_add(1);
+                    continue;
+                }
+                if depth == MAX_DEPTH {
+                    report.directories_skipped_at_depth_limit =
+                        report.directories_skipped_at_depth_limit.saturating_add(1);
+                    continue;
+                }
+                if !self.audit_mark_cluster_chain(first_cluster, ownership, &mut report)? {
+                    continue;
+                }
+                directory_clusters[depth] = first_cluster;
+                directory_cursors[depth] = 0;
+                depth += 1;
+                report.directories_scanned = report.directories_scanned.saturating_add(1);
+                continue;
+            }
+
+            let size =
+                u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
+            if raw[11] & 0xc0 != 0
+                || render_short_name(&raw).is_err()
+                || (first_cluster != 0 && !self.cluster_valid(first_cluster))
+                || (first_cluster == 0 && size != 0)
+            {
+                report.incomplete_entries = report.incomplete_entries.saturating_add(1);
+                continue;
+            }
+            report.files_scanned = report.files_scanned.saturating_add(1);
+            if first_cluster != 0 {
+                let _ = self.audit_mark_cluster_chain(first_cluster, ownership, &mut report)?;
+            }
+        }
+
+        if first == self.geometry.root_cluster
+            && report.repeated_cluster_references == 0
+            && report.incomplete_entries == 0
+            && report.directories_skipped_at_depth_limit == 0
+        {
+            let mut orphaned = 0u32;
+            let mut block = [0u8; SECTOR];
+            for sector_index in 0..self.geometry.fat_sectors {
+                let sector = self
+                    .geometry
+                    .fat_start
+                    .checked_add(u64::from(sector_index))
+                    .ok_or(KernelError::Corrupt)?;
+                self.device.read(sector, &mut block)?;
+                for slot in 0..(SECTOR / 4) {
+                    let cluster = sector_index
+                        .checked_mul((SECTOR / 4) as u32)
+                        .and_then(|base| base.checked_add(slot as u32))
+                        .ok_or(KernelError::Corrupt)?;
+                    if !self.cluster_valid(cluster) {
+                        continue;
+                    }
+                    let offset = slot * 4;
+                    let value = u32::from_le_bytes(
+                        block[offset..offset + 4]
+                            .try_into()
+                            .map_err(|_| KernelError::Corrupt)?,
+                    ) & 0x0fff_ffff;
+                    if value == 0
+                        || value == 1
+                        || (0x0fff_fff0..=0x0fff_fff6).contains(&value)
+                        || value == BAD_CLUSTER
+                    {
+                        continue;
+                    }
+                    if value < EOC_MIN && !self.cluster_valid(value) {
+                        report.incomplete_entries = report.incomplete_entries.saturating_add(1);
+                        continue;
+                    }
+                    let bit = (cluster - 2) as usize;
+                    if ownership[bit / 8] & (1u8 << (bit % 8)) == 0 {
+                        orphaned = orphaned.saturating_add(1);
+                    }
+                }
+            }
+            if report.incomplete_entries == 0 {
+                report.orphaned_allocated_clusters = Some(orphaned);
+            }
+        }
+        Ok(report)
+    }
+
     pub fn audit_directory_tree(&mut self, first: u32) -> Result<FatTreeAuditReport> {
         const MAX_DEPTH: usize = 16;
         if !self.cluster_valid(first) {
@@ -2561,6 +2752,70 @@ mod tests {
         let root = fs.geometry.root_cluster;
         let report = fs.audit_directory_file_chains(root).unwrap();
         assert_eq!(report.invalid_file_entries, 1);
+    }
+
+    #[test]
+    fn cluster_ownership_audit_marks_tree_and_reports_no_orphans() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        fs.mkdir("/CHILD").unwrap();
+        let mut nested = fs.create("/CHILD/INNER.TXT").unwrap();
+        fs.write(&mut nested, 0, b"x").unwrap();
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
+        let mut ownership = std::vec![0u8; required];
+        let report = fs
+            .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
+            .unwrap();
+        assert_eq!(report.bitmap_bytes_required, required);
+        assert_eq!(report.clusters_marked, 4);
+        assert_eq!(report.repeated_cluster_references, 0);
+        assert_eq!(report.orphaned_allocated_clusters, Some(0));
+        assert_eq!(report.directories_scanned, 2);
+        assert_eq!(report.files_scanned, 2);
+    }
+
+    #[test]
+    fn cluster_ownership_audit_reports_unreferenced_allocations() {
+        let mut disk = fixture();
+        for fat_sector in [32usize, 544usize] {
+            disk.sectors[fat_sector][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        }
+        let mut fs = Fat32::mount(disk).unwrap();
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
+        let mut ownership = std::vec![0u8; required];
+        let report = fs
+            .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
+            .unwrap();
+        assert_eq!(report.orphaned_allocated_clusters, Some(1));
+        assert_eq!(report.clusters_marked, 2);
+    }
+
+    #[test]
+    fn cluster_ownership_audit_withholds_orphan_total_on_cross_link() {
+        let mut disk = fixture();
+        let data_start = 32 + 2 * 512;
+        let second = &mut disk.sectors[data_start][32..64];
+        second[..11].copy_from_slice(b"OTHER   TXT");
+        second[11] = 0x20;
+        second[26..28].copy_from_slice(&3u16.to_le_bytes());
+        second[28..32].copy_from_slice(&5u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
+        let mut ownership = std::vec![0u8; required];
+        let report = fs
+            .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
+            .unwrap();
+        assert_eq!(report.repeated_cluster_references, 1);
+        assert_eq!(report.orphaned_allocated_clusters, None);
+    }
+
+    #[test]
+    fn cluster_ownership_audit_rejects_short_workspace() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut ownership = [0u8; 1];
+        assert_eq!(
+            fs.audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership),
+            Err(KernelError::InvalidArgument)
+        );
     }
 
     #[test]

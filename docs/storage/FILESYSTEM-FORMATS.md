@@ -234,3 +234,30 @@ directories beyond it are reported as skipped rather than recursed into.
 Ancestor-cycle detection does not detect duplicate sibling references,
 cross-linked files, or global cluster ownership conflicts. It is not a complete
 filesystem checker and does not repair metadata.
+
+### K6.24 — caller-workspace cluster ownership audit
+
+K6.24 adds an explicit, read-only cluster ownership audit starting at a
+caller-selected directory. The caller supplies a bitmap sized to at least
+ceil(data-cluster-count / 8) bytes; the required prefix is cleared before use.
+The audit iteratively walks nested directories with a fixed 16-frame stack,
+marks every cluster in reachable directory and file chains, and compares the
+result with the primary FAT. It reports marked clusters, repeated cluster
+references, scanned files/directories, and directories skipped at the depth
+limit.
+
+An orphan count is returned only for a scan beginning at the volume root and
+only when traversal is complete: no repeated cluster references, malformed
+file/directory entries, invalid FAT values, or depth truncation were observed.
+Auditing a subtree can still report ownership and repeated references, but its
+orphan total remains unknown because allocations elsewhere in the volume may
+be legitimate. Otherwise the orphan count is unknown, not
+zero. This avoids presenting unvisited or ambiguously owned clusters as
+definitive orphans. Invalid links and device I/O errors propagate. The audit
+does not modify media and is never invoked during mount.
+
+This remains a bounded subtree audit, not a fully general filesystem checker.
+It does not prove ownership outside the selected subtree, does not repair
+cross-links or orphaned clusters, and does not provide journal or crash-recovery
+semantics. Callers must size and retain the workspace explicitly.
+
