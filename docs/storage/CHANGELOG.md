@@ -100,3 +100,14 @@ traversal stack. It aggregates file-chain validation across nested directories,
 reports malformed references and ancestor directory cycles, and explicitly
 counts directories skipped at the depth bound. No repair or mount-time scan
 is performed; global cross-link and ownership detection remain out of scope.
+
+## 2026-12-25 — K6.24
+
+Added a caller-workspace, read-only FAT32 cluster ownership audit. The caller
+supplies a volume-sized bitmap; the audit marks reachable file and directory
+chains, counts repeated references, and reports orphaned allocations only
+when traversal completeness is established. A fixed traversal-depth limit,
+explicit workspace sizing, and unknown orphan totals on incomplete scans avoid
+false completeness claims. No media writes, automatic repairs, or mount-time
+scans are performed.
+
