@@ -130,3 +130,11 @@ Extended the read-only FAT32 directory-tree audit to check child-directory
 "." self references and ".." parent references. The root is exempt; invalid
 self and parent links are reported separately. The audit performs no writes or
 repairs and checks only the first sector of each child directory.
+
+
+## 2026-12-25 — K6.27
+
+Tightened the read-only FAT32 child-directory link audit: `.` and `..`
+must have exactly the directory attribute, the expected cluster reference,
+and a zero file size. Added a no-write regression test for non-canonical
+attribute and size metadata. No mount-time audit or repair was introduced.
