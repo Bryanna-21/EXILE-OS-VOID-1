@@ -138,3 +138,12 @@ Tightened the read-only FAT32 child-directory link audit: `.` and `..`
 must have exactly the directory attribute, the expected cluster reference,
 and a zero file size. Added a no-write regression test for non-canonical
 attribute and size metadata. No mount-time audit or repair was introduced.
+
+
+## 2026-12-25 — K6.28
+
+Extended the read-only FAT32 directory, directory-tree, and cluster-ownership
+audits to reject directory entries with nonzero file sizes. The tree audit
+does not descend through malformed directory metadata; ownership auditing
+marks the scan incomplete and withholds the orphan total. Regression coverage
+verifies all three reports and confirms the audit leaves media unchanged.

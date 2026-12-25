@@ -644,7 +644,11 @@ impl<D: BlockDevice> Fat32<D> {
                     let invalid_cluster = (is_directory && !self.cluster_valid(entry_cluster))
                         || (entry_cluster != 0 && !self.cluster_valid(entry_cluster))
                         || (!is_directory && size != 0 && entry_cluster == 0);
-                    if raw[11] & 0xc0 != 0 || invalid_cluster || render_short_name(&raw).is_err() {
+                    if raw[11] & 0xc0 != 0
+                        || invalid_cluster
+                        || (is_directory && size != 0)
+                        || render_short_name(&raw).is_err()
+                    {
                         report.invalid_entries = report.invalid_entries.saturating_add(1);
                     }
                 }
@@ -847,7 +851,10 @@ impl<D: BlockDevice> Fat32<D> {
             let low = u16::from_le_bytes([raw[26], raw[27]]) as u32;
             let first_cluster = (high << 16) | low;
             if raw[11] & ATTR_DIRECTORY != 0 {
-                if raw[11] & 0xc0 != 0 || !self.cluster_valid(first_cluster) {
+                let directory_size =
+                    u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
+                if raw[11] & 0xc0 != 0 || directory_size != 0 || !self.cluster_valid(first_cluster)
+                {
                     report.incomplete_entries = report.incomplete_entries.saturating_add(1);
                     continue;
                 }
@@ -1004,7 +1011,10 @@ impl<D: BlockDevice> Fat32<D> {
             let entry_cluster = (cluster_hi << 16) | cluster_lo;
 
             if raw[11] & ATTR_DIRECTORY != 0 {
-                if raw[11] & 0xc0 != 0 || !self.cluster_valid(entry_cluster) {
+                let directory_size =
+                    u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
+                if raw[11] & 0xc0 != 0 || directory_size != 0 || !self.cluster_valid(entry_cluster)
+                {
                     report.invalid_directory_entries =
                         report.invalid_directory_entries.saturating_add(1);
                     continue;
@@ -3439,6 +3449,39 @@ mod tests {
         let mut after = [0u8; SECTOR];
         fs.device.read(sector_no, &mut after).unwrap();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn directory_audits_reject_nonzero_directory_size_without_writing() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let folder = fs.mkdir("/Folder").unwrap();
+        fs.create("/Folder/INNER.TXT").unwrap();
+
+        let entry_id = folder.entry as usize;
+        let sector_index = entry_id / (SECTOR / 32);
+        let offset = (entry_id % (SECTOR / 32)) * 32;
+        let mut disk = fs.into_device();
+        disk.sectors[sector_index][offset + 28..offset + 32].copy_from_slice(&1u32.to_le_bytes());
+        let before = disk.sectors[sector_index];
+
+        let mut fs = Fat32::mount(disk).unwrap();
+        let directory_report = fs.audit_directory(fs.geometry.root_cluster).unwrap();
+        assert_eq!(directory_report.invalid_entries, 1);
+
+        let tree_report = fs.audit_directory_tree(fs.geometry.root_cluster).unwrap();
+        assert_eq!(tree_report.directories_scanned, 1);
+        assert_eq!(tree_report.invalid_directory_entries, 1);
+
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
+        let mut ownership = std::vec![0u8; required];
+        let ownership_report = fs
+            .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
+            .unwrap();
+        assert_eq!(ownership_report.incomplete_entries, 1);
+        assert_eq!(ownership_report.orphaned_allocated_clusters, None);
+
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[sector_index], before);
     }
 
     #[test]

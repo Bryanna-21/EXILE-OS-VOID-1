@@ -303,3 +303,16 @@ and declare a zero file size. Non-canonical attribute combinations and
 nonzero sizes are reported through the existing invalid-dot and invalid-dotdot
 counters. The audit remains explicit, read-only, bounded to the first sector
 of each child directory, and does not repair metadata.
+
+
+### K6.28 — directory size-field audit
+
+K6.28 extends the read-only FAT32 directory audits to require directory
+entries to declare a zero file-size field. The single-directory audit reports
+a nonzero directory size as an invalid entry; the tree audit reports it as an
+invalid directory entry and does not descend through that entry. The cluster
+ownership audit marks the scan incomplete and therefore withholds a definitive
+orphan count when it encounters the same inconsistency.
+
+The check does not alter mounting, normal lookup, or file operations. It
+performs no writes or repairs and remains part of explicit audit calls only.
