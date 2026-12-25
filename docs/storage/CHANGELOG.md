@@ -86,3 +86,8 @@ FSInfo signatures and stale hints, and performs no repairs or mount-time scan.
 ## 2026-12-25 — K6.21
 
 Added a read-only per-file allocation-chain audit. It computes the minimum cluster count implied by the logical file size, reports cycles and incomplete chains, and identifies chains too short for their declared contents. No writes, repairs, recursive directory traversal, or global ownership claims are made.
+
+
+## 2026-12-25 — K6.22
+
+Added a bounded, read-only audit of regular-file allocation chains within one directory. It reports empty files, undersized chains, cycles, and malformed file-entry cluster references without recursion, repair, or global ownership claims.
