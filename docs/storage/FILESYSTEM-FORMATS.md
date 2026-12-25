@@ -246,9 +246,12 @@ result with the primary FAT. It reports marked clusters, repeated cluster
 references, scanned files/directories, and directories skipped at the depth
 limit.
 
-An orphan count is returned only when the traversal is complete: no repeated
-cluster references, malformed file/directory entries, invalid FAT values, or
-depth truncation were observed. Otherwise the orphan count is unknown, not
+An orphan count is returned only for a scan beginning at the volume root and
+only when traversal is complete: no repeated cluster references, malformed
+file/directory entries, invalid FAT values, or depth truncation were observed.
+Auditing a subtree can still report ownership and repeated references, but its
+orphan total remains unknown because allocations elsewhere in the volume may
+be legitimate. Otherwise the orphan count is unknown, not
 zero. This avoids presenting unvisited or ambiguously owned clusters as
 definitive orphans. Invalid links and device I/O errors propagate. The audit
 does not modify media and is never invoked during mount.
