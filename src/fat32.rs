@@ -659,7 +659,8 @@ impl<D: BlockDevice> Fat32<D> {
                     if raw[0] == 0 {
                         return Ok(report);
                     }
-                    if raw[0] == 0xe5 || raw[11] == ATTR_LONG_NAME || raw[11] & ATTR_VOLUME_ID != 0 {
+                    if raw[0] == 0xe5 || raw[11] == ATTR_LONG_NAME || raw[11] & ATTR_VOLUME_ID != 0
+                    {
                         continue;
                     }
                     if raw[11] & ATTR_DIRECTORY != 0 {
@@ -678,8 +679,7 @@ impl<D: BlockDevice> Fat32<D> {
                         || (entry_cluster != 0 && !self.cluster_valid(entry_cluster))
                         || (entry_cluster == 0 && size != 0)
                     {
-                        report.invalid_file_entries =
-                            report.invalid_file_entries.saturating_add(1);
+                        report.invalid_file_entries = report.invalid_file_entries.saturating_add(1);
                         continue;
                     }
                     if entry_cluster == 0 {
