@@ -953,13 +953,13 @@ impl<D: BlockDevice> Fat32<D> {
         let dotdot_cluster = (u16::from_le_bytes([dotdot[20], dotdot[21]]) as u32) << 16
             | u16::from_le_bytes([dotdot[26], dotdot[27]]) as u32;
         let dot_valid = &dot[..11] == b".          "
-            && dot[11] & ATTR_DIRECTORY != 0
-            && dot[11] & 0xc0 == 0
-            && dot_cluster == directory;
+            && dot[11] == ATTR_DIRECTORY
+            && dot_cluster == directory
+            && dot[28..32] == [0; 4];
         let dotdot_valid = &dotdot[..11] == b"..         "
-            && dotdot[11] & ATTR_DIRECTORY != 0
-            && dotdot[11] & 0xc0 == 0
-            && dotdot_cluster == expected_parent;
+            && dotdot[11] == ATTR_DIRECTORY
+            && dotdot_cluster == expected_parent
+            && dotdot[28..32] == [0; 4];
         Ok((!dot_valid, !dotdot_valid))
     }
 
@@ -3416,6 +3416,25 @@ mod tests {
         let before = sector;
         let report = fs.audit_directory_tree(fs.geometry.root_cluster).unwrap();
         assert_eq!(report.directories_with_invalid_dot_entries, 0);
+        assert_eq!(report.directories_with_invalid_dotdot_entries, 1);
+        let mut after = [0u8; SECTOR];
+        fs.device.read(sector_no, &mut after).unwrap();
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn directory_tree_audit_rejects_noncanonical_dot_entry_metadata() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let folder = fs.mkdir("/Folder").unwrap();
+        let sector_no = fs.cluster_sector(folder.start).unwrap();
+        let mut sector = [0u8; SECTOR];
+        fs.device.read(sector_no, &mut sector).unwrap();
+        sector[11] = ATTR_DIRECTORY | 0x20;
+        sector[32 + 28..32 + 32].copy_from_slice(&1u32.to_le_bytes());
+        fs.device.write(sector_no, &sector).unwrap();
+        let before = sector;
+        let report = fs.audit_directory_tree(fs.geometry.root_cluster).unwrap();
+        assert_eq!(report.directories_with_invalid_dot_entries, 1);
         assert_eq!(report.directories_with_invalid_dotdot_entries, 1);
         let mut after = [0u8; SECTOR];
         fs.device.read(sector_no, &mut after).unwrap();
