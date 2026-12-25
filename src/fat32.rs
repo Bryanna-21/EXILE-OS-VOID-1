@@ -3429,7 +3429,7 @@ mod tests {
         let sector_no = fs.cluster_sector(folder.start).unwrap();
         let mut sector = [0u8; SECTOR];
         fs.device.read(sector_no, &mut sector).unwrap();
-        sector[11] = ATTR_DIRECTORY | ATTR_ARCHIVE;
+        sector[11] = ATTR_DIRECTORY | 0x20;
         sector[32 + 28..32 + 32].copy_from_slice(&1u32.to_le_bytes());
         fs.device.write(sector_no, &sector).unwrap();
         let before = sector;
