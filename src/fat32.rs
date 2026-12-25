@@ -851,9 +851,8 @@ impl<D: BlockDevice> Fat32<D> {
                 continue;
             }
 
-            let size = u32::from_le_bytes(
-                raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
-            );
+            let size =
+                u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
             if raw[11] & 0xc0 != 0
                 || render_short_name(&raw).is_err()
                 || (first_cluster != 0 && !self.cluster_valid(first_cluster))
@@ -876,7 +875,9 @@ impl<D: BlockDevice> Fat32<D> {
             let mut orphaned = 0u32;
             let mut block = [0u8; SECTOR];
             for sector_index in 0..self.geometry.fat_sectors {
-                let sector = self.geometry.fat_start
+                let sector = self
+                    .geometry
+                    .fat_start
                     .checked_add(u64::from(sector_index))
                     .ok_or(KernelError::Corrupt)?;
                 self.device.read(sector, &mut block)?;
@@ -890,7 +891,9 @@ impl<D: BlockDevice> Fat32<D> {
                     }
                     let offset = slot * 4;
                     let value = u32::from_le_bytes(
-                        block[offset..offset + 4].try_into().map_err(|_| KernelError::Corrupt)?,
+                        block[offset..offset + 4]
+                            .try_into()
+                            .map_err(|_| KernelError::Corrupt)?,
                     ) & 0x0fff_ffff;
                     if value == 0
                         || value == 1
@@ -900,8 +903,7 @@ impl<D: BlockDevice> Fat32<D> {
                         continue;
                     }
                     if value < EOC_MIN && !self.cluster_valid(value) {
-                        report.incomplete_entries =
-                            report.incomplete_entries.saturating_add(1);
+                        report.incomplete_entries = report.incomplete_entries.saturating_add(1);
                         continue;
                     }
                     let bit = (cluster - 2) as usize;
@@ -2775,8 +2777,7 @@ mod tests {
     fn cluster_ownership_audit_reports_unreferenced_allocations() {
         let mut disk = fixture();
         for fat_sector in [32usize, 544usize] {
-            disk.sectors[fat_sector][16..20]
-                .copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+            disk.sectors[fat_sector][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
         }
         let mut fs = Fat32::mount(disk).unwrap();
         let required = (fs.geometry.cluster_count as usize + 7) / 8;
