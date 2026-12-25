@@ -292,3 +292,14 @@ The root directory is exempt because it has no parent-entry pair. The audit
 reports invalid self and parent links separately, performs no writes, and does
 not repair entries. It checks the first sector of each child directory only;
 it does not validate unrelated directory metadata or establish crash recovery.
+
+
+### K6.27 — strict FAT32 dot-entry metadata audit
+
+K6.27 tightens the existing read-only child-directory link audit. The mandatory
+`.` and `..` entries must use the directory attribute exactly (not additional
+read-only, hidden, system, or archive flags), identify the expected cluster,
+and declare a zero file size. Non-canonical attribute combinations and
+nonzero sizes are reported through the existing invalid-dot and invalid-dotdot
+counters. The audit remains explicit, read-only, bounded to the first sector
+of each child directory, and does not repair metadata.
