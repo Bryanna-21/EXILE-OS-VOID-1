@@ -2567,6 +2567,46 @@ mod tests {
     }
 
     #[test]
+    fn directory_tree_audit_visits_nested_files_without_writing() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let child = fs.mkdir("/CHILD").unwrap();
+        let mut nested = fs.create("/CHILD/INNER.TXT").unwrap();
+        fs.write(&mut nested, 0, b"x").unwrap();
+        let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
+        let child_sector = fs.cluster_sector(child.start).unwrap() as usize;
+        let report = fs.audit_directory_tree(fs.geometry.root_cluster).unwrap();
+        assert_eq!(report.directories_scanned, 2);
+        assert_eq!(report.files_scanned, 2);
+        assert_eq!(report.empty_files, 0);
+        assert_eq!(report.files_with_short_chains, 0);
+        assert_eq!(report.files_with_cycles, 0);
+        assert_eq!(report.invalid_file_entries, 0);
+        assert_eq!(report.invalid_directory_entries, 0);
+        assert_eq!(report.directory_cycles, 0);
+        assert_eq!(report.maximum_depth_reached, 2);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[root_sector][..11], *b"HELLO   TXT");
+        assert_eq!(disk.sectors[child_sector][0], b'.');
+    }
+
+    #[test]
+    fn directory_tree_audit_reports_ancestor_directory_cycles() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let child = fs.mkdir("/CHILD").unwrap();
+        let mut disk = fs.into_device();
+        let child_sector = 1056 + (child.start - 2) as usize;
+        let entry = &mut disk.sectors[child_sector][64..96];
+        entry[..11].copy_from_slice(b"BACK       ");
+        entry[11] = ATTR_DIRECTORY;
+        entry[26..28].copy_from_slice(&2u16.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_directory_tree(2).unwrap();
+        assert_eq!(report.directories_scanned, 2);
+        assert_eq!(report.directory_cycles, 1);
+        assert_eq!(report.maximum_depth_reached, 2);
+    }
+
+    #[test]
     fn directory_audit_reports_root_entries_without_writing() {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let root = fs.geometry.root_cluster;
