@@ -898,7 +898,7 @@ impl<D: BlockDevice> Fat32<D> {
                     {
                         continue;
                     }
-                    if value != EOC_MIN && !self.cluster_valid(value) {
+                    if value < EOC_MIN && !self.cluster_valid(value) {
                         report.incomplete_entries =
                             report.incomplete_entries.saturating_add(1);
                         continue;
