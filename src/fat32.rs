@@ -2742,6 +2742,35 @@ mod tests {
     }
 
     #[test]
+    fn cluster_ownership_audit_marks_tree_and_reports_no_orphans() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        fs.mkdir("/CHILD").unwrap();
+        let mut nested = fs.create("/CHILD/INNER.TXT").unwrap();
+        fs.write(&mut nested, 0, b"x").unwrap();
+        let required = (fs.geometry.cluster_count as usize + 7) / 8;
+        let mut ownership = std::vec![0u8; required];
+        let report = fs
+            .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
+            .unwrap();
+        assert_eq!(report.bitmap_bytes_required, required);
+        assert_eq!(report.clusters_marked, 4);
+        assert_eq!(report.repeated_cluster_references, 0);
+        assert_eq!(report.orphaned_allocated_clusters, Some(0));
+        assert_eq!(report.directories_scanned, 2);
+        assert_eq!(report.files_scanned, 2);
+    }
+
+    #[test]
+    fn cluster_ownership_audit_rejects_short_workspace() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let mut ownership = [0u8; 1];
+        assert_eq!(
+            fs.audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership),
+            Err(KernelError::InvalidArgument)
+        );
+    }
+
+    #[test]
     fn directory_tree_audit_visits_nested_files_without_writing() {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let child = fs.mkdir("/CHILD").unwrap();
