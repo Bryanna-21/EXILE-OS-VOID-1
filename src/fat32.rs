@@ -3457,9 +3457,8 @@ mod tests {
         let folder = fs.mkdir("/Folder").unwrap();
         fs.create("/Folder/INNER.TXT").unwrap();
 
-        let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
         let entry_id = folder.entry as usize;
-        let sector_index = root_sector + entry_id / (SECTOR / 32);
+        let sector_index = entry_id / (SECTOR / 32);
         let offset = (entry_id % (SECTOR / 32)) * 32;
         let mut disk = fs.into_device();
         disk.sectors[sector_index][offset + 28..offset + 32].copy_from_slice(&1u32.to_le_bytes());
