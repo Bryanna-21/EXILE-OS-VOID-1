@@ -2760,7 +2760,7 @@ mod tests {
         fs.mkdir("/CHILD").unwrap();
         let mut nested = fs.create("/CHILD/INNER.TXT").unwrap();
         fs.write(&mut nested, 0, b"x").unwrap();
-        let required = (fs.geometry.cluster_count as usize + 7) / 8;
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
         let mut ownership = std::vec![0u8; required];
         let report = fs
             .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
@@ -2780,7 +2780,7 @@ mod tests {
             disk.sectors[fat_sector][16..20].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
         }
         let mut fs = Fat32::mount(disk).unwrap();
-        let required = (fs.geometry.cluster_count as usize + 7) / 8;
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
         let mut ownership = std::vec![0u8; required];
         let report = fs
             .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
@@ -2799,7 +2799,7 @@ mod tests {
         second[26..28].copy_from_slice(&3u16.to_le_bytes());
         second[28..32].copy_from_slice(&5u32.to_le_bytes());
         let mut fs = Fat32::mount(disk).unwrap();
-        let required = (fs.geometry.cluster_count as usize + 7) / 8;
+        let required = (fs.geometry.cluster_count as usize).div_ceil(8);
         let mut ownership = std::vec![0u8; required];
         let report = fs
             .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
