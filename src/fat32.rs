@@ -654,7 +654,8 @@ impl<D: BlockDevice> Fat32<D> {
                 self.device.read(sector_no, &mut sector)?;
                 for slot in 0..(SECTOR / 32) {
                     let start = slot * 32;
-                    let raw = &sector[start..start + 32];
+                    let mut raw = [0u8; 32];
+                    raw.copy_from_slice(&sector[start..start + 32]);
                     if raw[0] == 0 {
                         return Ok(report);
                     }
@@ -673,9 +674,7 @@ impl<D: BlockDevice> Fat32<D> {
                         raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
                     );
                     if raw[11] & 0xc0 != 0
-                        || render_short_name(
-                            &raw.try_into().map_err(|_| KernelError::Corrupt)?,
-                        ).is_err()
+                        || render_short_name(&raw).is_err()
                         || (entry_cluster != 0 && !self.cluster_valid(entry_cluster))
                         || (entry_cluster == 0 && size != 0)
                     {
@@ -2409,7 +2408,8 @@ mod tests {
         let disk = fixture();
         let before = disk.sectors[1056];
         let mut fs = Fat32::mount(disk).unwrap();
-        let report = fs.audit_directory_file_chains(fs.geometry.root_cluster).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
         assert_eq!(report.files_scanned, 1);
         assert_eq!(report.empty_files, 0);
         assert_eq!(report.files_with_short_chains, 0);
