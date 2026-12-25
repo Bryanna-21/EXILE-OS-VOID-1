@@ -211,3 +211,8 @@ only these FSInfo hints; it is not a full filesystem integrity check.
 ### K6.21 file-chain size audit
 
 K6.21 adds a caller-invoked, read-only check that compares a file's logical byte length with the number of clusters in its allocation chain. It reports required and allocated cluster counts, identifies cyclic chains, and flags a chain that terminates before it can hold the declared file size. Empty files with no first cluster are accepted. Extra allocated clusters are not classified as corruption. This is a per-file primitive; it does not walk directories or prove global cluster ownership.
+
+
+### K6.22 — read-only directory file-chain audit
+
+K6.22 adds a caller-invoked audit for regular files directly contained in one directory. It checks each file's allocation chain against its declared size, counts empty files, reports chains that are too short or cyclic, and counts malformed first-cluster references. Invalid FAT links and device I/O errors propagate. The pass does not recurse into child directories, detect cross-links, or establish global cluster ownership; it performs no writes and is not run during mount.
