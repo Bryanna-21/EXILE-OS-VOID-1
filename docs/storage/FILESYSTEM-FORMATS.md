@@ -280,3 +280,15 @@ file operations, performs no writes, and does not repair mirror divergence,
 FSInfo hints, directory metadata, cross-links, or orphaned allocations.
 A successful audit means only that the included checks completed and reported
 their findings; it is not proof of hardware reliability or crash consistency.
+
+
+### K6.26 — child-directory parent-link audit
+
+K6.26 extends the bounded, read-only directory-tree audit to validate the
+mandatory FAT32 "." and ".." records in each visited child directory. The
+self-reference must identify the directory's own first cluster, and the parent
+reference must identify the cluster of the directory that contains its entry.
+The root directory is exempt because it has no parent-entry pair. The audit
+reports invalid self and parent links separately, performs no writes, and does
+not repair entries. It checks the first sector of each child directory only;
+it does not validate unrelated directory metadata or establish crash recovery.

@@ -122,3 +122,11 @@ separate from mount and normal I/O, performs multiple full scans, and never
 repairs metadata. Component reports remain visible so callers can distinguish
 mirror divergence, advisory FSInfo problems, malformed directory trees, and
 ownership conflicts instead of receiving a misleading single "healthy" flag.
+
+
+## 2026-12-25 — K6.26
+
+Extended the read-only FAT32 directory-tree audit to check child-directory
+"." self references and ".." parent references. The root is exempt; invalid
+self and parent links are reported separately. The audit performs no writes or
+repairs and checks only the first sector of each child directory.
