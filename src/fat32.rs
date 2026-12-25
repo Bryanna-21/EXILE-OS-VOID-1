@@ -785,15 +785,13 @@ impl<D: BlockDevice> Fat32<D> {
                 directory_cursors[depth] = 0;
                 depth += 1;
                 report.directories_scanned = report.directories_scanned.saturating_add(1);
-                report.maximum_depth_reached =
-                    report.maximum_depth_reached.max(depth as u32);
+                report.maximum_depth_reached = report.maximum_depth_reached.max(depth as u32);
                 continue;
             }
 
             report.files_scanned = report.files_scanned.saturating_add(1);
-            let size = u32::from_le_bytes(
-                raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
-            );
+            let size =
+                u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
             if raw[11] & 0xc0 != 0
                 || render_short_name(&raw).is_err()
                 || (entry_cluster != 0 && !self.cluster_valid(entry_cluster))
@@ -811,8 +809,7 @@ impl<D: BlockDevice> Fat32<D> {
             if !audit.chain_complete {
                 report.files_with_cycles = report.files_with_cycles.saturating_add(1);
             } else if !audit.has_enough_clusters {
-                report.files_with_short_chains =
-                    report.files_with_short_chains.saturating_add(1);
+                report.files_with_short_chains = report.files_with_short_chains.saturating_add(1);
             }
         }
         Ok(report)
