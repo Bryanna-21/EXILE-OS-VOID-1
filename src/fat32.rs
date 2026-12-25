@@ -102,6 +102,16 @@ pub struct FatDirectoryAuditReport {
     pub reached_end_marker: bool,
 }
 
+/// Read-only file-chain summary for regular files in one directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatDirectoryFileChainAuditReport {
+    pub files_scanned: u32,
+    pub empty_files: u32,
+    pub files_with_short_chains: u32,
+    pub files_with_cycles: u32,
+    pub invalid_file_entries: u32,
+}
+
 /// Read-only comparison of advisory FSInfo hints with the primary FAT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FatFsInfoAuditReport {
@@ -608,6 +618,91 @@ impl<D: BlockDevice> Fat32<D> {
                     }
                     return Ok(report);
                 }
+            }
+        }
+    }
+
+    /// Audit regular-file allocation chains recorded in one directory.
+    ///
+    /// This bounded, read-only pass checks each regular file's declared size
+    /// against its FAT chain. It does not recurse into child directories or
+    /// establish global cluster ownership. Invalid FAT links and I/O errors
+    /// propagate; malformed file-entry cluster references are counted.
+    pub fn audit_directory_file_chains(
+        &mut self,
+        first: u32,
+    ) -> Result<FatDirectoryFileChainAuditReport> {
+        if !self.cluster_valid(first) {
+            return Err(KernelError::InvalidArgument);
+        }
+        let mut report = FatDirectoryFileChainAuditReport {
+            files_scanned: 0,
+            empty_files: 0,
+            files_with_short_chains: 0,
+            files_with_cycles: 0,
+            invalid_file_entries: 0,
+        };
+        let mut cluster = first;
+        let mut traversed = 0u32;
+        loop {
+            let base = self.cluster_sector(cluster)?;
+            for sector_index in 0..self.geometry.sectors_per_cluster {
+                let sector_no = base
+                    .checked_add(u64::from(sector_index))
+                    .ok_or(KernelError::Corrupt)?;
+                let mut sector = [0u8; SECTOR];
+                self.device.read(sector_no, &mut sector)?;
+                for slot in 0..(SECTOR / 32) {
+                    let start = slot * 32;
+                    let mut raw = [0u8; 32];
+                    raw.copy_from_slice(&sector[start..start + 32]);
+                    if raw[0] == 0 {
+                        return Ok(report);
+                    }
+                    if raw[0] == 0xe5 || raw[11] == ATTR_LONG_NAME || raw[11] & ATTR_VOLUME_ID != 0
+                    {
+                        continue;
+                    }
+                    if raw[11] & ATTR_DIRECTORY != 0 {
+                        continue;
+                    }
+
+                    report.files_scanned = report.files_scanned.saturating_add(1);
+                    let cluster_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
+                    let cluster_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
+                    let entry_cluster = (cluster_hi << 16) | cluster_lo;
+                    let size = u32::from_le_bytes(
+                        raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
+                    );
+                    if raw[11] & 0xc0 != 0
+                        || render_short_name(&raw).is_err()
+                        || (entry_cluster != 0 && !self.cluster_valid(entry_cluster))
+                        || (entry_cluster == 0 && size != 0)
+                    {
+                        report.invalid_file_entries = report.invalid_file_entries.saturating_add(1);
+                        continue;
+                    }
+                    if entry_cluster == 0 {
+                        report.empty_files = report.empty_files.saturating_add(1);
+                        continue;
+                    }
+
+                    let audit = self.audit_file_chain(entry_cluster, size)?;
+                    if !audit.chain_complete {
+                        report.files_with_cycles = report.files_with_cycles.saturating_add(1);
+                    } else if !audit.has_enough_clusters {
+                        report.files_with_short_chains =
+                            report.files_with_short_chains.saturating_add(1);
+                    }
+                }
+            }
+            traversed = traversed.checked_add(1).ok_or(KernelError::Corrupt)?;
+            if traversed > self.geometry.cluster_count {
+                return Err(KernelError::Corrupt);
+            }
+            match self.next_cluster(cluster)? {
+                Some(next) => cluster = next,
+                None => return Ok(report),
             }
         }
     }
@@ -2306,6 +2401,58 @@ mod tests {
         let report = fs.audit_fsinfo().unwrap();
         assert_eq!(report.free_count_matches, Some(false));
         assert_eq!(report.next_free_is_free, Some(false));
+    }
+
+    #[test]
+    fn directory_file_chain_audit_reports_valid_file_without_writing() {
+        let disk = fixture();
+        let before = disk.sectors[1056];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
+        assert_eq!(report.files_scanned, 1);
+        assert_eq!(report.empty_files, 0);
+        assert_eq!(report.files_with_short_chains, 0);
+        assert_eq!(report.files_with_cycles, 0);
+        assert_eq!(report.invalid_file_entries, 0);
+        assert_eq!(fs.into_device().sectors[1056], before);
+    }
+
+    #[test]
+    fn directory_file_chain_audit_reports_short_chain_and_cycle() {
+        let mut disk = fixture();
+        disk.sectors[1056][28..32].copy_from_slice(&513u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
+        assert_eq!(report.files_with_short_chains, 1);
+
+        let mut disk = fixture();
+        disk.sectors[32][12..16].copy_from_slice(&3u32.to_le_bytes());
+        disk.sectors[544][12..16].copy_from_slice(&3u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
+        assert_eq!(report.files_with_cycles, 1);
+    }
+
+    #[test]
+    fn directory_file_chain_audit_counts_empty_and_invalid_entries() {
+        let mut disk = fixture();
+        disk.sectors[1056][26..28].copy_from_slice(&0u16.to_le_bytes());
+        disk.sectors[1056][28..32].copy_from_slice(&0u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
+        assert_eq!(report.empty_files, 1);
+
+        let mut disk = fixture();
+        disk.sectors[1056][26..28].copy_from_slice(&0u16.to_le_bytes());
+        disk.sectors[1056][28..32].copy_from_slice(&1u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let root = fs.geometry.root_cluster;
+        let report = fs.audit_directory_file_chains(root).unwrap();
+        assert_eq!(report.invalid_file_entries, 1);
     }
 
     #[test]
