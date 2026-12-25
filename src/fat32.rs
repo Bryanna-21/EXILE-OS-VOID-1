@@ -1023,10 +1023,7 @@ impl<D: BlockDevice> Fat32<D> {
     /// `audit_cluster_ownership`. This intentionally performs several
     /// independent scans; it is not called by mount or normal file operations.
     /// No repair is attempted. A one-FAT volume reports `fat_mirror: None`.
-    pub fn audit_volume(
-        &mut self,
-        ownership: &mut [u8],
-    ) -> Result<FatVolumeAuditReport> {
+    pub fn audit_volume(&mut self, ownership: &mut [u8]) -> Result<FatVolumeAuditReport> {
         let root = self.geometry.root_cluster;
         let fat_table = self.audit_primary_fat()?;
         let fat_mirror = if self.geometry.fat_count > 1 {
@@ -3359,11 +3356,17 @@ mod tests {
         let mirror = report.fat_mirror.unwrap();
         assert_eq!(mirror.mismatched_sectors, 0);
         assert_eq!(report.fat_table.invalid_entries, 0);
-        assert_eq!(report.fsinfo.actual_free_clusters, report.fat_table.free_clusters);
+        assert_eq!(
+            report.fsinfo.actual_free_clusters,
+            report.fat_table.free_clusters
+        );
         assert_eq!(report.directory_tree.directories_scanned, 1);
         assert_eq!(report.directory_tree.files_scanned, 1);
         assert_eq!(report.cluster_ownership.repeated_cluster_references, 0);
-        assert_eq!(report.cluster_ownership.orphaned_allocated_clusters, Some(0));
+        assert_eq!(
+            report.cluster_ownership.orphaned_allocated_clusters,
+            Some(0)
+        );
     }
 
     #[test]
