@@ -112,6 +112,21 @@ pub struct FatDirectoryFileChainAuditReport {
     pub invalid_file_entries: u32,
 }
 
+/// Read-only aggregate for a bounded FAT32 directory-tree audit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatTreeAuditReport {
+    pub directories_scanned: u32,
+    pub files_scanned: u32,
+    pub empty_files: u32,
+    pub files_with_short_chains: u32,
+    pub files_with_cycles: u32,
+    pub invalid_file_entries: u32,
+    pub invalid_directory_entries: u32,
+    pub directory_cycles: u32,
+    pub directories_skipped_at_depth_limit: u32,
+    pub maximum_depth_reached: u32,
+}
+
 /// Read-only comparison of advisory FSInfo hints with the primary FAT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FatFsInfoAuditReport {
@@ -705,6 +720,99 @@ impl<D: BlockDevice> Fat32<D> {
                 None => return Ok(report),
             }
         }
+    }
+
+    /// Audit regular files throughout a directory tree without modifying the volume.
+    ///
+    /// Traversal is iterative and uses a fixed 16-entry stack. Directory references
+    /// back to an ancestor are reported as cycles. Directories beyond the depth
+    /// bound are counted but not entered; this is not a global cross-link or
+    /// cluster-ownership analysis.
+    pub fn audit_directory_tree(&mut self, first: u32) -> Result<FatTreeAuditReport> {
+        const MAX_DEPTH: usize = 16;
+        if !self.cluster_valid(first) {
+            return Err(KernelError::InvalidArgument);
+        }
+        let mut report = FatTreeAuditReport {
+            directories_scanned: 1,
+            files_scanned: 0,
+            empty_files: 0,
+            files_with_short_chains: 0,
+            files_with_cycles: 0,
+            invalid_file_entries: 0,
+            invalid_directory_entries: 0,
+            directory_cycles: 0,
+            directories_skipped_at_depth_limit: 0,
+            maximum_depth_reached: 1,
+        };
+        let mut directory_clusters = [0u32; MAX_DEPTH];
+        let mut directory_cursors = [0u32; MAX_DEPTH];
+        directory_clusters[0] = first;
+        let mut depth = 1usize;
+
+        while depth != 0 {
+            let frame = depth - 1;
+            let entry = self.directory_entry(
+                directory_clusters[frame],
+                None,
+                &mut directory_cursors[frame],
+            )?;
+            let Some((_, raw, _, _)) = entry else {
+                depth -= 1;
+                continue;
+            };
+
+            let cluster_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
+            let cluster_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
+            let entry_cluster = (cluster_hi << 16) | cluster_lo;
+
+            if raw[11] & ATTR_DIRECTORY != 0 {
+                if raw[11] & 0xc0 != 0 || !self.cluster_valid(entry_cluster) {
+                    report.invalid_directory_entries =
+                        report.invalid_directory_entries.saturating_add(1);
+                    continue;
+                }
+                if directory_clusters[..depth].contains(&entry_cluster) {
+                    report.directory_cycles = report.directory_cycles.saturating_add(1);
+                    continue;
+                }
+                if depth == MAX_DEPTH {
+                    report.directories_skipped_at_depth_limit =
+                        report.directories_skipped_at_depth_limit.saturating_add(1);
+                    continue;
+                }
+                directory_clusters[depth] = entry_cluster;
+                directory_cursors[depth] = 0;
+                depth += 1;
+                report.directories_scanned = report.directories_scanned.saturating_add(1);
+                report.maximum_depth_reached = report.maximum_depth_reached.max(depth as u32);
+                continue;
+            }
+
+            report.files_scanned = report.files_scanned.saturating_add(1);
+            let size =
+                u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
+            if raw[11] & 0xc0 != 0
+                || render_short_name(&raw).is_err()
+                || (entry_cluster != 0 && !self.cluster_valid(entry_cluster))
+                || (entry_cluster == 0 && size != 0)
+            {
+                report.invalid_file_entries = report.invalid_file_entries.saturating_add(1);
+                continue;
+            }
+            if entry_cluster == 0 {
+                report.empty_files = report.empty_files.saturating_add(1);
+                continue;
+            }
+
+            let audit = self.audit_file_chain(entry_cluster, size)?;
+            if !audit.chain_complete {
+                report.files_with_cycles = report.files_with_cycles.saturating_add(1);
+            } else if !audit.has_enough_clusters {
+                report.files_with_short_chains = report.files_with_short_chains.saturating_add(1);
+            }
+        }
+        Ok(report)
     }
 
     pub fn into_device(self) -> D {
@@ -2453,6 +2561,46 @@ mod tests {
         let root = fs.geometry.root_cluster;
         let report = fs.audit_directory_file_chains(root).unwrap();
         assert_eq!(report.invalid_file_entries, 1);
+    }
+
+    #[test]
+    fn directory_tree_audit_visits_nested_files_without_writing() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let child = fs.mkdir("/CHILD").unwrap();
+        let mut nested = fs.create("/CHILD/INNER.TXT").unwrap();
+        fs.write(&mut nested, 0, b"x").unwrap();
+        let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
+        let child_sector = fs.cluster_sector(child.start).unwrap() as usize;
+        let report = fs.audit_directory_tree(fs.geometry.root_cluster).unwrap();
+        assert_eq!(report.directories_scanned, 2);
+        assert_eq!(report.files_scanned, 2);
+        assert_eq!(report.empty_files, 0);
+        assert_eq!(report.files_with_short_chains, 0);
+        assert_eq!(report.files_with_cycles, 0);
+        assert_eq!(report.invalid_file_entries, 0);
+        assert_eq!(report.invalid_directory_entries, 0);
+        assert_eq!(report.directory_cycles, 0);
+        assert_eq!(report.maximum_depth_reached, 2);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[root_sector][..11], *b"HELLO   TXT");
+        assert_eq!(disk.sectors[child_sector][0], b'.');
+    }
+
+    #[test]
+    fn directory_tree_audit_reports_ancestor_directory_cycles() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let child = fs.mkdir("/CHILD").unwrap();
+        let mut disk = fs.into_device();
+        let child_sector = 1056 + (child.start - 2) as usize;
+        let entry = &mut disk.sectors[child_sector][64..96];
+        entry[..11].copy_from_slice(b"BACK       ");
+        entry[11] = ATTR_DIRECTORY;
+        entry[26..28].copy_from_slice(&2u16.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_directory_tree(2).unwrap();
+        assert_eq!(report.directories_scanned, 2);
+        assert_eq!(report.directory_cycles, 1);
+        assert_eq!(report.maximum_depth_reached, 2);
     }
 
     #[test]
