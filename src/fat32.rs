@@ -891,17 +891,27 @@ impl<D: BlockDevice> Fat32<D> {
                     let value = u32::from_le_bytes(
                         block[offset..offset + 4].try_into().map_err(|_| KernelError::Corrupt)?,
                     ) & 0x0fff_ffff;
-                    let allocated = value != 0
-                        && value != 1
-                        && !(0x0fff_fff0..=0x0fff_fff6).contains(&value)
-                        && value != BAD_CLUSTER;
+                    if value == 0
+                        || value == 1
+                        || (0x0fff_fff0..=0x0fff_fff6).contains(&value)
+                        || value == BAD_CLUSTER
+                    {
+                        continue;
+                    }
+                    if value != EOC_MIN && !self.cluster_valid(value) {
+                        report.incomplete_entries =
+                            report.incomplete_entries.saturating_add(1);
+                        continue;
+                    }
                     let bit = (cluster - 2) as usize;
-                    if allocated && ownership[bit / 8] & (1u8 << (bit % 8)) == 0 {
+                    if ownership[bit / 8] & (1u8 << (bit % 8)) == 0 {
                         orphaned = orphaned.saturating_add(1);
                     }
                 }
             }
-            report.orphaned_allocated_clusters = Some(orphaned);
+            if report.incomplete_entries == 0 {
+                report.orphaned_allocated_clusters = Some(orphaned);
+            }
         }
         Ok(report)
     }
