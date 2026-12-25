@@ -261,3 +261,22 @@ It does not prove ownership outside the selected subtree, does not repair
 cross-links or orphaned clusters, and does not provide journal or crash-recovery
 semantics. Callers must size and retain the workspace explicitly.
 
+
+
+
+### K6.25 — unified read-only FAT32 volume audit
+
+K6.25 adds an explicit `audit_volume` operation that runs the existing
+primary-FAT table audit, mirrored-FAT comparison when a secondary FAT exists,
+FSInfo consistency audit, directory-tree audit, and root cluster-ownership
+audit. The caller provides the bitmap workspace required by K6.24. Results are
+returned as separate component reports in one aggregate structure; no
+single health boolean hides which subsystem reported a problem.
+
+This is an orchestration API, not a new repair path. It deliberately performs
+multiple independent scans and may therefore be more expensive than invoking
+only the specific check a caller needs. It is never run during mount or normal
+file operations, performs no writes, and does not repair mirror divergence,
+FSInfo hints, directory metadata, cross-links, or orphaned allocations.
+A successful audit means only that the included checks completed and reported
+their findings; it is not proof of hardware reliability or crash consistency.
