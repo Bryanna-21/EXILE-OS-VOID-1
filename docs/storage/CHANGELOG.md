@@ -91,3 +91,12 @@ Added a read-only per-file allocation-chain audit. It computes the minimum clust
 ## 2026-12-25 — K6.22
 
 Added a bounded, read-only audit of regular-file allocation chains within one directory. It reports empty files, undersized chains, cycles, and malformed file-entry cluster references without recursion, repair, or global ownership claims.
+
+
+## 2026-12-25 — K6.23
+
+Added an iterative, read-only FAT32 directory-tree audit with a fixed-depth
+traversal stack. It aggregates file-chain validation across nested directories,
+reports malformed references and ancestor directory cycles, and explicitly
+counts directories skipped at the depth bound. No repair or mount-time scan
+is performed; global cross-link and ownership detection remain out of scope.
