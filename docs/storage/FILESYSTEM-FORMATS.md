@@ -206,3 +206,8 @@ Unknown, out-of-range, absent, or malformed hints are reported as unknown
 rather than trusted. The scan is read-only and does not update FSInfo, alter
 allocation hints, repair the FAT, or run during mount. The result validates
 only these FSInfo hints; it is not a full filesystem integrity check.
+
+
+### K6.21 file-chain size audit
+
+K6.21 adds a caller-invoked, read-only check that compares a file's logical byte length with the number of clusters in its allocation chain. It reports required and allocated cluster counts, identifies cyclic chains, and flags a chain that terminates before it can hold the declared file size. Empty files with no first cluster are accepted. Extra allocated clusters are not classified as corruption. This is a per-file primitive; it does not walk directories or prove global cluster ownership.

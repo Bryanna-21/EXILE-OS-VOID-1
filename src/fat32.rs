@@ -77,6 +77,18 @@ pub struct FatChainAuditReport {
     pub cycle_detected: bool,
 }
 
+/// Read-only validation of a file's allocated chain against its logical size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatFileChainAuditReport {
+    pub first_cluster: u32,
+    pub file_size_bytes: u32,
+    pub cluster_size_bytes: u32,
+    pub required_clusters: u32,
+    pub allocated_clusters: Option<u32>,
+    pub chain_complete: bool,
+    pub has_enough_clusters: bool,
+}
+
 /// Read-only summary of directory records in one FAT32 directory chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FatDirectoryAuditReport {
@@ -427,6 +439,60 @@ impl<D: BlockDevice> Fat32<D> {
                 }
             }
         }
+    }
+
+    /// Check whether a file's cluster chain can contain its declared byte length.
+    ///
+    /// The audit is read-only. It detects cycles through audit_chain and reports
+    /// an incomplete/cyclic chain separately from a chain that is simply too short.
+    /// Extra allocated clusters are reported but are not treated as corruption.
+    pub fn audit_file_chain(
+        &mut self,
+        first_cluster: u32,
+        file_size_bytes: u32,
+    ) -> Result<FatFileChainAuditReport> {
+        let cluster_size = self
+            .geometry
+            .sectors_per_cluster
+            .checked_mul(SECTOR as u32)
+            .ok_or(KernelError::Corrupt)?;
+        let required_clusters = file_size_bytes.div_ceil(cluster_size);
+
+        if first_cluster == 0 {
+            if file_size_bytes != 0 {
+                return Err(KernelError::InvalidArgument);
+            }
+            return Ok(FatFileChainAuditReport {
+                first_cluster,
+                file_size_bytes,
+                cluster_size_bytes: cluster_size,
+                required_clusters,
+                allocated_clusters: Some(0),
+                chain_complete: true,
+                has_enough_clusters: true,
+            });
+        }
+
+        let chain = self.audit_chain(first_cluster)?;
+        let allocated_clusters = if chain.cycle_detected {
+            None
+        } else {
+            Some(chain.clusters_visited)
+        };
+        let chain_complete = chain.reached_end_of_chain && !chain.cycle_detected;
+        let has_enough_clusters = allocated_clusters
+            .map(|count| chain_complete && count >= required_clusters)
+            .unwrap_or(false);
+
+        Ok(FatFileChainAuditReport {
+            first_cluster,
+            file_size_bytes,
+            cluster_size_bytes: cluster_size,
+            required_clusters,
+            allocated_clusters,
+            chain_complete,
+            has_enough_clusters,
+        })
     }
 
     /// Audit one directory chain's record structure without modifying the volume.
@@ -2331,6 +2397,52 @@ mod tests {
         disk.sectors[32][12..16].copy_from_slice(&0x0001_0000u32.to_le_bytes());
         let mut fs = Fat32::mount(disk).unwrap();
         assert_eq!(fs.audit_chain(3), Err(KernelError::Corrupt));
+    }
+
+    #[test]
+    fn file_chain_audit_accepts_a_single_cluster_file_without_writing() {
+        let disk = fixture();
+        let before = disk.sectors[32];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_file_chain(3, 5).unwrap();
+        assert_eq!(report.first_cluster, 3);
+        assert_eq!(report.file_size_bytes, 5);
+        assert_eq!(report.cluster_size_bytes, 512);
+        assert_eq!(report.required_clusters, 1);
+        assert_eq!(report.allocated_clusters, Some(1));
+        assert!(report.chain_complete);
+        assert!(report.has_enough_clusters);
+        assert_eq!(fs.into_device().sectors[32], before);
+    }
+
+    #[test]
+    fn file_chain_audit_reports_a_chain_too_short_for_file_size() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let report = fs.audit_file_chain(3, 513).unwrap();
+        assert_eq!(report.required_clusters, 2);
+        assert_eq!(report.allocated_clusters, Some(1));
+        assert!(report.chain_complete);
+        assert!(!report.has_enough_clusters);
+    }
+
+    #[test]
+    fn file_chain_audit_reports_cycles_and_empty_files() {
+        let mut disk = fixture();
+        disk.sectors[32][16..20].copy_from_slice(&5u32.to_le_bytes());
+        disk.sectors[32][20..24].copy_from_slice(&4u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let cyclic = fs.audit_file_chain(4, 1_024).unwrap();
+        assert_eq!(cyclic.first_cluster, 4);
+        assert_eq!(cyclic.allocated_clusters, None);
+        assert!(!cyclic.chain_complete);
+        assert!(!cyclic.has_enough_clusters);
+
+        let empty = fs.audit_file_chain(0, 0).unwrap();
+        assert_eq!(empty.required_clusters, 0);
+        assert_eq!(empty.allocated_clusters, Some(0));
+        assert!(empty.chain_complete);
+        assert!(empty.has_enough_clusters);
+        assert_eq!(fs.audit_file_chain(0, 1), Err(KernelError::InvalidArgument));
     }
 
     #[test]
