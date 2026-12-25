@@ -2771,6 +2771,44 @@ mod tests {
     }
 
     #[test]
+    fn cluster_ownership_audit_reports_unreferenced_allocations() {
+        let mut disk = fixture();
+        let data_start = 32 + 2 * 512;
+        for fat_sector in [32usize, 544usize] {
+            disk.sectors[fat_sector][16..20]
+                .copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        }
+        let mut fs = Fat32::mount(disk).unwrap();
+        let required = (fs.geometry.cluster_count as usize + 7) / 8;
+        let mut ownership = std::vec![0u8; required];
+        let report = fs
+            .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
+            .unwrap();
+        assert_eq!(report.orphaned_allocated_clusters, Some(1));
+        assert_eq!(report.clusters_marked, 2);
+        let _ = data_start;
+    }
+
+    #[test]
+    fn cluster_ownership_audit_withholds_orphan_total_on_cross_link() {
+        let mut disk = fixture();
+        let data_start = 32 + 2 * 512;
+        let second = &mut disk.sectors[data_start][32..64];
+        second[..11].copy_from_slice(b"OTHER   TXT");
+        second[11] = 0x20;
+        second[26..28].copy_from_slice(&3u16.to_le_bytes());
+        second[28..32].copy_from_slice(&5u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let required = (fs.geometry.cluster_count as usize + 7) / 8;
+        let mut ownership = std::vec![0u8; required];
+        let report = fs
+            .audit_cluster_ownership(fs.geometry.root_cluster, &mut ownership)
+            .unwrap();
+        assert_eq!(report.repeated_cluster_references, 1);
+        assert_eq!(report.orphaned_allocated_clusters, None);
+    }
+
+    #[test]
     fn cluster_ownership_audit_rejects_short_workspace() {
         let mut fs = Fat32::mount(fixture()).unwrap();
         let mut ownership = [0u8; 1];
