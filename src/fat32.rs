@@ -125,6 +125,10 @@ pub struct FatTreeAuditReport {
     pub directory_cycles: u32,
     pub directories_skipped_at_depth_limit: u32,
     pub maximum_depth_reached: u32,
+    /// Child directories whose first entry is not a valid self-reference.
+    pub directories_with_invalid_dot_entries: u32,
+    /// Child directories whose second entry does not reference their parent.
+    pub directories_with_invalid_dotdot_entries: u32,
 }
 
 /// Read-only cluster ownership and orphan summary.
@@ -930,6 +934,35 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(report)
     }
 
+    /// Check the mandatory "." and ".." records at the start of a child directory.
+    ///
+    /// The FAT32 root directory is exempt because it has no parent directory
+    /// entry pair. This helper is read-only and checks only the first sector.
+    fn audit_directory_link_entries(
+        &mut self,
+        directory: u32,
+        expected_parent: u32,
+    ) -> Result<(bool, bool)> {
+        let base = self.cluster_sector(directory)?;
+        let mut sector = [0u8; SECTOR];
+        self.device.read(base, &mut sector)?;
+        let dot = &sector[..32];
+        let dotdot = &sector[32..64];
+        let dot_cluster = (u16::from_le_bytes([dot[20], dot[21]]) as u32) << 16
+            | u16::from_le_bytes([dot[26], dot[27]]) as u32;
+        let dotdot_cluster = (u16::from_le_bytes([dotdot[20], dotdot[21]]) as u32) << 16
+            | u16::from_le_bytes([dotdot[26], dotdot[27]]) as u32;
+        let dot_valid = &dot[..11] == b".          "
+            && dot[11] & ATTR_DIRECTORY != 0
+            && dot[11] & 0xc0 == 0
+            && dot_cluster == directory;
+        let dotdot_valid = &dotdot[..11] == b"..         "
+            && dotdot[11] & ATTR_DIRECTORY != 0
+            && dotdot[11] & 0xc0 == 0
+            && dotdot_cluster == expected_parent;
+        Ok((!dot_valid, !dotdot_valid))
+    }
+
     pub fn audit_directory_tree(&mut self, first: u32) -> Result<FatTreeAuditReport> {
         const MAX_DEPTH: usize = 16;
         if !self.cluster_valid(first) {
@@ -946,6 +979,8 @@ impl<D: BlockDevice> Fat32<D> {
             directory_cycles: 0,
             directories_skipped_at_depth_limit: 0,
             maximum_depth_reached: 1,
+            directories_with_invalid_dot_entries: 0,
+            directories_with_invalid_dotdot_entries: 0,
         };
         let mut directory_clusters = [0u32; MAX_DEPTH];
         let mut directory_cursors = [0u32; MAX_DEPTH];
@@ -982,6 +1017,19 @@ impl<D: BlockDevice> Fat32<D> {
                     report.directories_skipped_at_depth_limit =
                         report.directories_skipped_at_depth_limit.saturating_add(1);
                     continue;
+                }
+                let expected_parent = directory_clusters[depth - 1];
+                let (bad_dot, bad_dotdot) =
+                    self.audit_directory_link_entries(entry_cluster, expected_parent)?;
+                if bad_dot {
+                    report.directories_with_invalid_dot_entries = report
+                        .directories_with_invalid_dot_entries
+                        .saturating_add(1);
+                }
+                if bad_dotdot {
+                    report.directories_with_invalid_dotdot_entries = report
+                        .directories_with_invalid_dotdot_entries
+                        .saturating_add(1);
                 }
                 directory_clusters[depth] = entry_cluster;
                 directory_cursors[depth] = 0;
@@ -3344,6 +3392,34 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(entry.name(), b"LONGFI~1.TXT");
+    }
+
+    #[test]
+    fn directory_tree_audit_accepts_valid_dot_and_dotdot_entries() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        fs.mkdir("/Folder").unwrap();
+        let report = fs.audit_directory_tree(fs.geometry.root_cluster).unwrap();
+        assert_eq!(report.directories_scanned, 2);
+        assert_eq!(report.directories_with_invalid_dot_entries, 0);
+        assert_eq!(report.directories_with_invalid_dotdot_entries, 0);
+    }
+
+    #[test]
+    fn directory_tree_audit_reports_wrong_dotdot_parent_without_writing() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let folder = fs.mkdir("/Folder").unwrap();
+        let sector_no = fs.cluster_sector(folder.start).unwrap();
+        let mut sector = [0u8; SECTOR];
+        fs.device.read(sector_no, &mut sector).unwrap();
+        sector[32 + 26..32 + 28].copy_from_slice(&3u16.to_le_bytes());
+        fs.device.write(sector_no, &sector).unwrap();
+        let before = sector;
+        let report = fs.audit_directory_tree(fs.geometry.root_cluster).unwrap();
+        assert_eq!(report.directories_with_invalid_dot_entries, 0);
+        assert_eq!(report.directories_with_invalid_dotdot_entries, 1);
+        let mut after = [0u8; SECTOR];
+        fs.device.read(sector_no, &mut after).unwrap();
+        assert_eq!(after, before);
     }
 
     #[test]
