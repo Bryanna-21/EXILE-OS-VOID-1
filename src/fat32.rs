@@ -851,12 +851,9 @@ impl<D: BlockDevice> Fat32<D> {
             let low = u16::from_le_bytes([raw[26], raw[27]]) as u32;
             let first_cluster = (high << 16) | low;
             if raw[11] & ATTR_DIRECTORY != 0 {
-                let directory_size = u32::from_le_bytes(
-                    raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
-                );
-                if raw[11] & 0xc0 != 0
-                    || directory_size != 0
-                    || !self.cluster_valid(first_cluster)
+                let directory_size =
+                    u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
+                if raw[11] & 0xc0 != 0 || directory_size != 0 || !self.cluster_valid(first_cluster)
                 {
                     report.incomplete_entries = report.incomplete_entries.saturating_add(1);
                     continue;
@@ -1014,12 +1011,9 @@ impl<D: BlockDevice> Fat32<D> {
             let entry_cluster = (cluster_hi << 16) | cluster_lo;
 
             if raw[11] & ATTR_DIRECTORY != 0 {
-                let directory_size = u32::from_le_bytes(
-                    raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
-                );
-                if raw[11] & 0xc0 != 0
-                    || directory_size != 0
-                    || !self.cluster_valid(entry_cluster)
+                let directory_size =
+                    u32::from_le_bytes(raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?);
+                if raw[11] & 0xc0 != 0 || directory_size != 0 || !self.cluster_valid(entry_cluster)
                 {
                     report.invalid_directory_entries =
                         report.invalid_directory_entries.saturating_add(1);
@@ -3468,8 +3462,7 @@ mod tests {
         let sector_index = root_sector + entry_id / (SECTOR / 32);
         let offset = (entry_id % (SECTOR / 32)) * 32;
         let mut disk = fs.into_device();
-        disk.sectors[sector_index][offset + 28..offset + 32]
-            .copy_from_slice(&1u32.to_le_bytes());
+        disk.sectors[sector_index][offset + 28..offset + 32].copy_from_slice(&1u32.to_le_bytes());
         let before = disk.sectors[sector_index];
 
         let mut fs = Fat32::mount(disk).unwrap();
