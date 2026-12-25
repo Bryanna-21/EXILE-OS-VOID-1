@@ -216,3 +216,21 @@ K6.21 adds a caller-invoked, read-only check that compares a file's logical byte
 ### K6.22 — read-only directory file-chain audit
 
 K6.22 adds a caller-invoked audit for regular files directly contained in one directory. It checks each file's allocation chain against its declared size, counts empty files, reports chains that are too short or cyclic, and counts malformed first-cluster references. Invalid FAT links and device I/O errors propagate. The pass does not recurse into child directories, detect cross-links, or establish global cluster ownership; it performs no writes and is not run during mount.
+
+
+### K6.23 — bounded read-only FAT32 directory-tree audit
+
+K6.23 adds an iterative directory-tree audit that starts at a caller-selected
+directory and visits nested directories using a fixed 16-frame traversal stack.
+It aggregates regular-file chain-size checks across visited directories,
+including empty files, undersized chains, cyclic file chains, malformed file
+entries, invalid directory references, and directory references back to an
+ancestor. It reports the maximum depth reached and counts child directories
+that are not entered because the depth bound has been reached.
+
+The audit performs no writes and is not invoked during mount. Directory-chain
+I/O errors and malformed FAT links propagate. The depth limit is deliberate:
+directories beyond it are reported as skipped rather than recursed into.
+Ancestor-cycle detection does not detect duplicate sibling references,
+cross-linked files, or global cluster ownership conflicts. It is not a complete
+filesystem checker and does not repair metadata.
