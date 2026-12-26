@@ -3425,7 +3425,7 @@ mod tests {
 
     #[test]
     fn directory_audit_accepts_one_well_formed_root_volume_label() {
-        let mut fs = Fat32::mount(fixture()).unwrap();
+        let fs = Fat32::mount(fixture()).unwrap();
         let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
         let mut disk = fs.into_device();
         disk.sectors[root_sector][..11].copy_from_slice(b"NEBULA     ");
@@ -3444,7 +3444,7 @@ mod tests {
 
     #[test]
     fn directory_audit_rejects_duplicate_and_malformed_volume_labels() {
-        let mut fs = Fat32::mount(fixture()).unwrap();
+        let fs = Fat32::mount(fixture()).unwrap();
         let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
         let mut disk = fs.into_device();
 
@@ -3488,7 +3488,7 @@ mod tests {
 
     #[test]
     fn directory_audit_reports_lfn_records_before_a_volume_label() {
-        let mut fs = Fat32::mount(fixture()).unwrap();
+        let fs = Fat32::mount(fixture()).unwrap();
         let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
         let mut disk = fs.into_device();
 
