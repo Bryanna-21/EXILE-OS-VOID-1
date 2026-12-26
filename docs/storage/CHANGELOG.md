@@ -169,3 +169,14 @@ mounted volume offset, and inspects an optional backup boot sector only when
 it lies within the reserved region. Backup signature and BPB consistency are
 reported independently; boot-code bytes are excluded from the BPB comparison.
 No mount-time scan, repair, or media write was introduced.
+
+
+
+## 2026-12-26 — K6.31
+
+Extended the explicit read-only FAT32 FSInfo audit to inspect the optional
+backup FSInfo copy derived from the backup boot-sector and primary FSInfo
+indices. It validates backup signatures and reports free-count and next-free
+hint agreement with the primary copy. Out-of-reserved-area locations are not
+read; invalid signatures leave comparisons unknown. No mount-time behavior,
+allocation policy, or repair path changed.
