@@ -157,6 +157,11 @@ pub struct FatFsInfoAuditReport {
     pub free_count_matches: Option<bool>,
     pub next_free_cluster: Option<u32>,
     pub next_free_is_free: Option<bool>,
+    pub backup_sector: Option<u16>,
+    pub backup_sector_in_reserved_area: Option<bool>,
+    pub backup_signatures_valid: Option<bool>,
+    pub backup_free_count_matches: Option<bool>,
+    pub backup_next_free_matches: Option<bool>,
 }
 
 /// Read-only validation of the FAT32 primary boot record and declared backup.
@@ -429,6 +434,11 @@ impl<D: BlockDevice> Fat32<D> {
                 free_count_matches: None,
                 next_free_cluster: None,
                 next_free_is_free: None,
+                backup_sector: None,
+                backup_sector_in_reserved_area: None,
+                backup_signatures_valid: None,
+                backup_free_count_matches: None,
+                backup_next_free_matches: None,
             });
         };
         let sector = self
@@ -462,6 +472,11 @@ impl<D: BlockDevice> Fat32<D> {
                 free_count_matches: None,
                 next_free_cluster: None,
                 next_free_is_free: None,
+                backup_sector: None,
+                backup_sector_in_reserved_area: None,
+                backup_signatures_valid: None,
+                backup_free_count_matches: None,
+                backup_next_free_matches: None,
             });
         }
         let raw_free = u32::from_le_bytes(
@@ -489,6 +504,48 @@ impl<D: BlockDevice> Fat32<D> {
             Some(cluster) => Some(self.fat_entry(cluster)? == 0),
             None => None,
         };
+        let backup_sector = self
+            .geometry
+            .backup_boot_sector
+            .and_then(|backup| backup.checked_add(relative));
+        let backup_sector_in_reserved_area =
+            backup_sector.map(|sector| sector != 0 && sector < self.geometry.reserved_sectors);
+        let (backup_signatures_valid, backup_free_count_matches, backup_next_free_matches) =
+            if backup_sector_in_reserved_area == Some(true) {
+                let absolute = self
+                    .geometry
+                    .volume_start
+                    .checked_add(u64::from(backup_sector.ok_or(KernelError::Corrupt)?))
+                    .ok_or(KernelError::Corrupt)?;
+                let mut backup = [0u8; SECTOR];
+                self.device.read(absolute, &mut backup)?;
+                let backup_lead =
+                    u32::from_le_bytes(backup[0..4].try_into().map_err(|_| KernelError::Corrupt)?);
+                let backup_structure = u32::from_le_bytes(
+                    backup[484..488]
+                        .try_into()
+                        .map_err(|_| KernelError::Corrupt)?,
+                );
+                let backup_trail = u32::from_le_bytes(
+                    backup[508..512]
+                        .try_into()
+                        .map_err(|_| KernelError::Corrupt)?,
+                );
+                let valid = backup_lead == FSINFO_LEAD_SIGNATURE
+                    && backup_structure == FSINFO_STRUCT_SIGNATURE
+                    && backup_trail == FSINFO_TRAIL_SIGNATURE;
+                if valid {
+                    (
+                        Some(true),
+                        Some(backup[488..492] == block[488..492]),
+                        Some(backup[492..496] == block[492..496]),
+                    )
+                } else {
+                    (Some(false), None, None)
+                }
+            } else {
+                (None, None, None)
+            };
         Ok(FatFsInfoAuditReport {
             sector_present: true,
             signatures_valid: true,
@@ -497,6 +554,11 @@ impl<D: BlockDevice> Fat32<D> {
             free_count_matches: recorded_free_clusters.map(|value| value == table.free_clusters),
             next_free_cluster,
             next_free_is_free,
+            backup_sector,
+            backup_sector_in_reserved_area,
+            backup_signatures_valid,
+            backup_free_count_matches,
+            backup_next_free_matches,
         })
     }
 
@@ -2872,6 +2934,69 @@ mod tests {
         assert_eq!(report.next_free_cluster, Some(4));
         assert_eq!(report.next_free_is_free, Some(true));
         assert_eq!(fs.into_device().sectors[1], before);
+    }
+
+    #[test]
+    fn fsinfo_audit_accepts_matching_backup_copy_without_writing() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_523, 4);
+        disk.sectors[0][50..52].copy_from_slice(&6u16.to_le_bytes());
+        disk.sectors[7] = disk.sectors[1];
+        let before_primary = disk.sectors[1];
+        let before_backup = disk.sectors[7];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_fsinfo().unwrap();
+        assert_eq!(report.backup_sector, Some(7));
+        assert_eq!(report.backup_sector_in_reserved_area, Some(true));
+        assert_eq!(report.backup_signatures_valid, Some(true));
+        assert_eq!(report.backup_free_count_matches, Some(true));
+        assert_eq!(report.backup_next_free_matches, Some(true));
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[1], before_primary);
+        assert_eq!(disk.sectors[7], before_backup);
+    }
+
+    #[test]
+    fn fsinfo_audit_reports_backup_hint_mismatches() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_523, 4);
+        disk.sectors[0][50..52].copy_from_slice(&6u16.to_le_bytes());
+        disk.sectors[7] = disk.sectors[1];
+        disk.sectors[7][488..492].copy_from_slice(&12u32.to_le_bytes());
+        disk.sectors[7][492..496].copy_from_slice(&5u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_fsinfo().unwrap();
+        assert_eq!(report.backup_signatures_valid, Some(true));
+        assert_eq!(report.backup_free_count_matches, Some(false));
+        assert_eq!(report.backup_next_free_matches, Some(false));
+    }
+
+    #[test]
+    fn fsinfo_audit_does_not_read_backup_outside_reserved_region() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_523, 4);
+        disk.sectors[0][50..52].copy_from_slice(&31u16.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_fsinfo().unwrap();
+        assert_eq!(report.backup_sector, Some(32));
+        assert_eq!(report.backup_sector_in_reserved_area, Some(false));
+        assert_eq!(report.backup_signatures_valid, None);
+        assert_eq!(report.backup_free_count_matches, None);
+        assert_eq!(report.backup_next_free_matches, None);
+    }
+
+    #[test]
+    fn fsinfo_audit_reports_invalid_backup_signatures() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_523, 4);
+        disk.sectors[0][50..52].copy_from_slice(&6u16.to_le_bytes());
+        disk.sectors[7] = disk.sectors[1];
+        disk.sectors[7][484] ^= 0xff;
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_fsinfo().unwrap();
+        assert_eq!(report.backup_signatures_valid, Some(false));
+        assert_eq!(report.backup_free_count_matches, None);
+        assert_eq!(report.backup_next_free_matches, None);
     }
 
     #[test]
