@@ -3430,6 +3430,8 @@ mod tests {
         let mut disk = fs.into_device();
         disk.sectors[root_sector][..11].copy_from_slice(b"NEBULA     ");
         disk.sectors[root_sector][11] = ATTR_VOLUME_ID;
+        disk.sectors[root_sector][20..22].fill(0);
+        disk.sectors[root_sector][26..32].fill(0);
         let before = disk.sectors[root_sector];
 
         let mut fs = Fat32::mount(disk).unwrap();
