@@ -180,3 +180,11 @@ indices. It validates backup signatures and reports free-count and next-free
 hint agreement with the primary copy. Out-of-reserved-area locations are not
 read; invalid signatures leave comparisons unknown. No mount-time behavior,
 allocation policy, or repair path changed.
+
+
+## 2026-12-26 — K6.32
+
+Extended the explicit read-only FAT32 boot-sector audit with independent
+backup jump-instruction and hidden-sector-count validation. Out-of-range
+backup sectors remain unread, and no mount-time behavior or media writes
+were introduced.
