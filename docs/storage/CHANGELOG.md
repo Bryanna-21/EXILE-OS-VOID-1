@@ -158,3 +158,14 @@ are counted as invalid entries. Pending VFAT records before a label are now
 reported as malformed. Added read-only regression coverage for valid root
 labels, malformed and duplicate labels, non-root labels, and interrupted LFN
 sequences. No mount-time audit or media repair was introduced.
+
+
+
+## 2026-12-26 — K6.30
+
+Added an explicit read-only FAT32 boot-sector audit. It checks the primary
+signature and jump form, verifies the BPB hidden-sector count against the
+mounted volume offset, and inspects an optional backup boot sector only when
+it lies within the reserved region. Backup signature and BPB consistency are
+reported independently; boot-code bytes are excluded from the BPB comparison.
+No mount-time scan, repair, or media write was introduced.
