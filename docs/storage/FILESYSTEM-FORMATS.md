@@ -316,3 +316,17 @@ orphan count when it encounters the same inconsistency.
 
 The check does not alter mounting, normal lookup, or file operations. It
 performs no writes or repairs and remains part of explicit audit calls only.
+
+
+### K6.29 — FAT32 volume-label directory audit
+
+K6.29 validates volume-label directory records during the explicit,
+read-only directory audit. A volume-label record is accepted only in the
+volume root, with the exact volume-label attribute and zero first-cluster and
+file-size fields. Additional or duplicate volume-label records are reported as
+invalid entries. An unfinished VFAT long-name sequence immediately preceding
+a volume-label record is reported as malformed rather than silently discarded.
+
+The audit continues to count volume-label records separately from ordinary
+active entries. It does not change mount behavior, perform repairs, or write
+to the volume.
