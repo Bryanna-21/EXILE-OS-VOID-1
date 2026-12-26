@@ -367,3 +367,15 @@ out-of-range or absent backup location is reported without reading it.
 The primary FAT remains authoritative: K6.31 does not use backup hints for
 allocation, mount, or repair. The audit performs no writes and device read
 errors propagate.
+
+
+### K6.32 — FAT32 backup boot-sector validation
+
+K6.32 extends the explicit, read-only boot-sector audit to validate the
+backup boot sector's jump-instruction shape and hidden-sector count separately
+from its signature and BPB comparison. These checks make backup-specific
+boot-record defects directly visible rather than relying only on the aggregate
+BPB mismatch result. If the declared backup sector is absent or outside the
+reserved region, all backup validation fields remain unknown and the sector
+is not read. The audit performs no writes and remains outside mount and normal
+file operations.
