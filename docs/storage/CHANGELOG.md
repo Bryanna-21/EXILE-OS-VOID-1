@@ -147,3 +147,14 @@ audits to reject directory entries with nonzero file sizes. The tree audit
 does not descend through malformed directory metadata; ownership auditing
 marks the scan incomplete and withholds the orphan total. Regression coverage
 verifies all three reports and confirms the audit leaves media unchanged.
+
+
+## 2026-12-26 — K6.29
+
+Hardened the explicit FAT32 directory audit for volume-label records. Labels
+are valid only in the root directory, with exactly the volume-label attribute,
+zero cluster reference and zero file size; duplicates and malformed records
+are counted as invalid entries. Pending VFAT records before a label are now
+reported as malformed. Added read-only regression coverage for valid root
+labels, malformed and duplicate labels, non-root labels, and interrupted LFN
+sequences. No mount-time audit or media repair was introduced.
