@@ -615,8 +615,27 @@ impl<D: BlockDevice> Fat32<D> {
                     }
                     if raw[11] & ATTR_VOLUME_ID != 0 {
                         report.volume_labels = report.volume_labels.saturating_add(1);
+                        if pending_len != 0 || pending_overflow {
+                            report.malformed_long_name_sequences =
+                                report.malformed_long_name_sequences.saturating_add(1);
+                        }
                         pending_len = 0;
                         pending_overflow = false;
+
+                        let cluster_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
+                        let cluster_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
+                        let entry_cluster = (cluster_hi << 16) | cluster_lo;
+                        let size = u32::from_le_bytes(
+                            raw[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
+                        );
+                        if first != self.geometry.root_cluster
+                            || raw[11] != ATTR_VOLUME_ID
+                            || entry_cluster != 0
+                            || size != 0
+                            || report.volume_labels > 1
+                        {
+                            report.invalid_entries = report.invalid_entries.saturating_add(1);
+                        }
                         continue;
                     }
 
@@ -3402,6 +3421,89 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(entry.name(), b"LONGFI~1.TXT");
+    }
+
+    #[test]
+    fn directory_audit_accepts_one_well_formed_root_volume_label() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
+        let mut disk = fs.into_device();
+        disk.sectors[root_sector][..11].copy_from_slice(b"NEBULA     ");
+        disk.sectors[root_sector][11] = ATTR_VOLUME_ID;
+        let before = disk.sectors[root_sector];
+
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_directory(fs.geometry.root_cluster).unwrap();
+        assert_eq!(report.volume_labels, 1);
+        assert_eq!(report.invalid_entries, 0);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[root_sector], before);
+    }
+
+    #[test]
+    fn directory_audit_rejects_duplicate_and_malformed_volume_labels() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
+        let mut disk = fs.into_device();
+
+        disk.sectors[root_sector][..11].copy_from_slice(b"BADLABEL   ");
+        disk.sectors[root_sector][11] = ATTR_VOLUME_ID | 0x20;
+        disk.sectors[root_sector][26..28].copy_from_slice(&3u16.to_le_bytes());
+        disk.sectors[root_sector][28..32].copy_from_slice(&1u32.to_le_bytes());
+
+        let second = 32;
+        disk.sectors[root_sector][second..second + 11].copy_from_slice(b"SECOND     ");
+        disk.sectors[root_sector][second + 11] = ATTR_VOLUME_ID;
+        let before = disk.sectors[root_sector];
+
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_directory(fs.geometry.root_cluster).unwrap();
+        assert_eq!(report.volume_labels, 2);
+        assert_eq!(report.invalid_entries, 2);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[root_sector], before);
+    }
+
+    #[test]
+    fn directory_audit_rejects_volume_labels_outside_the_root() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let folder = fs.mkdir("/Folder").unwrap();
+        let folder_sector = fs.cluster_sector(folder.start).unwrap() as usize;
+        let mut disk = fs.into_device();
+
+        let slot = 64;
+        disk.sectors[folder_sector][slot..slot + 11].copy_from_slice(b"NOTROOT    ");
+        disk.sectors[folder_sector][slot + 11] = ATTR_VOLUME_ID;
+        let before = disk.sectors[folder_sector];
+
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_directory(folder.start).unwrap();
+        assert_eq!(report.volume_labels, 1);
+        assert_eq!(report.invalid_entries, 1);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[folder_sector], before);
+    }
+
+    #[test]
+    fn directory_audit_reports_lfn_records_before_a_volume_label() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
+        let mut disk = fs.into_device();
+
+        disk.sectors[root_sector][0] = 0x41;
+        disk.sectors[root_sector][11] = ATTR_LONG_NAME;
+        let second = 32;
+        disk.sectors[root_sector][second..second + 11].copy_from_slice(b"NEBULA     ");
+        disk.sectors[root_sector][second + 11] = ATTR_VOLUME_ID;
+        let before = disk.sectors[root_sector];
+
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_directory(fs.geometry.root_cluster).unwrap();
+        assert_eq!(report.volume_labels, 1);
+        assert_eq!(report.malformed_long_name_sequences, 1);
+        assert_eq!(report.invalid_entries, 0);
+        let disk = fs.into_device();
+        assert_eq!(disk.sectors[root_sector], before);
     }
 
     #[test]
