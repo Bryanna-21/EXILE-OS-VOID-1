@@ -313,15 +313,18 @@ impl<D: BlockDevice> Fat32<D> {
         self.device.read(self.geometry.volume_start, &mut primary)?;
         let jump = (primary[0] == 0xeb && primary[2] == 0x90) || primary[0] == 0xe9;
         let hidden = u32::from_le_bytes(
-            primary[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
+            primary[28..32]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
         );
         let backup_sector = self.geometry.backup_boot_sector;
-        let backup_sector_in_reserved_area = backup_sector.map(|sector| {
-            sector != 0 && sector < self.geometry.reserved_sectors
-        });
+        let backup_sector_in_reserved_area =
+            backup_sector.map(|sector| sector != 0 && sector < self.geometry.reserved_sectors);
         let (backup_signature_valid, backup_bpb_matches) =
             if backup_sector_in_reserved_area == Some(true) {
-                let absolute = self.geometry.volume_start
+                let absolute = self
+                    .geometry
+                    .volume_start
                     .checked_add(u64::from(backup_sector.ok_or(KernelError::Corrupt)?))
                     .ok_or(KernelError::Corrupt)?;
                 let mut backup = [0u8; SECTOR];
