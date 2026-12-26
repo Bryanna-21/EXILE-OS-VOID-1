@@ -333,29 +333,29 @@ impl<D: BlockDevice> Fat32<D> {
             backup_hidden_sector_count_matches,
             backup_bpb_matches,
         ) = if backup_sector_in_reserved_area == Some(true) {
-                let absolute = self
-                    .geometry
-                    .volume_start
-                    .checked_add(u64::from(backup_sector.ok_or(KernelError::Corrupt)?))
-                    .ok_or(KernelError::Corrupt)?;
-                let mut backup = [0u8; SECTOR];
-                self.device.read(absolute, &mut backup)?;
-                let backup_jump =
-                    (backup[0] == 0xeb && backup[2] == 0x90) || backup[0] == 0xe9;
-                let backup_hidden = u32::from_le_bytes(
-                    backup[28..32]
-                        .try_into()
-                        .map_err(|_| KernelError::Corrupt)?,
-                );
-                (
-                    Some(backup[510..512] == MBR_SIGNATURE),
-                    Some(backup_jump),
-                    Some(u64::from(backup_hidden) == self.geometry.volume_start),
-                    Some(backup[11..90] == primary[11..90]),
-                )
-            } else {
-                (None, None, None, None)
-            };
+            let absolute = self
+                .geometry
+                .volume_start
+                .checked_add(u64::from(backup_sector.ok_or(KernelError::Corrupt)?))
+                .ok_or(KernelError::Corrupt)?;
+            let mut backup = [0u8; SECTOR];
+            self.device.read(absolute, &mut backup)?;
+            let backup_jump =
+                (backup[0] == 0xeb && backup[2] == 0x90) || backup[0] == 0xe9;
+            let backup_hidden = u32::from_le_bytes(
+                backup[28..32]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            );
+            (
+                Some(backup[510..512] == MBR_SIGNATURE),
+                Some(backup_jump),
+                Some(u64::from(backup_hidden) == self.geometry.volume_start),
+                Some(backup[11..90] == primary[11..90]),
+            )
+        } else {
+            (None, None, None, None)
+        };
         Ok(FatBootSectorAuditReport {
             primary_signature_valid: primary[510..512] == MBR_SIGNATURE,
             primary_jump_valid: jump,
