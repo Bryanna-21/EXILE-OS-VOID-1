@@ -30,6 +30,8 @@ const FSINFO_UNKNOWN: u32 = 0xffff_ffff;
 struct Geometry {
     volume_start: u64,
     volume_sectors: u64,
+    reserved_sectors: u16,
+    backup_boot_sector: Option<u16>,
     fat_start: u64,
     fat_sectors: u32,
     fat_count: u8,
@@ -157,9 +159,22 @@ pub struct FatFsInfoAuditReport {
     pub next_free_is_free: Option<bool>,
 }
 
+/// Read-only validation of the FAT32 primary boot record and declared backup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatBootSectorAuditReport {
+    pub primary_signature_valid: bool,
+    pub primary_jump_valid: bool,
+    pub hidden_sector_count_matches: bool,
+    pub backup_sector: Option<u16>,
+    pub backup_sector_in_reserved_area: Option<bool>,
+    pub backup_signature_valid: Option<bool>,
+    pub backup_bpb_matches: Option<bool>,
+}
+
 /// Combined, read-only results from the explicit FAT32 volume audit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FatVolumeAuditReport {
+    pub boot_sector: FatBootSectorAuditReport,
     /// None for volumes configured with only one FAT copy.
     pub fat_mirror: Option<FatMirrorReport>,
     pub fat_table: FatTableAuditReport,
@@ -285,6 +300,47 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(FatMirrorRepairReport {
             sectors_examined: inspection.sectors_compared,
             sectors_repaired: repaired,
+        })
+    }
+
+    /// Validate the primary FAT32 boot record and its optional backup copy.
+    ///
+    /// Only BPB bytes are compared with the backup; boot-code bytes may differ.
+    /// A declared backup outside the reserved region is reported, never read.
+    /// This is an explicit read-only audit and is not part of mount.
+    pub fn audit_boot_sector(&mut self) -> Result<FatBootSectorAuditReport> {
+        let mut primary = [0u8; SECTOR];
+        self.device.read(self.geometry.volume_start, &mut primary)?;
+        let jump = (primary[0] == 0xeb && primary[2] == 0x90) || primary[0] == 0xe9;
+        let hidden = u32::from_le_bytes(
+            primary[28..32].try_into().map_err(|_| KernelError::Corrupt)?,
+        );
+        let backup_sector = self.geometry.backup_boot_sector;
+        let backup_sector_in_reserved_area = backup_sector.map(|sector| {
+            sector != 0 && sector < self.geometry.reserved_sectors
+        });
+        let (backup_signature_valid, backup_bpb_matches) =
+            if backup_sector_in_reserved_area == Some(true) {
+                let absolute = self.geometry.volume_start
+                    .checked_add(u64::from(backup_sector.ok_or(KernelError::Corrupt)?))
+                    .ok_or(KernelError::Corrupt)?;
+                let mut backup = [0u8; SECTOR];
+                self.device.read(absolute, &mut backup)?;
+                (
+                    Some(backup[510..512] == MBR_SIGNATURE),
+                    Some(backup[11..90] == primary[11..90]),
+                )
+            } else {
+                (None, None)
+            };
+        Ok(FatBootSectorAuditReport {
+            primary_signature_valid: primary[510..512] == MBR_SIGNATURE,
+            primary_jump_valid: jump,
+            hidden_sector_count_matches: u64::from(hidden) == self.geometry.volume_start,
+            backup_sector,
+            backup_sector_in_reserved_area,
+            backup_signature_valid,
+            backup_bpb_matches,
         })
     }
 
@@ -1102,6 +1158,7 @@ impl<D: BlockDevice> Fat32<D> {
     /// No repair is attempted. A one-FAT volume reports `fat_mirror: None`.
     pub fn audit_volume(&mut self, ownership: &mut [u8]) -> Result<FatVolumeAuditReport> {
         let root = self.geometry.root_cluster;
+        let boot_sector = self.audit_boot_sector()?;
         let fat_table = self.audit_primary_fat()?;
         let fat_mirror = if self.geometry.fat_count > 1 {
             Some(self.inspect_fat_mirrors()?)
@@ -1112,6 +1169,7 @@ impl<D: BlockDevice> Fat32<D> {
         let directory_tree = self.audit_directory_tree(root)?;
         let cluster_ownership = self.audit_cluster_ownership(root, ownership)?;
         Ok(FatVolumeAuditReport {
+            boot_sector,
             fat_mirror,
             fat_table,
             fsinfo,
@@ -1143,6 +1201,7 @@ impl<D: BlockDevice> Fat32<D> {
         let fat16 = u16::from_le_bytes([b[22], b[23]]);
         let ext_flags = u16::from_le_bytes([b[40], b[41]]);
         let fsinfo_raw = u16::from_le_bytes([b[48], b[49]]);
+        let backup_raw = u16::from_le_bytes([b[50], b[51]]);
         let total32 = u32::from_le_bytes(b[32..36].try_into().map_err(|_| KernelError::Corrupt)?);
         let fat32 = u32::from_le_bytes(b[36..40].try_into().map_err(|_| KernelError::Corrupt)?);
         let version = u16::from_le_bytes(b[42..44].try_into().map_err(|_| KernelError::Corrupt)?);
@@ -1199,6 +1258,12 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(Geometry {
             volume_start: start,
             volume_sectors: total,
+            reserved_sectors: reserved as u16,
+            backup_boot_sector: if backup_raw == 0 || backup_raw == u16::MAX {
+                None
+            } else {
+                Some(backup_raw)
+            },
             fat_start,
             fat_sectors: fat32,
             fat_count: fats,
@@ -3421,6 +3486,63 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(entry.name(), b"LONGFI~1.TXT");
+    }
+
+    #[test]
+    fn boot_sector_audit_accepts_matching_backup_without_writing() {
+        let mut disk = fixture();
+        disk.sectors[0][50..52].copy_from_slice(&6u16.to_le_bytes());
+        let primary = disk.sectors[0];
+        disk.sectors[6] = primary;
+        let before = disk.sectors.clone();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_boot_sector().unwrap();
+        assert!(report.primary_signature_valid);
+        assert!(report.primary_jump_valid);
+        assert!(report.hidden_sector_count_matches);
+        assert_eq!(report.backup_sector, Some(6));
+        assert_eq!(report.backup_sector_in_reserved_area, Some(true));
+        assert_eq!(report.backup_signature_valid, Some(true));
+        assert_eq!(report.backup_bpb_matches, Some(true));
+        assert_eq!(fs.device.sectors, before);
+    }
+
+    #[test]
+    fn boot_sector_audit_reports_backup_bpb_mismatch_without_writing() {
+        let mut disk = fixture();
+        disk.sectors[0][50..52].copy_from_slice(&6u16.to_le_bytes());
+        disk.sectors[6] = disk.sectors[0];
+        disk.sectors[6][40] ^= 0x01;
+        let before = disk.sectors.clone();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_boot_sector().unwrap();
+        assert_eq!(report.backup_signature_valid, Some(true));
+        assert_eq!(report.backup_bpb_matches, Some(false));
+        assert_eq!(fs.device.sectors, before);
+    }
+
+    #[test]
+    fn boot_sector_audit_does_not_read_backup_outside_reserved_region() {
+        let mut disk = fixture();
+        disk.sectors[0][50..52].copy_from_slice(&40u16.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_boot_sector().unwrap();
+        assert_eq!(report.backup_sector, Some(40));
+        assert_eq!(report.backup_sector_in_reserved_area, Some(false));
+        assert_eq!(report.backup_signature_valid, None);
+        assert_eq!(report.backup_bpb_matches, None);
+    }
+
+    #[test]
+    fn volume_audit_includes_boot_sector_report() {
+        let mut disk = fixture();
+        disk.sectors[0][50..52].copy_from_slice(&6u16.to_le_bytes());
+        disk.sectors[6] = disk.sectors[0];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let mut ownership = [0u8; 8_192];
+        let report = fs.audit_volume(&mut ownership).unwrap();
+        assert_eq!(report.boot_sector.backup_sector, Some(6));
+        assert_eq!(report.boot_sector.backup_bpb_matches, Some(true));
     }
 
     #[test]
