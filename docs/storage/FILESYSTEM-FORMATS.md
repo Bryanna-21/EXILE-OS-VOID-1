@@ -330,3 +330,20 @@ a volume-label record is reported as malformed rather than silently discarded.
 The audit continues to count volume-label records separately from ordinary
 active entries. It does not change mount behavior, perform repairs, or write
 to the volume.
+
+
+
+### K6.30 — FAT32 boot-sector and backup-BPB audit
+
+K6.30 adds an explicit, read-only audit of the primary FAT32 boot record and
+its optional backup boot sector. It reports the primary boot signature and
+jump-instruction shape, checks that the BPB hidden-sector count matches the
+mounted volume offset, and validates a declared backup sector only when it
+falls inside the reserved region.
+
+When a backup sector is in range, the audit checks its boot signature and
+compares the BPB/extended-BPB byte range (offsets 11 through 89) with the
+primary copy. Boot-code bytes are intentionally excluded from the comparison.
+A declared backup sector outside the reserved region is reported as invalid
+and is not read. Device read errors propagate. The audit performs no writes
+and is not part of mount or normal file operations.
