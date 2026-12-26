@@ -508,8 +508,8 @@ impl<D: BlockDevice> Fat32<D> {
             .geometry
             .backup_boot_sector
             .and_then(|backup| backup.checked_add(relative));
-        let backup_sector_in_reserved_area = backup_sector
-            .map(|sector| sector != 0 && sector < self.geometry.reserved_sectors);
+        let backup_sector_in_reserved_area =
+            backup_sector.map(|sector| sector != 0 && sector < self.geometry.reserved_sectors);
         let (backup_signatures_valid, backup_free_count_matches, backup_next_free_matches) =
             if backup_sector_in_reserved_area == Some(true) {
                 let absolute = self
@@ -519,9 +519,8 @@ impl<D: BlockDevice> Fat32<D> {
                     .ok_or(KernelError::Corrupt)?;
                 let mut backup = [0u8; SECTOR];
                 self.device.read(absolute, &mut backup)?;
-                let backup_lead = u32::from_le_bytes(
-                    backup[0..4].try_into().map_err(|_| KernelError::Corrupt)?,
-                );
+                let backup_lead =
+                    u32::from_le_bytes(backup[0..4].try_into().map_err(|_| KernelError::Corrupt)?);
                 let backup_structure = u32::from_le_bytes(
                     backup[484..488]
                         .try_into()
