@@ -340,8 +340,7 @@ impl<D: BlockDevice> Fat32<D> {
                 .ok_or(KernelError::Corrupt)?;
             let mut backup = [0u8; SECTOR];
             self.device.read(absolute, &mut backup)?;
-            let backup_jump =
-                (backup[0] == 0xeb && backup[2] == 0x90) || backup[0] == 0xe9;
+            let backup_jump = (backup[0] == 0xeb && backup[2] == 0x90) || backup[0] == 0xe9;
             let backup_hidden = u32::from_le_bytes(
                 backup[28..32]
                     .try_into()
