@@ -347,3 +347,23 @@ primary copy. Boot-code bytes are intentionally excluded from the comparison.
 A declared backup sector outside the reserved region is reported as invalid
 and is not read. Device read errors propagate. The audit performs no writes
 and is not part of mount or normal file operations.
+
+
+
+### K6.31 — FAT32 backup FSInfo audit
+
+K6.31 extends the explicit read-only FSInfo audit to inspect the backup FSInfo
+sector associated with the BPB backup boot-sector location. The candidate
+backup FSInfo sector is the backup boot-sector index plus the primary FSInfo
+sector index. It is read only when the resulting sector lies inside the
+reserved-sector region.
+
+For an in-range backup copy, the audit validates the three FSInfo signatures
+and compares the free-cluster and next-free hint fields with the primary
+FSInfo sector. Signature validity and each hint comparison are reported
+separately. An invalid signature makes the hint comparisons unknown; an
+out-of-range or absent backup location is reported without reading it.
+
+The primary FAT remains authoritative: K6.31 does not use backup hints for
+allocation, mount, or repair. The audit performs no writes and device read
+errors propagate.
