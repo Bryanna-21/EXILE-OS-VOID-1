@@ -187,7 +187,8 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
     let mut protective_mbr = [0u8; SECTOR];
     device.read(0, &mut protective_mbr)?;
     let protective_mbr_signature_valid = protective_mbr[510..512] == [0x55, 0xaa];
-    let expected_protective_size = core::cmp::min(sectors.saturating_sub(1), u64::from(u32::MAX)) as u32;
+    let expected_protective_size =
+        core::cmp::min(sectors.saturating_sub(1), u64::from(u32::MAX)) as u32;
     let mut protective_mbr_entry_count = 0u32;
     let mut protective_mbr_hybrid_entry_count = 0u32;
     let mut protective_mbr_entry_valid = false;
@@ -202,12 +203,10 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         let sector_count = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]);
         if partition_type == 0xee {
             protective_mbr_entry_count = protective_mbr_entry_count.saturating_add(1);
-            protective_mbr_entry_valid = entry[0] == 0
-                && start_lba == 1
-                && sector_count == expected_protective_size;
+            protective_mbr_entry_valid =
+                entry[0] == 0 && start_lba == 1 && sector_count == expected_protective_size;
         } else {
-            protective_mbr_hybrid_entry_count =
-                protective_mbr_hybrid_entry_count.saturating_add(1);
+            protective_mbr_hybrid_entry_count = protective_mbr_hybrid_entry_count.saturating_add(1);
         }
     }
     protective_mbr_entry_valid &= protective_mbr_entry_count == 1;
