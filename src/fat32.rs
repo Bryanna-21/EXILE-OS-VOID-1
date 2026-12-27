@@ -241,7 +241,8 @@ impl<D: BlockDevice> Fat32<D> {
     pub fn mount(mut device: D) -> Result<Self> {
         let mut sector = [0u8; SECTOR];
         device.read(0, &mut sector)?;
-        let has_mbr = sector[510..512] == MBR_SIGNATURE;
+        let has_mbr = sector[510..512] == MBR_SIGNATURE
+            && !looks_like_fat32_boot_sector(&sector);
         let mut candidate = None;
         if has_mbr {
             for index in 0..4 {
@@ -361,6 +362,11 @@ impl<D: BlockDevice> Fat32<D> {
                 .try_into()
                 .map_err(|_| KernelError::Corrupt)?,
         );
+        let absolute_volume_start = self
+            .geometry
+            .volume_start
+            .checked_add(self.device.absolute_sector_offset())
+            .ok_or(KernelError::Corrupt)?;
         let bytes_per_sector = u16::from_le_bytes([primary[11], primary[12]]);
         let sectors_per_cluster = u32::from(primary[13]);
         let reserved_sectors = u16::from_le_bytes([primary[14], primary[15]]);
@@ -443,7 +449,7 @@ impl<D: BlockDevice> Fat32<D> {
             (
                 Some(backup[510..512] == MBR_SIGNATURE),
                 Some(backup_jump),
-                Some(u64::from(backup_hidden) == self.geometry.volume_start),
+                Some(u64::from(backup_hidden) == absolute_volume_start),
                 Some(backup[11..90] == primary[11..90]),
             )
         } else {
@@ -452,7 +458,7 @@ impl<D: BlockDevice> Fat32<D> {
         Ok(FatBootSectorAuditReport {
             primary_signature_valid: primary[510..512] == MBR_SIGNATURE,
             primary_jump_valid: jump,
-            hidden_sector_count_matches: u64::from(hidden) == self.geometry.volume_start,
+            hidden_sector_count_matches: u64::from(hidden) == absolute_volume_start,
             bytes_per_sector_matches: bytes_per_sector == SECTOR as u16,
             sectors_per_cluster_matches: sectors_per_cluster == self.geometry.sectors_per_cluster,
             reserved_sector_count_matches: reserved_sectors == self.geometry.reserved_sectors,
@@ -2680,6 +2686,34 @@ impl<D: BlockDevice> Fat32<D> {
             }
         }
     }
+}
+
+fn looks_like_fat32_boot_sector(sector: &[u8; SECTOR]) -> bool {
+    if sector[510..512] != MBR_SIGNATURE {
+        return false;
+    }
+    let bytes_per_sector = u16::from_le_bytes([sector[11], sector[12]]);
+    let sectors_per_cluster = sector[13];
+    let reserved = u16::from_le_bytes([sector[14], sector[15]]);
+    let fats = sector[16];
+    let root_entries = u16::from_le_bytes([sector[17], sector[18]]);
+    let total16 = u16::from_le_bytes([sector[19], sector[20]]);
+    let fat16 = u16::from_le_bytes([sector[22], sector[23]]);
+    let total32 = u32::from_le_bytes([sector[32], sector[33], sector[34], sector[35]]);
+    let fat32 = u32::from_le_bytes([sector[36], sector[37], sector[38], sector[39]]);
+    let version = u16::from_le_bytes([sector[42], sector[43]]);
+    bytes_per_sector == SECTOR as u16
+        && sectors_per_cluster != 0
+        && sectors_per_cluster <= 128
+        && sectors_per_cluster.is_power_of_two()
+        && reserved != 0
+        && (1..=2).contains(&fats)
+        && root_entries == 0
+        && total16 == 0
+        && fat16 == 0
+        && total32 != 0
+        && fat32 != 0
+        && version == 0
 }
 
 fn valid_lfn_component(name: &str) -> bool {
