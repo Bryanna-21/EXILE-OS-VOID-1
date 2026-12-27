@@ -447,3 +447,8 @@ K6.39 adds independent primary- and backup-header checks for the supported GPT 1
 ### K6.40 — GPT protective MBR validation
 
 K6.40 adds a read-only check of the protective MBR at LBA 0. It reports the 0x55AA signature, the number of 0xEE protective entries, whether exactly one has a zero boot indicator, starts at LBA 1, and spans the device-bounded protective extent, and how many additional non-empty entries form a hybrid MBR. This is independent of the FAT32 mounted-partition MBR/EBR audit. It does not validate legacy CHS geometry, choose a partition table, write repairs, or mount partitions.
+
+
+### K6.41 — GPT metadata layout placement audit
+
+K6.41 extends the read-only GPT audit to report whether the primary partition-entry array ends before the first usable LBA, whether the backup header occupies the device's final LBA, and whether the backup partition-entry array ends immediately before that header. These placement checks are separate from basic array bounds and CRC checks, so a readable and checksummed array can still be reported as occupying a structurally invalid region. When no backup header can be addressed, backup placement fields remain unknown. The audit performs no writes, repairs, partition selection, or mounting.
