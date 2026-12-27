@@ -11,7 +11,15 @@ case "$arch" in
   *) echo "unknown arch $arch" >&2; exit 2 ;;
 esac
 log="$(mktemp)"
-disk="$(mktemp)"
+keep_disk=0
+if [[ -n "${NEBULA_DISK_IMAGE:-}" ]]; then
+  disk="$NEBULA_DISK_IMAGE"
+  mkdir -p "$(dirname "$disk")"
+  keep_disk=1
+else
+  disk="$(mktemp)"
+fi
+log_name="${QEMU_LOG_NAME:-qemu.log}"
 nebula_test="${NEBULA_FS_TEST:-0}"
 fat32_test="${FAT32_FS_TEST:-0}"
 if [[ "$nebula_test" == "1" && "$fat32_test" == "1" ]]; then
@@ -19,15 +27,29 @@ if [[ "$nebula_test" == "1" && "$fat32_test" == "1" ]]; then
   exit 2
 fi
 if [[ "$fat32_test" == "1" ]]; then
-  truncate -s 34089472 "$disk"
-  python3 scripts/mk-fat32-image.py "$disk"
+  if [[ ! -e "$disk" ]]; then
+    truncate -s 34089472 "$disk"
+    python3 scripts/mk-fat32-image.py "$disk"
+  elif [[ "$(stat -c %s "$disk")" != "34089472" ]]; then
+    echo "existing FAT32 test image has an unexpected size: $disk" >&2
+    exit 2
+  fi
 else
-  truncate -s 16M "$disk"
-  if [[ "$nebula_test" == "1" ]]; then
-    python3 scripts/mk-nebula-fs-image.py "$disk"
+  if [[ ! -e "$disk" ]]; then
+    truncate -s 16M "$disk"
+    if [[ "$nebula_test" == "1" ]]; then
+      python3 scripts/mk-nebula-fs-image.py "$disk"
+    fi
+  elif [[ "$nebula_test" == "1" && "$(stat -c %s "$disk")" != "16777216" ]]; then
+    echo "existing NebulaFS test image has an unexpected size: $disk" >&2
+    exit 2
   fi
 fi
-trap 'rm -f "$log" "$disk"' EXIT
+cleanup() {
+  rm -f "$log"
+  if [[ "$keep_disk" == "0" ]]; then rm -f "$disk"; fi
+}
+trap cleanup EXIT
 if ! timeout 90 "${q[@]}" -display none -monitor none \
   -drive "if=none,format=raw,file=$disk,id=vd0" \
   -device virtio-blk-device,drive=vd0,bus=virtio-mmio-bus.0 \
@@ -44,7 +66,7 @@ if ! timeout 90 "${q[@]}" -display none -monitor none \
   exit 1
 fi
 mkdir -p "dist/$arch"
-cp "$log" "dist/$arch/qemu.log"
+cp "$log" "dist/$arch/$log_name"
 cat "$log"
 grep -q "NEBULA-MOBILE SELFTEST: PASS" "$log"
 grep -q "virtio-mmio: Block" "$log"
@@ -61,5 +83,8 @@ if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-INIT: validated block read" "$log"
   if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: file syscalls PASS" "$log"
+    if [[ "${PERSISTENCE_TEST:-0}" == "1" ]]; then
+      grep -q "NEBULA-INIT: file persistence PASS" "$log"
+    fi
   fi
 fi
