@@ -120,9 +120,6 @@ impl Header {
             if slot != index {
                 return Err(KernelError::Corrupt);
             }
-            if sector[offset + RECORD_SIZE..offset + RECORD_SIZE].len() != 0 {
-                return Err(KernelError::Corrupt);
-            }
         }
         let used_end = RECORDS_OFFSET + count * RECORD_SIZE;
         if sector[used_end..HEADER_CRC_OFFSET].iter().any(|byte| *byte != 0) {
