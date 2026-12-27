@@ -241,7 +241,7 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
                 let mut duplicate = false;
                 for previous in 0..index {
                     if unique_guid_valid[previous]
-                        && unique_guids[previous] == entry[16..32]
+                        && unique_guids[previous].as_slice() == &entry[16..32]
                     {
                         duplicate = true;
                         break;
