@@ -57,7 +57,10 @@ impl PartitionTable {
             return Err(KernelError::BadFormat);
         }
         let has_protective = (0..4).any(|i| mbr[446 + i * 16 + 4] == 0xee);
-        if has_protective {
+        let mut primary_header = [0u8; SECTOR];
+        device.read(1, &mut primary_header)?;
+        let has_gpt_header = &primary_header[..8] == GPT_SIGNATURE;
+        if has_protective || has_gpt_header {
             Self::discover_gpt(device, &mbr)
         } else {
             Self::discover_mbr(device, &mbr)
@@ -398,11 +401,23 @@ mod tests {
         bytes[450] = 0x0f;
         bytes[454..458].copy_from_slice(&4u32.to_le_bytes());
         bytes[458..462].copy_from_slice(&24u32.to_le_bytes());
-        let ebr = &mut bytes[4 * SECTOR..5 * SECTOR];
-        ebr[510] = 0x55; ebr[511] = 0xaa;
-        ebr[462 + 4] = 0x0f;
-        ebr[462 + 8..462 + 12].copy_from_slice(&0u32.to_le_bytes());
-        ebr[462 + 12..462 + 16].copy_from_slice(&24u32.to_le_bytes());
+        for (sector, next_relative, next_count) in [(4usize, 2u32, 22u32), (6, 4, 20), (8, 2, 22)] {
+            let ebr = &mut bytes[sector * SECTOR..(sector + 1) * SECTOR];
+            ebr[510] = 0x55;
+            ebr[511] = 0xaa;
+            ebr[462 + 4] = 0x0f;
+            ebr[462 + 8..462 + 12].copy_from_slice(&next_relative.to_le_bytes());
+            ebr[462 + 12..462 + 16].copy_from_slice(&next_count.to_le_bytes());
+        }
+        let mut disk = RamDisk::new(&mut bytes).unwrap();
+        assert_eq!(PartitionTable::discover(&mut disk), Err(KernelError::Corrupt));
+    }
+
+    #[test]
+    fn malformed_gpt_signature_without_protective_mbr_is_not_treated_as_empty_mbr() {
+        let mut bytes = [0u8; SECTOR * 16];
+        blank_mbr(&mut bytes);
+        bytes[SECTOR..SECTOR + 8].copy_from_slice(GPT_SIGNATURE);
         let mut disk = RamDisk::new(&mut bytes).unwrap();
         assert_eq!(PartitionTable::discover(&mut disk), Err(KernelError::Corrupt));
     }
