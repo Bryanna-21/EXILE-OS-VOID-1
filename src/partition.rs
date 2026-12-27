@@ -336,7 +336,7 @@ impl PartitionTable {
                 .try_into()
                 .map_err(|_| KernelError::Corrupt)?,
         ) as usize;
-        if count > MAX_GPT_ENTRIES || size < 128 || size > 512 || size % 8 != 0 {
+        if count > MAX_GPT_ENTRIES || !(128..=512).contains(&size) || size % 8 != 0 {
             return Err(KernelError::Corrupt);
         }
 
