@@ -3212,6 +3212,28 @@ mod tests {
         MemDisk { sectors }
     }
 
+    fn extended_partition_fixture() -> (MemDisk, u64) {
+        let mut disk = partitioned_fixture();
+        let extended_start = disk.sectors.len() as u64 + 4;
+        let extended_sectors = 40u64;
+        disk.sectors
+            .resize((extended_start + extended_sectors) as usize, [0u8; SECTOR]);
+        let entry = 446 + 16;
+        disk.sectors[0][entry + 4] = 0x0f;
+        disk.sectors[0][entry + 8..entry + 12]
+            .copy_from_slice(&(extended_start as u32).to_le_bytes());
+        disk.sectors[0][entry + 12..entry + 16]
+            .copy_from_slice(&(extended_sectors as u32).to_le_bytes());
+        disk.sectors[extended_start as usize][510..512].copy_from_slice(&MBR_SIGNATURE);
+        let logical = 446;
+        disk.sectors[extended_start as usize][logical + 4] = 0x0c;
+        disk.sectors[extended_start as usize][logical + 8..logical + 12]
+            .copy_from_slice(&1u32.to_le_bytes());
+        disk.sectors[extended_start as usize][logical + 12..logical + 16]
+            .copy_from_slice(&4u32.to_le_bytes());
+        (disk, extended_start)
+    }
+
     fn enable_fsinfo(disk: &mut MemDisk, free_count: u32, next_free: u32) {
         disk.sectors[0][48..50].copy_from_slice(&1u16.to_le_bytes());
         let info = &mut disk.sectors[1];
@@ -4101,6 +4123,67 @@ mod tests {
         assert_eq!(report.overlapping_partition_pairs, 0);
         assert_eq!(report.mounted_volume_entry_matches, Some(true));
         assert_eq!(fs.device.sectors[0], before);
+    }
+
+    #[test]
+    fn partition_table_audit_walks_extended_partition_without_writing() {
+        let (disk, _) = extended_partition_fixture();
+        let before = disk.sectors.clone();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.extended_partition_entries, 1);
+        assert_eq!(report.logical_partition_entries, 1);
+        assert_eq!(report.invalid_ebr_sectors, 0);
+        assert_eq!(report.ebr_chain_loops, 0);
+        assert_eq!(report.ebr_chain_truncations, 0);
+        assert_eq!(report.overlapping_logical_partition_pairs, 0);
+        assert_eq!(report.mounted_volume_entry_matches, Some(true));
+        assert_eq!(fs.device.sectors, before);
+    }
+
+    #[test]
+    fn partition_table_audit_detects_ebr_chain_loop() {
+        let (mut disk, extended_start) = extended_partition_fixture();
+        let first_link = 446 + 16;
+        disk.sectors[extended_start as usize][first_link + 4] = 0x0f;
+        disk.sectors[extended_start as usize][first_link + 8..first_link + 12]
+            .copy_from_slice(&5u32.to_le_bytes());
+        disk.sectors[extended_start as usize][first_link + 12..first_link + 16]
+            .copy_from_slice(&30u32.to_le_bytes());
+        let second_ebr = extended_start + 5;
+        disk.sectors[second_ebr as usize][510..512].copy_from_slice(&MBR_SIGNATURE);
+        disk.sectors[second_ebr as usize][first_link + 4] = 0x0f;
+        disk.sectors[second_ebr as usize][first_link + 8..first_link + 12]
+            .copy_from_slice(&5u32.to_le_bytes());
+        disk.sectors[second_ebr as usize][first_link + 12..first_link + 16]
+            .copy_from_slice(&30u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.logical_partition_entries, 1);
+        assert_eq!(report.ebr_chain_loops, 1);
+    }
+
+    #[test]
+    fn partition_table_audit_reports_invalid_ebr_signature() {
+        let (mut disk, extended_start) = extended_partition_fixture();
+        disk.sectors[extended_start as usize][510..512].fill(0);
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.extended_partition_entries, 1);
+        assert_eq!(report.logical_partition_entries, 0);
+        assert_eq!(report.invalid_ebr_sectors, 1);
+    }
+
+    #[test]
+    fn partition_table_audit_rejects_logical_extent_outside_container() {
+        let (mut disk, extended_start) = extended_partition_fixture();
+        let logical = 446;
+        disk.sectors[extended_start as usize][logical + 12..logical + 16]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.logical_partition_entries, 0);
+        assert_eq!(report.invalid_extents, 1);
     }
 
     #[test]
