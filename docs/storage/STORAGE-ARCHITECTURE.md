@@ -35,9 +35,9 @@ single-sector target updates, validates all payload checksums before recovery
 replay, and leaves a committed log available when target writes fail. The
 journal is not yet wired into FAT32, NebulaFS, VFS, or boot. Callers must reserve
 a non-overlapping region and invoke recovery before exposing protected data.
-Every commit requires a real `BlockDevice::flush` persistence barrier; the
-current VirtIO-MMIO v1 adapter returns `Unsupported`, so it cannot currently
-host durable journal transactions. See [K7.1 redo journal](K7-1-REDO-JOURNAL.md).
+Every commit requires the explicit `FlushableBlockDevice::flush_barrier`
+capability. The current VirtIO-MMIO v1 adapter does not implement this
+capability and cannot host durable journal transactions. See [K7.1 redo journal](K7-1-REDO-JOURNAL.md).
 
 ## Device and durability limits
 
