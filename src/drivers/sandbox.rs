@@ -88,9 +88,12 @@ impl DriverSandbox {
         if snapshot.state != DeviceState::Active {
             return Err(SandboxError::InvalidState);
         }
-        if self.assignments.iter().flatten().any(|entry| {
-            entry.process_id == process_id || entry.device == device
-        }) {
+        if self
+            .assignments
+            .iter()
+            .flatten()
+            .any(|entry| entry.process_id == process_id || entry.device == device)
+        {
             return Err(SandboxError::Unauthorized);
         }
         let slot = self
@@ -109,9 +112,7 @@ impl DriverSandbox {
 
     fn assignment(&self, handle: SandboxHandle) -> Result<(usize, Assignment), SandboxError> {
         let (slot, generation) = handle.parts();
-        if slot >= MAX_SANDBOXED_DRIVERS
-            || generation == 0
-            || self.generations[slot] != generation
+        if slot >= MAX_SANDBOXED_DRIVERS || generation == 0 || self.generations[slot] != generation
         {
             return Err(SandboxError::Stale);
         }
@@ -186,11 +187,7 @@ impl DriverSandbox {
             .map_err(Into::into)
     }
 
-    pub fn unmap_dma(
-        &mut self,
-        process_id: u64,
-        mapping: DmaMapping,
-    ) -> Result<(), SandboxError> {
+    pub fn unmap_dma(&mut self, process_id: u64, mapping: DmaMapping) -> Result<(), SandboxError> {
         let assignment = self.for_process(process_id)?;
         self.dma
             .unmap(assignment.handle.0, mapping)
@@ -262,7 +259,10 @@ mod tests {
         let mut sandbox = DriverSandbox::new();
         let handle = sandbox.attach(&registry, device, 0x101).unwrap();
         assert_eq!(sandbox.validate_handle(handle), Ok(0x101));
-        assert_eq!(sandbox.authorize_mmio(&registry, 0x101, 0x1000, 0x100), Ok(()));
+        assert_eq!(
+            sandbox.authorize_mmio(&registry, 0x101, 0x1000, 0x100),
+            Ok(())
+        );
         assert_eq!(sandbox.authorize_irq(&registry, 0x101, 40), Ok(()));
         assert_eq!(
             sandbox.authorize_mmio(&registry, 0x101, 0x11ff, 2),
