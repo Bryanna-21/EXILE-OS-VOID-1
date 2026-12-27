@@ -241,8 +241,7 @@ impl<D: BlockDevice> Fat32<D> {
     pub fn mount(mut device: D) -> Result<Self> {
         let mut sector = [0u8; SECTOR];
         device.read(0, &mut sector)?;
-        let has_mbr = sector[510..512] == MBR_SIGNATURE
-            && !looks_like_fat32_boot_sector(&sector);
+        let has_mbr = sector[510..512] == MBR_SIGNATURE && !looks_like_fat32_boot_sector(&sector);
         let mut candidate = None;
         if has_mbr {
             for index in 0..4 {
