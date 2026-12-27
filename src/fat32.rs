@@ -567,7 +567,8 @@ impl<D: BlockDevice> Fat32<D> {
                 continue;
             }
             for right in (left + 1)..4 {
-                if valid_extents[right] && starts[left] < ends[right] && starts[right] < ends[left] {
+                if valid_extents[right] && starts[left] < ends[right] && starts[right] < ends[left]
+                {
                     report.overlapping_partition_pairs =
                         report.overlapping_partition_pairs.saturating_add(1);
                 }
