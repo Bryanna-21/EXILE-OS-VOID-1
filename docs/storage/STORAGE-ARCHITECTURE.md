@@ -4,13 +4,13 @@
 
 The storage stack is a bounded, allocation-free Rust implementation with Zig-side host/storage utilities. The live kernel uses a serialized, polling VirtIO-MMIO v1 block path on the QEMU `virt` platform. The driver uses kernel-owned DMA buffers and exposes sector I/O through `drivers::storage::BlockDevice`. The kernel currently has block-sector read/write syscalls and process-owned file descriptor syscalls; these are not a general hot-plug or asynchronous storage service.
 
-The boot path remains conservative: it probes FDT-described VirtIO-MMIO devices, initializes the supported block transport, and attempts to mount an existing NebulaFS volume. It does not format unknown media. FAT32 is supported by the shared filesystem/VFS implementation and by generated-image host/QEMU tests; the default boot path is not silently changed by partition discovery.
+The boot path remains conservative: it probes FDT-described VirtIO-MMIO devices, initializes the supported block transport, and attempts to mount an existing NebulaFS or FAT32 volume from the configured block device. It does not format unknown media. FAT32 is supported by the shared filesystem/VFS implementation and by generated-image host/QEMU tests; the default boot path is not silently changed by partition discovery.
 
 ## Layers
 
 1. **Transport:** `src/virtio_blk.rs` implements the legacy VirtIO-MMIO v1 polling queue. `src/virtio_storage.rs` adapts it to the common block-device trait.
 2. **Block contract:** `src/drivers/storage/mod.rs` defines 512-byte sector reads/writes and an explicit flush operation. Bounds are checked by adapters and devices.
-3. **Partition metadata:** `src/gpt.rs` performs an explicit bounded read-only GPT audit. `src/fat32.rs` contains the historical mounted-volume MBR/EBR audit. `src/partition.rs` provides bounded MBR/EBR/GPT discovery and a `PartitionDevice` view that translates relative LBAs and rejects out-of-range requests.
+3. **Partition metadata:** `src/gpt.rs` performs an explicit bounded read-only GPT audit. `src/fat32.rs` contains the historical mounted-volume MBR/EBR audit. `src/partition.rs` provides bounded MBR/EBR/GPT discovery and a `PartitionDevice` view that translates relative LBAs, preserves the absolute LBA offset for BPB validation, and rejects out-of-range requests.
 4. **Filesystems:** `src/fat32.rs` implements the bounded FAT32/VFAT reader/writer and explicit integrity audits. `src/fs.rs` implements NebulaFS v1 and the common filesystem adapter.
 5. **VFS and process boundary:** `src/fs/vfs.rs` provides fixed-capacity process-owned descriptors and dispatches open/read/write/seek/close/directory iteration to the mounted filesystem. Kernel syscall numbers and Zig ABI wrappers are maintained together.
 6. **Zig utilities:** `zig/storage/block.zig`, `zig/storage/vfs.zig`, and `zig/storage/config_store.zig` provide checked in-process contracts, path registry, and a small two-slot configuration journal. These are not substitutes for kernel resource handles or a physical storage service.
