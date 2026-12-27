@@ -81,7 +81,7 @@ impl Header {
                 .try_into()
                 .map_err(|_| KernelError::Corrupt)?,
         ) as usize;
-        if count > slots || count > MAX_JOURNAL_RECORDS || sector[25..RECORDS_OFFSET].iter().any(|b| *b != 0) {
+        if count > slots\n            || count > MAX_JOURNAL_RECORDS\n            || sector[25..RECORDS_OFFSET].iter().any(|byte| *byte != 0)\n        {
             return Err(KernelError::Corrupt);
         }
         let generation = u64::from_le_bytes(
@@ -164,11 +164,11 @@ impl<D: BlockDevice> RedoJournal<D> {
         {
             return Err(KernelError::InvalidArgument);
         }
-        let slots = usize::try_from(journal_sectors - 2).map_err(|_| KernelError::InvalidArgument)?;
+        let slots =\n            usize::try_from(journal_sectors - 2).map_err(|_| KernelError::InvalidArgument)?;
         if slots > MAX_JOURNAL_RECORDS {
             return Err(KernelError::InvalidArgument);
         }
-        Ok(Self { device, start_lba, slots })
+        Ok(Self {\n            device,\n            start_lba,\n            slots,\n        })
     }
 
     pub fn into_device(self) -> D {
@@ -257,7 +257,7 @@ impl<D: BlockDevice> RedoJournal<D> {
             self.device.write(header.targets[index], &payload)?;
         }
         self.device.flush()?;
-        let clean = Header::clean(header.generation.checked_add(1).ok_or(KernelError::NoSpace)?);
+        let clean = Header::clean(\n            header\n                .generation\n                .checked_add(1)\n                .ok_or(KernelError::NoSpace)?,\n        );
         self.write_header(1 - active, clean)?;
         self.device.flush()?;
         Ok(RecoveryReport {
@@ -271,7 +271,7 @@ impl<D: BlockDevice> RedoJournal<D> {
     /// after all payload sectors have been flushed. Replay is idempotent; if a target
     /// write or later flush fails, the committed header remains for the next recovery.
     pub fn commit(&mut self, writes: &[(u64, [u8; SECTOR])]) -> Result<u64> {
-        if writes.is_empty() || writes.len() > self.slots || writes.len() > MAX_JOURNAL_RECORDS {
+        if writes.is_empty()\n            || writes.len() > self.slots\n            || writes.len() > MAX_JOURNAL_RECORDS\n        {
             return Err(KernelError::InvalidArgument);
         }
         let mut targets = [0u64; MAX_JOURNAL_RECORDS];
