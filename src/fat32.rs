@@ -2689,7 +2689,9 @@ impl<D: BlockDevice> Fat32<D> {
 }
 
 fn looks_like_fat32_boot_sector(sector: &[u8; SECTOR]) -> bool {
-    if sector[510..512] != MBR_SIGNATURE {
+    if sector[510..512] != MBR_SIGNATURE
+        || !((sector[0] == 0xeb && sector[2] == 0x90) || sector[0] == 0xe9)
+    {
         return false;
     }
     let bytes_per_sector = u16::from_le_bytes([sector[11], sector[12]]);
