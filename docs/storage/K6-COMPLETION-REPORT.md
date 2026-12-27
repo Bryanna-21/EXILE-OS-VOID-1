@@ -23,7 +23,7 @@
 
 ## Implemented but bounded or not fully validated on hardware
 
-- Partition discovery uses fixed arrays: at most 128 discovered partitions and at most 16 EBR hops per extended partition. It is explicit; boot does not automatically select or mount discovered partitions.
+- Partition discovery uses fixed arrays: at most 64 discovered partitions and at most 16 EBR hops per extended partition. It is explicit; boot does not automatically select or mount discovered partitions.
 - GPT discovery requires a fully consistent primary/backup pair and a non-hybrid protective MBR. It intentionally rejects degraded GPT media rather than guessing which copy is authoritative.
 - FAT32 audits are explicit caller-invoked scans. Directory traversal depth and ownership workspace are bounded; a subtree audit cannot prove global ownership.
 - FAT32 runtime rollback is best-effort for reported I/O failures. It cannot undo power loss, failed rollback writes, torn sectors, or controller-cache effects.
