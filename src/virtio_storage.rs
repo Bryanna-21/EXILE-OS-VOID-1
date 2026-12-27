@@ -24,6 +24,7 @@ fn map_error(error: crate::virtio_blk::BlockError) -> KernelError {
         | crate::virtio_blk::BlockError::QueueUnavailable
         | crate::virtio_blk::BlockError::CapacityUnavailable
         | crate::virtio_blk::BlockError::IoError(_) => KernelError::Io,
+        crate::virtio_blk::BlockError::DmaViolation => KernelError::PermissionDenied,
     }
 }
 

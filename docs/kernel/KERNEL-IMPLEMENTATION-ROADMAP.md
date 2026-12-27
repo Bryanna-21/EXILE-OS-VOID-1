@@ -55,7 +55,7 @@ See K6-DRIVER-FRAMEWORK.md.
 
 ## K7 — Security and isolation (partially implemented)
 
-ELF W^X checks, page-kind permissions, owner-bound frame leases, generational handles and per-page syscall buffer permission checks are present. Driver sandboxing, DMA/IOMMU policy, full capability enforcement and systematic fuzz/fault campaigns remain outstanding.
+ELF W^X checks, page-kind permissions, private address spaces and stack guards, owner-bound frame leases, generational handles, and architecture-specific recoverable user-copy fixups are present. The K7 hardening branch adds process-owned file and parent/child IPC channel capabilities, MMIO/IRQ resource authorization in the driver registry, a bounded software DMA descriptor domain for the VirtIO block queue, and adversarial range/DMA/handle tests. The software DMA domain constrains descriptors but is not a hardware IOMMU. The current QEMU virt platform has no IOMMU path, and drivers still execute as trusted kernel code rather than isolated user-mode services. Systematic fuzzing, fault-injection campaigns and independent security review remain outstanding; K7 is not considered fully qualified.
 
 See K7-SECURITY-AND-ISOLATION.md.
 

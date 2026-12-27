@@ -3,6 +3,7 @@
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
+use nebula_core::dma::{DmaAccess, DmaDirection, DmaDomain, DmaMapping};
 
 const PAGE_SIZE: usize = 4096;
 const QUEUE_SIZE: usize = 8;
@@ -40,6 +41,7 @@ pub enum BlockError {
     SectorOutOfRange,
     Timeout,
     IoError(u8),
+    DmaViolation,
 }
 
 #[repr(C)]
@@ -120,6 +122,30 @@ static mut REQUEST_STATUS: u8 = 0xff;
 static mut DEVICE_BASE: usize = 0;
 static mut CAPACITY_SECTORS: u64 = 0;
 static mut LAST_USED_INDEX: u16 = 0;
+const DMA_DEVICE_ID: u32 = 1;
+static mut DMA_DOMAIN: DmaDomain = DmaDomain::new();
+static mut DMA_QUEUE_MAPPING: Option<DmaMapping> = None;
+static mut DMA_REQUEST_MAPPING: Option<DmaMapping> = None;
+static mut DMA_DATA_MAPPING: Option<DmaMapping> = None;
+static mut DMA_STATUS_MAPPING: Option<DmaMapping> = None;
+
+/// Check that the exact address range and access direction were granted to this device.
+unsafe fn dma_authorized(
+    mapping: Option<DmaMapping>,
+    address: u64,
+    length: usize,
+    access: DmaAccess,
+) -> bool {
+    let Some(mapping) = mapping else {
+        return false;
+    };
+    // SAFETY: this single-request driver is serialized by the kernel's IRQ-masked lock.
+    unsafe {
+        (&*addr_of!(DMA_DOMAIN))
+            .authorize(DMA_DEVICE_ID, mapping, address, length as u64, access)
+            .is_ok()
+    }
+}
 
 #[inline]
 fn mmio_read(base: usize, offset: usize) -> u32 {
@@ -181,6 +207,60 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
         if queue_address & (PAGE_SIZE as u64 - 1) != 0 {
             return Err(BlockError::QueueUnavailable);
         }
+        let request = addr_of_mut!(REQUEST);
+        let data = addr_of_mut!(DATA);
+        let status = addr_of_mut!(REQUEST_STATUS);
+        let domain = addr_of_mut!(DMA_DOMAIN);
+        (*domain).revoke_device(DMA_DEVICE_ID);
+        DMA_QUEUE_MAPPING = Some(
+            (*domain)
+                .map(
+                    DMA_DEVICE_ID,
+                    queue_address,
+                    core::mem::size_of::<LegacyQueue>() as u64,
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| BlockError::DmaViolation)?,
+        );
+        DMA_REQUEST_MAPPING = Some(
+            (*domain)
+                .map(
+                    DMA_DEVICE_ID,
+                    request as u64,
+                    core::mem::size_of::<BlockRequest>() as u64,
+                    DmaDirection::ToDevice,
+                )
+                .map_err(|_| BlockError::DmaViolation)?,
+        );
+        DMA_DATA_MAPPING = Some(
+            (*domain)
+                .map(
+                    DMA_DEVICE_ID,
+                    data as u64,
+                    SECTOR_BYTES as u64,
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| BlockError::DmaViolation)?,
+        );
+        DMA_STATUS_MAPPING = Some(
+            (*domain)
+                .map(DMA_DEVICE_ID, status as u64, 1, DmaDirection::FromDevice)
+                .map_err(|_| BlockError::DmaViolation)?,
+        );
+        if !dma_authorized(
+            DMA_QUEUE_MAPPING,
+            queue_address,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceRead,
+        ) || !dma_authorized(
+            DMA_QUEUE_MAPPING,
+            queue_address,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceWrite,
+        ) {
+            (*domain).revoke_device(DMA_DEVICE_ID);
+            return Err(BlockError::DmaViolation);
+        }
         mmio_write(base, REG_GUEST_PAGE_SIZE, PAGE_SIZE as u32);
         mmio_write(base, REG_QUEUE_NUM, QUEUE_SIZE as u32);
         mmio_write(base, REG_QUEUE_ALIGN, PAGE_SIZE as u32);
@@ -229,6 +309,30 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
         let request = addr_of_mut!(REQUEST);
         let data = addr_of_mut!(DATA) as *mut u8;
         let status = addr_of_mut!(REQUEST_STATUS);
+        if !dma_authorized(
+            DMA_QUEUE_MAPPING,
+            queue as u64,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceRead,
+        ) || !dma_authorized(
+            DMA_QUEUE_MAPPING,
+            queue as u64,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceWrite,
+        ) || !dma_authorized(
+            DMA_REQUEST_MAPPING,
+            request as u64,
+            core::mem::size_of::<BlockRequest>(),
+            DmaAccess::DeviceRead,
+        ) || !dma_authorized(
+            DMA_DATA_MAPPING,
+            data as u64,
+            SECTOR_BYTES,
+            DmaAccess::DeviceRead,
+        ) || !dma_authorized(DMA_STATUS_MAPPING, status as u64, 1, DmaAccess::DeviceWrite)
+        {
+            return Err(BlockError::DmaViolation);
+        }
         for (index, byte) in input.iter().enumerate() {
             write_volatile(data.add(index), *byte);
         }
@@ -304,6 +408,30 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
         let request = addr_of_mut!(REQUEST);
         let data = addr_of_mut!(DATA) as *mut u8;
         let status = addr_of_mut!(REQUEST_STATUS);
+        if !dma_authorized(
+            DMA_QUEUE_MAPPING,
+            queue as u64,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceRead,
+        ) || !dma_authorized(
+            DMA_QUEUE_MAPPING,
+            queue as u64,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceWrite,
+        ) || !dma_authorized(
+            DMA_REQUEST_MAPPING,
+            request as u64,
+            core::mem::size_of::<BlockRequest>(),
+            DmaAccess::DeviceRead,
+        ) || !dma_authorized(
+            DMA_DATA_MAPPING,
+            data as u64,
+            SECTOR_BYTES,
+            DmaAccess::DeviceWrite,
+        ) || !dma_authorized(DMA_STATUS_MAPPING, status as u64, 1, DmaAccess::DeviceWrite)
+        {
+            return Err(BlockError::DmaViolation);
+        }
 
         (*queue).descriptors[0] = Descriptor {
             address: request as u64,

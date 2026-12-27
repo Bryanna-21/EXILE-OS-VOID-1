@@ -19,7 +19,7 @@ use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
-use nebula_core::handles::{HandleTable, ObjectType, RIGHT_READ, RIGHT_WRITE};
+use nebula_core::handles::{HandleTable, ObjectType, RIGHT_CONTROL, RIGHT_READ, RIGHT_WRITE};
 use nebula_core::heap::KernelHeap;
 use nebula_core::interrupt::{
     DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
@@ -233,6 +233,68 @@ fn process_has_block_right(slot: usize, required: nebula_core::handles::Rights) 
             .authorize_object(pid, BLOCK_DEVICE_OBJECT_ID, ObjectType::Device, required)
             .is_ok()
     })
+}
+
+/// Stable per-process descriptor identity used only inside the kernel capability table.
+fn file_capability_object(slot: usize, fd: usize) -> Option<u32> {
+    if slot == 0 || slot >= MAX_THREADS {
+        return None;
+    }
+    let local = fd.checked_sub(nebula_core::fs::vfs::FIRST_FD)?;
+    if local >= nebula_core::fs::vfs::MAX_OPEN {
+        return None;
+    }
+    (slot as u32)
+        .checked_mul(nebula_core::fs::vfs::MAX_OPEN as u32)?
+        .checked_add(local as u32)?
+        .checked_add(1)
+}
+
+/// Install a non-transferable, process-owned file grant after the VFS accepts an open.
+fn grant_file_capability(slot: usize, fd: usize, flags: u32) -> bool {
+    let Some(object_id) = file_capability_object(slot, fd) else {
+        return false;
+    };
+    let mut rights = RIGHT_CONTROL;
+    match flags & 3 {
+        0 => rights |= RIGHT_READ,
+        1 => rights |= RIGHT_WRITE,
+        2 => rights |= RIGHT_READ | RIGHT_WRITE,
+        _ => return false,
+    }
+    locked(|| unsafe {
+        let pid = PROCESS_IDS[slot];
+        pid != 0
+            && handle_table()
+                .insert(pid, object_id, ObjectType::File, rights)
+                .is_ok()
+    })
+}
+
+/// Check a file descriptor's process-owned capability before touching user memory or VFS state.
+fn process_has_file_right(slot: usize, fd: usize, required: nebula_core::handles::Rights) -> bool {
+    let Some(object_id) = file_capability_object(slot, fd) else {
+        return false;
+    };
+    locked(|| unsafe {
+        let pid = PROCESS_IDS[slot];
+        pid != 0
+            && handle_table()
+                .authorize_object(pid, object_id, ObjectType::File, required)
+                .is_ok()
+    })
+}
+
+fn revoke_file_capability(slot: usize, fd: usize) {
+    let Some(object_id) = file_capability_object(slot, fd) else {
+        return;
+    };
+    locked(|| unsafe {
+        let pid = PROCESS_IDS[slot];
+        if pid != 0 {
+            handle_table().revoke_object(pid, object_id, ObjectType::File);
+        }
+    });
 }
 
 fn driver_registry() -> &'static mut DriverRegistry {
@@ -1057,6 +1119,13 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                     if driver_registry().begin_probe(handle).is_err() {
                         fatal("invalid VirtIO block driver probe transition");
                     }
+                    if driver_registry()
+                        .authorize_mmio(handle, found.base, device.size)
+                        .is_err()
+                    {
+                        let _ = driver_registry().fail_probe(handle);
+                        fatal("VirtIO block driver MMIO authorization failed");
+                    }
                     kprintln!(
                         "driver: {} bound to {:?} at {:#x}; probe started",
                         driver,
@@ -1553,6 +1622,92 @@ pub fn spawn_user(entry: usize, arg: usize, prio: u8) -> Option<usize> {
     spawn(entry, arg, prio, true)
 }
 
+fn ipc_channel_object(receiver_slot: usize) -> u32 {
+    0x8000_0000 | receiver_slot as u32
+}
+
+/// Grant each user process read access to its own inbox and only parent/child write endpoints.
+/// Caller holds the kernel lock; a failed grant rolls back every partial insertion.
+fn grant_ipc_channel_rights_locked(
+    parent_slot: usize,
+    child_slot: usize,
+    parent_pid: u64,
+    child_pid: u64,
+) -> bool {
+    if child_pid == 0 || child_slot == 0 || child_slot >= MAX_THREADS {
+        return false;
+    }
+    let child_channel = ipc_channel_object(child_slot);
+    if handle_table()
+        .insert(child_pid, child_channel, ObjectType::Channel, RIGHT_READ)
+        .is_err()
+    {
+        return false;
+    }
+    if parent_pid == 0 {
+        return true;
+    }
+    if parent_slot == 0 || parent_slot >= MAX_THREADS {
+        handle_table().revoke_all(child_pid);
+        return false;
+    }
+    let parent_channel = ipc_channel_object(parent_slot);
+    let parent_read_exists = handle_table()
+        .authorize_object(parent_pid, parent_channel, ObjectType::Channel, RIGHT_READ)
+        .is_ok();
+    let parent_read_added = if parent_read_exists {
+        false
+    } else if handle_table()
+        .insert(parent_pid, parent_channel, ObjectType::Channel, RIGHT_READ)
+        .is_ok()
+    {
+        true
+    } else {
+        handle_table().revoke_all(child_pid);
+        return false;
+    };
+    if handle_table()
+        .insert(parent_pid, child_channel, ObjectType::Channel, RIGHT_WRITE)
+        .is_err()
+    {
+        if parent_read_added {
+            handle_table().revoke_object(parent_pid, parent_channel, ObjectType::Channel);
+        }
+        handle_table().revoke_all(child_pid);
+        return false;
+    }
+    if handle_table()
+        .insert(child_pid, parent_channel, ObjectType::Channel, RIGHT_WRITE)
+        .is_err()
+    {
+        handle_table().revoke_object(parent_pid, child_channel, ObjectType::Channel);
+        if parent_read_added {
+            handle_table().revoke_object(parent_pid, parent_channel, ObjectType::Channel);
+        }
+        handle_table().revoke_all(child_pid);
+        return false;
+    }
+    true
+}
+
+/// Revoke every sender's grant to a process inbox before its slot can be reused.
+/// Caller holds the kernel lock.
+fn revoke_ipc_channel_locked(receiver_slot: usize) {
+    if receiver_slot == 0 || receiver_slot >= MAX_THREADS {
+        return;
+    }
+    let object_id = ipc_channel_object(receiver_slot);
+    // SAFETY: callers hold the IRQ-masked kernel lock while process identities are stable.
+    unsafe {
+        for owner in 1..MAX_THREADS {
+            let owner_pid = PROCESS_IDS[owner];
+            if owner_pid != 0 {
+                handle_table().revoke_object(owner_pid, object_id, ObjectType::Channel);
+            }
+        }
+    }
+}
+
 fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
     locked(|| {
         let stack = frames().alloc_contig(STACK_FRAMES)?;
@@ -1613,6 +1768,10 @@ fn spawn(entry: usize, arg: usize, prio: u8, user: bool) -> Option<usize> {
         } else {
             None
         };
+        if user && !grant_ipc_channel_rights_locked(parent, id, parent_pid, process_pid) {
+            rollback_spawn_locked(id, stack, process_pid, parent_pid);
+            return None;
+        }
         let len = STACK_FRAMES * PAGE as usize;
         // SAFETY: the stack run is owned by this new thread and is not yet scheduled.
         unsafe { core::ptr::write_bytes(stack as usize as *mut u8, 0, len) };
@@ -1644,6 +1803,7 @@ fn rollback_spawn_locked(slot: usize, kernel_stack: u64, pid: u64, parent_pid: u
     release_user_image_locked(slot);
     sched().threads[slot].state = ThreadState::Dead;
     if pid != 0 {
+        revoke_ipc_channel_locked(slot);
         if process_table()
             .transition(pid, ProcessState::Exited(-1))
             .is_err()
@@ -2823,6 +2983,7 @@ pub fn on_trap(f: *mut Frame, ev: Event, from_user: bool) -> *mut Frame {
                 OUTCOME[id].store(FAULTED | kind as u64, SeqCst);
                 close_vfs_owner(id);
                 locked(|| unsafe {
+                    revoke_ipc_channel_locked(id);
                     handle_table().revoke_all(PROCESS_IDS[id]);
                     IPC_WAITERS[id].clear();
                     CHILD_WAITERS[id].clear();
@@ -2872,6 +3033,7 @@ fn wait_child_locked(parent_slot: usize, pid: u64) -> Option<u64> {
                     if process_table().reap(parent_pid, pid).is_err() {
                         fatal("process registry refused child reap");
                     }
+                    revoke_ipc_channel_locked(child);
                     handle_table().revoke_all(pid);
                     sched().threads[child].state = ThreadState::Dead;
                     PROCESS_IDS[child] = 0;
@@ -2959,6 +3121,7 @@ pub fn reap_user_for_test(id: usize) -> bool {
             if pid == 0 || process_table().reap(parent, pid).is_err() {
                 return false;
             }
+            revoke_ipc_channel_locked(id);
             handle_table().revoke_all(pid);
             release_user_image_locked(id);
             sched().threads[id].state = ThreadState::Dead;
@@ -2988,6 +3151,17 @@ fn send_message(sender_slot: usize, destination_pid: u64, payload: &[u8]) -> boo
             }
             let related =
                 PARENT_IDS[destination] == sender_pid || PARENT_IDS[sender_slot] == destination_pid;
+            if handle_table()
+                .authorize_object(
+                    sender_pid,
+                    ipc_channel_object(destination),
+                    ObjectType::Channel,
+                    RIGHT_WRITE,
+                )
+                .is_err()
+            {
+                return false;
+            }
             let alive = matches!(
                 sched().threads[destination].state,
                 ThreadState::Ready
@@ -3011,6 +3185,19 @@ fn receive_message_or_block(
     frame: *mut Frame,
 ) -> Result<Option<nebula_core::ipc::Message>, ()> {
     locked(|| unsafe {
+        let receiver_pid = PROCESS_IDS[slot];
+        if receiver_pid == 0
+            || handle_table()
+                .authorize_object(
+                    receiver_pid,
+                    ipc_channel_object(slot),
+                    ObjectType::Channel,
+                    RIGHT_READ,
+                )
+                .is_err()
+        {
+            return Err(());
+        }
         if let Some(message) = IPC_QUEUES[slot].dequeue() {
             return Ok(Some(message));
         }
@@ -3302,10 +3489,16 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let opened = with_nebula_vfs(|filesystem| filesystem.open(slot, path, a1 as u32));
-        fr.set_ret(match opened {
-            Some(Ok(fd)) => fd as u64,
-            _ => ERR,
-        });
+        let Some(Ok(fd)) = opened else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        if grant_file_capability(slot, fd, a1 as u32) {
+            fr.set_ret(fd as u64);
+        } else {
+            let _ = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
+            fr.set_ret(ERR);
+        }
         return f;
     }
     if n == SYS_FILE_READ || n == SYS_FILE_WRITE {
@@ -3318,6 +3511,15 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         };
+        let required = if n == SYS_FILE_READ {
+            RIGHT_READ
+        } else {
+            RIGHT_WRITE
+        };
+        if !process_has_file_right(slot, fd, required) {
+            fr.set_ret(ERR);
+            return f;
+        }
         let readable = readable_user_ranges(slot);
         let mut request = UserFileIo {
             buffer: 0,
@@ -3379,6 +3581,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         };
+        if !process_has_file_right(slot, fd, RIGHT_CONTROL) {
+            fr.set_ret(ERR);
+            return f;
+        }
         let result = with_nebula_vfs(|filesystem| filesystem.seek(slot, fd, a1 as u32));
         fr.set_ret(match result {
             Some(Ok(offset)) => offset as u64,
@@ -3396,7 +3602,13 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         };
+        if !process_has_file_right(slot, fd, RIGHT_CONTROL) {
+            fr.set_ret(ERR);
+            return f;
+        }
         let result = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
+        // VFS close releases the descriptor before syncing; revoke even if the sync reports I/O failure.
+        revoke_file_capability(slot, fd);
         fr.set_ret(match result {
             Some(Ok(())) => 0,
             _ => ERR,
@@ -3413,6 +3625,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         };
+        if !process_has_file_right(slot, fd, RIGHT_READ) {
+            fr.set_ret(ERR);
+            return f;
+        }
         let writable = writable_user_ranges(slot);
         if !user_buffer_valid(
             slot,
@@ -3550,6 +3766,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 OUTCOME[s.current].store(EXITED | (a0 & 0xffff_ffff), SeqCst);
                 close_vfs_owner(s.current);
                 locked(|| unsafe {
+                    revoke_ipc_channel_locked(s.current);
                     handle_table().revoke_all(PROCESS_IDS[s.current]);
                     IPC_WAITERS[s.current].clear();
                     CHILD_WAITERS[s.current].clear();

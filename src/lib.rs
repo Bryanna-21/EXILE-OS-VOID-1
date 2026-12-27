@@ -7,6 +7,7 @@ pub mod address_space_a32;
 #[cfg(target_arch = "aarch64")]
 pub mod address_space_a64;
 pub mod boot;
+pub mod dma;
 pub mod drivers;
 pub mod elf;
 pub mod error;
