@@ -227,7 +227,10 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
                 (index * size) as u64,
                 &mut entry[..size],
             )?;
-            if entry[..16].iter().all(|byte| *byte == 0) {
+            // GPT marks an unused entry by zeroing the entire entry, not
+            // merely its type GUID. Nonzero metadata with a zero type GUID
+            // is malformed and must remain visible to the audit.
+            if entry[..size].iter().all(|byte| *byte == 0) {
                 continue;
             }
             used = used.saturating_add(1);
@@ -253,11 +256,8 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
                 unique_guids[index].copy_from_slice(&entry[16..32]);
                 unique_guid_valid[index] = true;
             }
-            let attributes = u64::from_le_bytes(
-                entry[48..56]
-                    .try_into()
-                    .map_err(|_| KernelError::Corrupt)?,
-            );
+            let attributes =
+                u64::from_le_bytes(entry[48..56].try_into().map_err(|_| KernelError::Corrupt)?);
             if attributes & 0x0000_ffff_ffff_fff8 != 0 {
                 reserved_attributes = reserved_attributes.saturating_add(1);
             }
