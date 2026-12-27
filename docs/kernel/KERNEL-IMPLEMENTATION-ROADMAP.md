@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-**Verified main base for this programme:** `e92007243ea143f8804031dc5786e9347876302a`  
-**Current implementation branch:** `kernel/k3-deadline-timer-integration`
+**Verified K7-integrated main base:** `276272860892f47d56ee8f4d87fc093543437a49`  
+**Current K8 qualification branch:** `kernel/k8-persistent-volume-qualification`
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -49,7 +49,7 @@ See K5-SYSCALL-AND-KERNEL-ABI.md.
 
 ## K6 — Driver framework and devices (partially implemented)
 
-PL011, GICv2, architectural timer and VirtIO block sector reads/writes are used on QEMU virt. A bounded generic driver registry now provides vendor/device matching, generation-tagged device handles, MMIO/IRQ resource claims and lifecycle transitions; the live VirtIO block device is bound and activated through it. PR #28 added the block-storage contract, RAM disk, NebulaFS v1 and fixed-capacity VFS descriptor foundation, but no persistent root filesystem is mounted or exposed through file syscalls. VirtIO block I/O remains a serialized polling single-request queue with static identity-mapped DMA buffers. Network, GPU and input are discovery-only. Interrupt-driven request queues, explicit DMA mapping/bounce buffers, filesystem syscall integration, network packet I/O and display/input delivery remain outstanding.
+PL011, GICv2, architectural timer and VirtIO block sector reads/writes are used on QEMU virt. The bounded driver registry provides vendor/device matching, generation-tagged device handles, MMIO/IRQ resource claims and lifecycle transitions; the live VirtIO block device is bound and activated through it. The kernel mounts validated NebulaFS v1 or FAT32 media through `NebulaVfs` and exposes file open/read/write/seek/close/directory syscalls to Zig userspace. K8 adds reboot and cross-architecture persistence qualification for both filesystems. VirtIO block I/O remains a serialized polling single-request queue; the transport does not negotiate a flush barrier. Network, GPU and input are discovery-only. Interrupt-driven request queues, operational network packet I/O, hardware-backed display/input delivery and physical-device drivers remain outstanding.
 
 See K6-DRIVER-FRAMEWORK.md.
 
@@ -59,9 +59,11 @@ ELF W^X checks, page-kind permissions, private address spaces and stack guards, 
 
 See K7-SECURITY-AND-ISOLATION.md.
 
-## K8 — Integration and qualification (not complete)
+## K8 — Integration and qualification (partially implemented)
 
-Host, Quality, ARM/QEMU and Zig userspace workflows passed on K3 implementation commit `7b9fd6145f3fb4d739ae49359919ddaee804ee15`. The QEMU matrix passed 15/15 configurations with 48/48 self-tests in each. Full-system network, display, input, broader process/thread/IPC stress, physical-device qualification and release qualification are not complete. No production-readiness claim is made.
+K8 now exercises real user-mode file syscalls on retained NebulaFS v1 and FAT32 disk images. Each format is tested through an AArch64 first boot, AArch64 reboot, ARMv7-A cross-architecture mount, and ARMv7-A reboot; every later boot verifies the exact file payload rather than rewriting it. QEMU disk images and per-boot serial logs are retained as CI artifacts. The kernel self-test also repeats 16 parent/child IPC process lifecycles and checks frame reclamation. The existing 15-configuration QEMU acceptance matrix remains required.
+
+Operational network TX/RX, GPU presentation, input delivery, kernel-backed service supervision, a complete general capability syscall family, comprehensive stress/fault-injection, device recovery, physical-device qualification and release qualification remain outstanding. K8 is not complete and no production-readiness claim is made.
 
 See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 
@@ -69,4 +71,4 @@ See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 
 Latest K3 validation on `7b9fd6145f3fb4d739ae49359919ddaee804ee15`: Host checks **51538085532**, Quality **51538085684**, ARM build/QEMU **51538085523**, and Zig userspace U1 **51538085529** all passed. Every subsequent code milestone must also pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
 
-K4 is the next kernel milestone. Keep K2/K3 contracts compatible, validate K4 before widening K5/K6 integration, and do not enable SMP. Do not merge without explicit user authorization. Preserve the existing U-series/R-series work and report only tested functionality.
+K8 integration and qualification is the active milestone after K7. Keep ABI v1 and the established AArch64/ARMv7-A boot contracts compatible; do not enable SMP or claim physical-device readiness from QEMU. Do not merge without explicit user authorization. Preserve the existing U-series/R-series work and report only tested functionality.
