@@ -4581,7 +4581,7 @@ mod tests {
 
         let table = crate::partition::PartitionTable::discover(&mut disk).unwrap();
         assert_eq!(table.len(), 1);
-        let mut view = table.open(disk, 0).unwrap();
+        let view = table.open(disk, 0).unwrap();
         let mut fs = Fat32::mount(view).unwrap();
         let audit = fs.audit_boot_sector().unwrap();
         assert!(audit.hidden_sector_count_matches);
