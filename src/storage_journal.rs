@@ -2,7 +2,7 @@
 //!
 //! The journal is explicit and is not automatically attached to FAT32 or VFS.
 //! It requires a device whose flush operation provides a real persistence barrier.
-use crate::drivers::storage::{BlockDevice, FlushableBlockDevice, SECTOR};
+use crate::drivers::storage::{FlushableBlockDevice, SECTOR};
 use crate::error::{KernelError, Result};
 
 const MAGIC: &[u8; 8] = b"NEBJRNL1";
@@ -340,7 +340,7 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drivers::storage::{FlushableBlockDevice, RamDisk};
+    use crate::drivers::storage::{BlockDevice, FlushableBlockDevice, RamDisk};
 
     #[test]
     fn commit_writes_all_targets_and_leaves_clean_generation() {
