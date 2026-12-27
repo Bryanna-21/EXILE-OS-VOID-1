@@ -409,3 +409,18 @@ FAT32 superfloppies are reported as not partitioned; their sector zero is the
 volume boot record and is not interpreted as an MBR. For partitioned volumes,
 the audit rereads sector zero but does not remount, change cached geometry,
 write to the device, or repair partition metadata. Device read errors propagate.
+
+
+### K6.35 — bounded MBR extended-partition audit
+
+K6.35 extends the explicit read-only partition-table audit to walk MBR
+extended-partition chains. It validates each EBR signature, the logical
+partition extent relative to its EBR, and the next-EBR link relative to the
+extended-partition base. The report counts extended containers, valid logical
+partitions, invalid EBR sectors, detected chain loops, bounded-chain
+truncations, and overlaps between logical partition extents.
+
+Traversal uses fixed-size stack storage and a maximum of 16 EBR sectors per
+extended container. Every EBR and logical extent must remain inside its
+containing extended partition and the block device. The audit does not parse
+GPT, mount logical partitions, change mount selection, or modify media.

@@ -13,6 +13,7 @@ use crate::fs::vfs::{DirEntry, FileSystem, MAX_NAME, Node};
 
 const MBR_SIGNATURE: [u8; 2] = [0x55, 0xaa];
 const FAT32_TYPES: [u8; 2] = [0x0b, 0x0c];
+const EXTENDED_MBR_TYPES: [u8; 3] = [0x05, 0x0f, 0x85];
 const ATTR_READ_ONLY: u8 = 0x01;
 const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_VOLUME_ID: u8 = 0x08;
@@ -200,6 +201,12 @@ pub struct FatPartitionTableAuditReport {
     pub invalid_extents: u8,
     pub overlapping_partition_pairs: u8,
     pub matching_volume_entries: u8,
+    pub extended_partition_entries: u8,
+    pub logical_partition_entries: u8,
+    pub invalid_ebr_sectors: u8,
+    pub ebr_chain_loops: u8,
+    pub ebr_chain_truncations: u8,
+    pub overlapping_logical_partition_pairs: u8,
     /// Zero-based MBR partition-table slot.
     pub mounted_partition_entry: Option<u8>,
     pub mounted_partition_type: Option<u8>,
@@ -489,6 +496,12 @@ impl<D: BlockDevice> Fat32<D> {
                 invalid_extents: 0,
                 overlapping_partition_pairs: 0,
                 matching_volume_entries: 0,
+                extended_partition_entries: 0,
+                logical_partition_entries: 0,
+                invalid_ebr_sectors: 0,
+                ebr_chain_loops: 0,
+                ebr_chain_truncations: 0,
+                overlapping_logical_partition_pairs: 0,
                 mounted_partition_entry: None,
                 mounted_partition_type: None,
                 mounted_volume_entry_matches: None,
@@ -509,6 +522,12 @@ impl<D: BlockDevice> Fat32<D> {
             invalid_extents: 0,
             overlapping_partition_pairs: 0,
             matching_volume_entries: 0,
+            extended_partition_entries: 0,
+            logical_partition_entries: 0,
+            invalid_ebr_sectors: 0,
+            ebr_chain_loops: 0,
+            ebr_chain_truncations: 0,
+            overlapping_logical_partition_pairs: 0,
             mounted_partition_entry: None,
             mounted_partition_type: None,
             mounted_volume_entry_matches: Some(false),
@@ -574,6 +593,157 @@ impl<D: BlockDevice> Fat32<D> {
                 }
             }
         }
+        // Walk each primary extended partition using a fixed EBR budget.
+        // EBR links are relative to the extended-partition base; logical data
+        // extents are relative to the current EBR sector.
+        let mut logical_starts = [0u64; 64];
+        let mut logical_ends = [0u64; 64];
+        let mut logical_valid = [false; 64];
+        let mut logical_count = 0usize;
+        for primary in 0..4 {
+            if !valid_extents[primary] || !EXTENDED_MBR_TYPES.contains(&mbr[446 + primary * 16 + 4])
+            {
+                continue;
+            }
+            report.extended_partition_entries = report.extended_partition_entries.saturating_add(1);
+            let extended_start = starts[primary];
+            let extended_end = ends[primary];
+            let mut current_ebr = extended_start;
+            let mut visited = [0u64; 16];
+            for (visited_count, hop) in (0..16).enumerate() {
+                if current_ebr < extended_start || current_ebr >= extended_end {
+                    report.invalid_ebr_sectors = report.invalid_ebr_sectors.saturating_add(1);
+                    break;
+                }
+                if visited[..visited_count].contains(&current_ebr) {
+                    report.ebr_chain_loops = report.ebr_chain_loops.saturating_add(1);
+                    break;
+                }
+                visited[visited_count] = current_ebr;
+
+                let mut ebr = [0u8; SECTOR];
+                self.device.read(current_ebr, &mut ebr)?;
+                if ebr[510..512] != MBR_SIGNATURE {
+                    report.invalid_ebr_sectors = report.invalid_ebr_sectors.saturating_add(1);
+                    break;
+                }
+
+                let first = 446usize;
+                let logical_status = ebr[first];
+                let logical_type = ebr[first + 4];
+                let logical_relative = u64::from(u32::from_le_bytes(
+                    ebr[first + 8..first + 12]
+                        .try_into()
+                        .map_err(|_| KernelError::Corrupt)?,
+                ));
+                let logical_sectors = u64::from(u32::from_le_bytes(
+                    ebr[first + 12..first + 16]
+                        .try_into()
+                        .map_err(|_| KernelError::Corrupt)?,
+                ));
+                let logical_nonempty = logical_status != 0
+                    || logical_type != 0
+                    || logical_relative != 0
+                    || logical_sectors != 0;
+                if logical_nonempty {
+                    if logical_status != 0 && logical_status != 0x80 {
+                        report.invalid_boot_indicators =
+                            report.invalid_boot_indicators.saturating_add(1);
+                    }
+                    let logical_start = current_ebr.checked_add(logical_relative);
+                    let logical_end =
+                        logical_start.and_then(|start| start.checked_add(logical_sectors));
+                    let valid = match (logical_start, logical_end) {
+                        (Some(start), Some(end)) => {
+                            logical_type != 0
+                                && !EXTENDED_MBR_TYPES.contains(&logical_type)
+                                && logical_relative != 0
+                                && logical_sectors != 0
+                                && start > current_ebr
+                                && start < end
+                                && end <= extended_end
+                                && end <= self.device.sector_count()
+                        }
+                        _ => false,
+                    };
+                    if valid {
+                        let start = logical_start.ok_or(KernelError::Corrupt)?;
+                        let end = logical_end.ok_or(KernelError::Corrupt)?;
+                        if logical_count < logical_starts.len() {
+                            logical_starts[logical_count] = start;
+                            logical_ends[logical_count] = end;
+                            logical_valid[logical_count] = true;
+                            logical_count += 1;
+                            report.logical_partition_entries =
+                                report.logical_partition_entries.saturating_add(1);
+                        }
+                    } else {
+                        report.invalid_extents = report.invalid_extents.saturating_add(1);
+                    }
+                }
+
+                let link = 462usize;
+                let link_status = ebr[link];
+                let link_type = ebr[link + 4];
+                let link_relative = u64::from(u32::from_le_bytes(
+                    ebr[link + 8..link + 12]
+                        .try_into()
+                        .map_err(|_| KernelError::Corrupt)?,
+                ));
+                let link_sectors = u64::from(u32::from_le_bytes(
+                    ebr[link + 12..link + 16]
+                        .try_into()
+                        .map_err(|_| KernelError::Corrupt)?,
+                ));
+                let link_nonempty =
+                    link_status != 0 || link_type != 0 || link_relative != 0 || link_sectors != 0;
+                if !link_nonempty {
+                    break;
+                }
+                if link_status != 0 && link_status != 0x80 {
+                    report.invalid_boot_indicators =
+                        report.invalid_boot_indicators.saturating_add(1);
+                }
+                let next_ebr = extended_start.checked_add(link_relative);
+                let next_end = next_ebr.and_then(|start| start.checked_add(link_sectors));
+                let valid_link = match (next_ebr, next_end) {
+                    (Some(start), Some(end)) => {
+                        EXTENDED_MBR_TYPES.contains(&link_type)
+                            && link_relative != 0
+                            && link_sectors != 0
+                            && start >= extended_start
+                            && start < end
+                            && end <= extended_end
+                            && end <= self.device.sector_count()
+                    }
+                    _ => false,
+                };
+                if !valid_link {
+                    report.invalid_extents = report.invalid_extents.saturating_add(1);
+                    break;
+                }
+                current_ebr = next_ebr.ok_or(KernelError::Corrupt)?;
+                if hop == 15 {
+                    report.ebr_chain_truncations = report.ebr_chain_truncations.saturating_add(1);
+                }
+            }
+        }
+
+        for left in 0..logical_count {
+            if !logical_valid[left] {
+                continue;
+            }
+            for right in (left + 1)..logical_count {
+                if logical_valid[right]
+                    && logical_starts[left] < logical_ends[right]
+                    && logical_starts[right] < logical_ends[left]
+                {
+                    report.overlapping_logical_partition_pairs =
+                        report.overlapping_logical_partition_pairs.saturating_add(1);
+                }
+            }
+        }
+
         report.mounted_volume_entry_matches =
             Some(signature_valid && report.matching_volume_entries == 1);
         Ok(report)
@@ -3035,6 +3205,28 @@ mod tests {
         MemDisk { sectors }
     }
 
+    fn extended_partition_fixture() -> (MemDisk, u64) {
+        let mut disk = partitioned_fixture();
+        let extended_start = disk.sectors.len() as u64 + 4;
+        let extended_sectors = 40u64;
+        disk.sectors
+            .resize((extended_start + extended_sectors) as usize, [0u8; SECTOR]);
+        let entry = 446 + 16;
+        disk.sectors[0][entry + 4] = 0x0f;
+        disk.sectors[0][entry + 8..entry + 12]
+            .copy_from_slice(&(extended_start as u32).to_le_bytes());
+        disk.sectors[0][entry + 12..entry + 16]
+            .copy_from_slice(&(extended_sectors as u32).to_le_bytes());
+        disk.sectors[extended_start as usize][510..512].copy_from_slice(&MBR_SIGNATURE);
+        let logical = 446;
+        disk.sectors[extended_start as usize][logical + 4] = 0x0c;
+        disk.sectors[extended_start as usize][logical + 8..logical + 12]
+            .copy_from_slice(&1u32.to_le_bytes());
+        disk.sectors[extended_start as usize][logical + 12..logical + 16]
+            .copy_from_slice(&4u32.to_le_bytes());
+        (disk, extended_start)
+    }
+
     fn enable_fsinfo(disk: &mut MemDisk, free_count: u32, next_free: u32) {
         disk.sectors[0][48..50].copy_from_slice(&1u16.to_le_bytes());
         let info = &mut disk.sectors[1];
@@ -3924,6 +4116,67 @@ mod tests {
         assert_eq!(report.overlapping_partition_pairs, 0);
         assert_eq!(report.mounted_volume_entry_matches, Some(true));
         assert_eq!(fs.device.sectors[0], before);
+    }
+
+    #[test]
+    fn partition_table_audit_walks_extended_partition_without_writing() {
+        let (disk, _) = extended_partition_fixture();
+        let before = disk.sectors.clone();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.extended_partition_entries, 1);
+        assert_eq!(report.logical_partition_entries, 1);
+        assert_eq!(report.invalid_ebr_sectors, 0);
+        assert_eq!(report.ebr_chain_loops, 0);
+        assert_eq!(report.ebr_chain_truncations, 0);
+        assert_eq!(report.overlapping_logical_partition_pairs, 0);
+        assert_eq!(report.mounted_volume_entry_matches, Some(true));
+        assert_eq!(fs.device.sectors, before);
+    }
+
+    #[test]
+    fn partition_table_audit_detects_ebr_chain_loop() {
+        let (mut disk, extended_start) = extended_partition_fixture();
+        let first_link = 446 + 16;
+        disk.sectors[extended_start as usize][first_link + 4] = 0x0f;
+        disk.sectors[extended_start as usize][first_link + 8..first_link + 12]
+            .copy_from_slice(&5u32.to_le_bytes());
+        disk.sectors[extended_start as usize][first_link + 12..first_link + 16]
+            .copy_from_slice(&30u32.to_le_bytes());
+        let second_ebr = extended_start + 5;
+        disk.sectors[second_ebr as usize][510..512].copy_from_slice(&MBR_SIGNATURE);
+        disk.sectors[second_ebr as usize][first_link + 4] = 0x0f;
+        disk.sectors[second_ebr as usize][first_link + 8..first_link + 12]
+            .copy_from_slice(&5u32.to_le_bytes());
+        disk.sectors[second_ebr as usize][first_link + 12..first_link + 16]
+            .copy_from_slice(&30u32.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.logical_partition_entries, 1);
+        assert_eq!(report.ebr_chain_loops, 1);
+    }
+
+    #[test]
+    fn partition_table_audit_reports_invalid_ebr_signature() {
+        let (mut disk, extended_start) = extended_partition_fixture();
+        disk.sectors[extended_start as usize][510..512].fill(0);
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.extended_partition_entries, 1);
+        assert_eq!(report.logical_partition_entries, 0);
+        assert_eq!(report.invalid_ebr_sectors, 1);
+    }
+
+    #[test]
+    fn partition_table_audit_rejects_logical_extent_outside_container() {
+        let (mut disk, extended_start) = extended_partition_fixture();
+        let logical = 446;
+        disk.sectors[extended_start as usize][logical + 12..logical + 16]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.logical_partition_entries, 0);
+        assert_eq!(report.invalid_extents, 1);
     }
 
     #[test]

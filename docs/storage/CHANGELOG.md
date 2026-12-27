@@ -209,3 +209,12 @@ overlapping primary entries, and confirms whether exactly one FAT32 entry
 still matches the mounted volume. Superfloppies are identified separately so
 their volume boot record is never misinterpreted as an MBR. No mount-time
 behavior, cached geometry, partition metadata, or media writes are changed.
+
+
+## 2026-12-27 — K6.35
+
+Extended the explicit read-only MBR partition audit with bounded EBR-chain
+traversal. It validates EBR signatures, logical partition extents, and links
+relative to the extended-partition base; reports malformed EBRs, loops,
+truncation at the fixed traversal budget, and logical-extent overlaps. Uses
+fixed-size storage, performs no writes, and does not alter mount behavior.
