@@ -57,3 +57,12 @@
 ## Acceptance decision
 
 The storage stack has substantial tested functionality, but the evidence does **not** justify calling it fully production-ready for physical mobile devices. Merge should wait until all required GitHub workflows pass on the exact final consolidated PR head and the limitations above are accepted. Physical hardware validation, durability semantics, journaling/recovery, and broader device support remain separate engineering work.
+
+## Final consolidated PR validation
+
+- Exact final PR head: `baa95714af6354c0a1e5db2aeeaec3db03be31cc`.
+- Host checks — success, run `52125672335` (formatting, Rust host tests, Clippy).
+- Quality — success, run `52125672317` (Zig formatting/tests and Rust host tests).
+- Zig userspace U1 — success, run `52125672340` (AArch64 and ARMv7 userspace builds, ABI checks, storage/VFS and integration tests).
+- ARM build and QEMU boot — success, run `52125672346` (AArch64 and ARMv7 builds/boots, NebulaFS syscall exercise, FAT32 create/truncate/file syscall exercise, and QEMU acceptance matrix).
+- All four required workflow groups completed successfully on the same exact final PR head. The PR remains open for maintainer review; it has not been merged.
