@@ -25,6 +25,7 @@ pub struct GptAuditReport {
     pub entry_count: u32,
     pub entry_size: u32,
     pub entry_array_bounds_valid: bool,
+    pub primary_entry_array_before_usable_range: bool,
     pub entry_array_crc_valid: Option<bool>,
     pub used_entries: u32,
     pub invalid_partition_entries: u32,
@@ -34,12 +35,14 @@ pub struct GptAuditReport {
     pub entries_with_reserved_attributes: u32,
     pub entries_with_invalid_names: u32,
     pub overlapping_partition_pairs: u32,
+    pub backup_header_at_last_lba: Option<bool>,
     pub backup_header_signature_valid: Option<bool>,
     pub backup_header_crc_valid: Option<bool>,
     pub backup_revision_supported: Option<bool>,
     pub backup_reserved_field_zero: Option<bool>,
     pub backup_header_reciprocal: Option<bool>,
     pub backup_entry_array_bounds_valid: Option<bool>,
+    pub backup_entry_array_adjacent_to_header: Option<bool>,
     pub backup_entry_array_crc_valid: Option<bool>,
     pub backup_entry_array_matches_primary: Option<bool>,
 }
@@ -222,6 +225,8 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
     let array_end = array_sectors.and_then(|count| entries_lba.checked_add(count));
     let array_bounds = entries_shape_valid
         && matches!((array_bytes, array_end), (Some(bytes), Some(end)) if bytes != 0 && entries_lba >= 2 && end <= sectors && (backup_valid && end <= backup));
+    let primary_entry_array_before_usable_range =
+        array_bounds && matches!(array_end, Some(end) if end <= first_usable);
     let array_crc = if array_bounds {
         let bytes = array_bytes.ok_or(KernelError::Corrupt)?;
         let mut crc = !0u32;
@@ -335,6 +340,7 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         backup_reserved_zero,
         reciprocal,
         backup_array_bounds,
+        backup_array_adjacent,
         backup_array_crc,
         backup_array_matches,
     ) = if backup_valid {
@@ -414,6 +420,8 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
             && backup_entry_size == entry_size
             && entries_shape_valid
             && matches!((backup_bytes, backup_end), (Some(bytes), Some(end)) if bytes != 0 && backup_entries_lba > last_usable && end <= backup);
+        let backup_array_adjacent =
+            backup_array_bounds && matches!(backup_end, Some(end) if end == backup);
         let (backup_array_crc, backup_array_matches) = if backup_array_bounds && array_bounds {
             let bytes = backup_bytes.ok_or(KernelError::Corrupt)?;
             let mut crc = !0u32;
@@ -452,11 +460,12 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
             Some(backup_reserved_zero),
             Some(reciprocal),
             Some(backup_array_bounds),
+            Some(backup_array_adjacent),
             backup_array_crc,
             backup_array_matches,
         )
     } else {
-        (None, None, None, None, None, None, None, None)
+        (None, None, None, None, None, None, None, None, None)
     };
 
     Ok(GptAuditReport {
@@ -476,6 +485,7 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         entry_count,
         entry_size,
         entry_array_bounds_valid: array_bounds,
+        primary_entry_array_before_usable_range,
         entry_array_crc_valid: array_crc,
         used_entries: used,
         invalid_partition_entries: invalid,
@@ -485,12 +495,14 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         entries_with_reserved_attributes: reserved_attributes,
         entries_with_invalid_names: invalid_names,
         overlapping_partition_pairs: overlaps,
+        backup_header_at_last_lba: backup_valid.then_some(backup == sectors - 1),
         backup_header_signature_valid: backup_signature,
         backup_header_crc_valid: backup_crc,
         backup_revision_supported: backup_revision,
         backup_reserved_field_zero: backup_reserved_zero,
         backup_header_reciprocal: reciprocal,
         backup_entry_array_bounds_valid: backup_array_bounds,
+        backup_entry_array_adjacent_to_header: backup_array_adjacent,
         backup_entry_array_crc_valid: backup_array_crc,
         backup_entry_array_matches_primary: backup_array_matches,
     })
@@ -598,6 +610,9 @@ mod tests {
         assert!(report.protective_mbr_entry_valid);
         assert_eq!(report.protective_mbr_hybrid_entry_count, 0);
         assert!(report.entry_array_bounds_valid);
+        assert!(report.primary_entry_array_before_usable_range);
+        assert_eq!(report.backup_header_at_last_lba, Some(true));
+        assert_eq!(report.backup_entry_array_adjacent_to_header, Some(true));
         assert_eq!(report.entry_array_crc_valid, Some(true));
         assert_eq!(report.used_entries, 1);
         assert_eq!(report.invalid_partition_entries, 0);
@@ -678,6 +693,25 @@ mod tests {
         assert_eq!(report.backup_entry_array_bounds_valid, Some(true));
         assert_eq!(report.backup_entry_array_crc_valid, Some(false));
         assert_eq!(report.backup_entry_array_matches_primary, Some(false));
+    }
+
+    #[test]
+    fn gpt_audit_reports_primary_array_overlapping_usable_range() {
+        let mut disk = fixture();
+        put64(&mut disk.sectors[1], 72, 40);
+        seal_header(&mut disk.sectors[1]);
+        let report = audit(&mut disk).unwrap();
+        assert!(report.entry_array_bounds_valid);
+        assert!(!report.primary_entry_array_before_usable_range);
+    }
+
+    #[test]
+    fn gpt_audit_reports_backup_header_not_at_final_lba() {
+        let mut disk = fixture();
+        put64(&mut disk.sectors[1], 32, 126);
+        seal_header(&mut disk.sectors[1]);
+        let report = audit(&mut disk).unwrap();
+        assert_eq!(report.backup_header_at_last_lba, Some(false));
     }
 
     #[test]

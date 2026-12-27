@@ -243,3 +243,13 @@ Extended the read-only GPT audit to validate the primary and backup header revis
 ### K6.40 — protective MBR audit for GPT disks
 
 K6.40 extends the explicit GPT audit to inspect sector zero as a protective MBR. It reports the MBR signature, count of 0xEE entries, whether the single protective entry has a clear boot indicator and the expected LBA-1 start and device-bounded size, and the number of additional non-empty hybrid entries. The check is separate from the FAT32-mounted-volume MBR/EBR audit. It is read-only, does not change partition selection, and does not repair legacy partition metadata.
+
+
+## 2026-12-27 — K6.41
+
+Extended the explicit GPT audit with primary partition-entry-array placement relative to the usable-LBA range, backup-header placement at the final device LBA, and backup-array adjacency to its header. These checks distinguish bounded/in-range metadata from metadata placed in a structurally invalid region. The audit remains read-only and does not repair, select, or mount partitions.
+
+
+## 2026-12-27 — Consolidated partition discovery
+
+Added an explicit, bounded MBR/EBR/GPT partition discovery API and partition-relative block-device view. MBR primary entries and bounded EBR chains are checked against device and container bounds; GPT discovery requires the full primary/backup audit, consistent protective MBR, valid entry metadata, and non-overlapping extents. The new view translates relative sector I/O and rejects requests outside the selected partition. Discovery is read-only and does not alter boot-time mount selection.

@@ -1,32 +1,43 @@
-# Storage ABI and Kernel Integration Requirements
+# Storage ABI and Kernel Integration
 
-## Existing syscall ABI
+## Current kernel storage ABI
 
-The Rust kernel in src/kernel.rs currently defines:
+The Rust kernel and `zig/user/abi.zig` share ABI version 1. The constants are checked by the Zig ABI tests and `scripts/check-user-abi.py`.
 
-| Number | Name | Implemented behavior |
-|---:|---|---|
-| 1 | SYS_YIELD | Cooperative yield |
-| 2 | SYS_SLEEP | Sleep for kernel ticks |
-| 3 | SYS_EXIT | Exit current task |
-| 4 | SYS_TICKS | Read scheduler ticks |
-| 5 | SYS_WRITE | Bounded UART text output |
+| Number | Name | Arguments | Implemented behavior |
+|---:|---|---|---|
+| 13 | `SYS_BLOCK_READ_SECTOR` | `a0 = sector LBA`, `a1 = writable user buffer` | Reads one 512-byte sector; requires the process's block-device read right. |
+| 14 | `SYS_BLOCK_WRITE_SECTOR` | `a0 = sector LBA`, `a1 = readable user buffer` | Writes one 512-byte sector; requires the process's block-device write right. |
+| 16 | `SYS_FILE_OPEN` | `a0 = NUL-terminated path`, `a1 = open flags` | Returns a process-owned descriptor. |
+| 17 | `SYS_FILE_READ` | `a0 = fd`, `a1 = UserFileIo { buffer, length }` | Reads through a kernel-owned bounded staging buffer. |
+| 18 | `SYS_FILE_WRITE` | `a0 = fd`, `a1 = UserFileIo { buffer, length }` | Copies user data into a kernel-owned bounded staging buffer before writing. |
+| 19 | `SYS_FILE_SEEK` | `a0 = fd`, `a1 = absolute byte offset` | Seeks within the current file size. |
+| 20 | `SYS_FILE_CLOSE` | `a0 = fd` | Closes a descriptor owned by the calling process. |
+| 21 | `SYS_FILE_READ_DIR` | `a0 = fd`, `a1 = writable UserDirectoryEntry pointer` | Returns one directory entry, 0 at end, or the error sentinel. |
 
-There are no storage or filesystem syscall numbers in the kernel or Zig ABI. No Zig storage code may invent syscall numbers or claim that file operations are available to userspace.
+The file I/O request is a 16-byte C-layout structure containing a 64-bit user buffer address and 64-bit length. Directory entries are 32-byte C-layout records containing a 24-byte name buffer, name length, reserved bytes, and file size. Current kernel file transfers are bounded by the filesystem's 2 KiB maximum transfer buffer; paths are bounded to 128 bytes and names to 24 bytes.
 
-## Required kernel-side work before user integration
+The kernel also implements process, IPC, mapping, scheduling and UART syscalls. `SYS_ABI_VERSION = 0` reports ABI version 1. `SYS_SLEEP_REPORT = 15` is an internal timing/test syscall.
 
-A coordinated kernel track must design and implement, with architecture-specific trap-frame support and tests:
+## Security and ownership
 
-1. Device discovery and driver ownership, including FDT parsing of storage controller nodes and their address, interrupt, and DMA resources.
-2. A real block-device driver for a selected supported controller/platform, with safe MMIO mapping, interrupt handling, DMA/cache rules, and device teardown.
-3. Kernel-owned block-device/resource handles and capability checks.
-4. A safe syscall boundary for storage service requests. Requests must use validated user buffers or explicit shared-memory handles, bounded lengths, and checked sector ranges.
-5. File/directory handle syscalls and process-local handle tables before ordinary applications can use VFS operations.
-6. A process loader and service IPC/lifecycle interfaces, which are also prerequisites for independently supervised storage services.
+- Raw block-sector syscalls are capability-gated by a process-scoped read/write grant for the kernel's current VirtIO block device.
+- User buffers are checked against the calling process's mapped readable/writable ranges.
+- Block I/O uses a fixed 512-byte kernel buffer; arbitrary user pointers are never passed to the VirtIO DMA driver.
+- File descriptors are owned by a scheduler/process slot. Access by another owner is rejected.
+- Descriptor cleanup runs on process fault/exit before the scheduler slot is reused.
+- Filesystem operations are serialized by the current single-core IRQ-masked kernel lock.
 
-The current page mappings expose only each task's own small user stack and shared user text; there is no general user heap or mapping syscall. The current SYS_WRITE pointer validation is specific to UART output and must not be reused as a storage interface.
+## Partition and filesystem boundaries
 
-## Zig boundary
+`src/partition.rs` provides an explicit, read-only partition discovery API and bounded partition-relative block-device adapter. It is a reusable core API; the current boot path still mounts its configured existing volume and does not automatically select a discovered GPT/MBR partition.
 
-zig/storage/block.zig defines a backend contract for in-process driver adapters and host fixtures. It is not itself a kernel ABI. The VFS registry resolves paths to filesystem IDs but does not create kernel handles. Until the kernel work above lands, no ls, cat, write, mkdir, or mount utility can truthfully be presented as an operational userspace program.
+The shared VFS can mount NebulaFS v1 or FAT32. NebulaFS v1 is a fixed root-directory format; FAT32 is the general hierarchical backend with bounded VFAT support. Unknown or malformed media is not automatically formatted.
+
+## Limitations
+
+- There are no file/directory syscalls for `mkdir`, `rmdir`, `unlink`, or `rename` yet; these operations exist in the Rust VFS/filesystem APIs but are not exposed through the current userspace syscall ABI.
+- There is no userspace `fsync` syscall or durable write barrier. The current VirtIO-MMIO v1 transport does not negotiate `VIRTIO_BLK_F_FLUSH`; VFS close treats unsupported flush as non-fatal, not as proof of durability.
+- The block driver is a serialized polling queue for the current single-core QEMU `virt` platform. No general asynchronous queue, interrupt completion, hot-unplug, or multi-device manager exists.
+- The ABI does not expose arbitrary block-device handles or partition enumeration to userspace.
+- Host/QEMU coverage does not establish physical phone storage, DMA cache coherency, or power-loss behavior.

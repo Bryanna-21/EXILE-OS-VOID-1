@@ -10,6 +10,13 @@ pub trait BlockDevice {
     fn flush(&mut self) -> Result<()> {
         Ok(())
     }
+
+    /// Absolute LBA represented by this device's relative sector zero.
+    /// Partition views override this so filesystem metadata audits can compare
+    /// BPB hidden-sector fields with the underlying device address.
+    fn absolute_sector_offset(&self) -> u64 {
+        0
+    }
 }
 
 pub mod ramdisk;
