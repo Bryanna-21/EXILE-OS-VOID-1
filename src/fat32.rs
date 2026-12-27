@@ -601,13 +601,10 @@ impl<D: BlockDevice> Fat32<D> {
         let mut logical_valid = [false; 64];
         let mut logical_count = 0usize;
         for primary in 0..4 {
-            if !valid_extents[primary]
-                || !EXTENDED_MBR_TYPES.contains(&mbr[446 + primary * 16 + 4])
-            {
+            if !valid_extents[primary] || !EXTENDED_MBR_TYPES.contains(&mbr[446 + primary * 16 + 4]) {
                 continue;
             }
-            report.extended_partition_entries =
-                report.extended_partition_entries.saturating_add(1);
+            report.extended_partition_entries = report.extended_partition_entries.saturating_add(1);
             let extended_start = starts[primary];
             let extended_end = ends[primary];
             let mut current_ebr = extended_start;
@@ -656,8 +653,8 @@ impl<D: BlockDevice> Fat32<D> {
                             report.invalid_boot_indicators.saturating_add(1);
                     }
                     let logical_start = current_ebr.checked_add(logical_relative);
-                    let logical_end = logical_start
-                        .and_then(|start| start.checked_add(logical_sectors));
+                    let logical_end =
+                        logical_start.and_then(|start| start.checked_add(logical_sectors));
                     let valid = match (logical_start, logical_end) {
                         (Some(start), Some(end)) => {
                             logical_type != 0
@@ -700,10 +697,8 @@ impl<D: BlockDevice> Fat32<D> {
                         .try_into()
                         .map_err(|_| KernelError::Corrupt)?,
                 ));
-                let link_nonempty = link_status != 0
-                    || link_type != 0
-                    || link_relative != 0
-                    || link_sectors != 0;
+                let link_nonempty =
+                    link_status != 0 || link_type != 0 || link_relative != 0 || link_sectors != 0;
                 if !link_nonempty {
                     break;
                 }
