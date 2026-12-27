@@ -525,13 +525,13 @@ mod tests {
         bytes[454..458].copy_from_slice(&1u32.to_le_bytes());
         bytes[458..462].copy_from_slice(&127u32.to_le_bytes());
 
-        let mut entries = [0u8; SECTOR];
+        let mut entries = std::vec![0u8; SECTOR * 32];
         entries[..16].copy_from_slice(&[1; 16]);
         entries[16..32].copy_from_slice(&[2; 16]);
         put64(&mut entries, 32, 40);
         put64(&mut entries, 40, 49);
-        bytes[2 * SECTOR..3 * SECTOR].copy_from_slice(&entries);
-        bytes[126 * SECTOR..127 * SECTOR].copy_from_slice(&entries);
+        bytes[2 * SECTOR..34 * SECTOR].copy_from_slice(&entries);
+        bytes[95 * SECTOR..127 * SECTOR].copy_from_slice(&entries);
         let array_crc = crc32(&entries);
 
         let mut primary = [0u8; SECTOR];
@@ -541,10 +541,10 @@ mod tests {
         put64(&mut primary, 24, 1);
         put64(&mut primary, 32, 127);
         put64(&mut primary, 40, 34);
-        put64(&mut primary, 48, 125);
+        put64(&mut primary, 48, 94);
         primary[56..72].copy_from_slice(&[3; 16]);
         put64(&mut primary, 72, 2);
-        put32(&mut primary, 80, 4);
+        put32(&mut primary, 80, 128);
         put32(&mut primary, 84, 128);
         put32(&mut primary, 88, array_crc);
         seal_gpt_header(&mut primary);
@@ -553,7 +553,7 @@ mod tests {
         let mut backup = primary;
         put64(&mut backup, 24, 127);
         put64(&mut backup, 32, 1);
-        put64(&mut backup, 72, 126);
+        put64(&mut backup, 72, 95);
         seal_gpt_header(&mut backup);
         bytes[127 * SECTOR..128 * SECTOR].copy_from_slice(&backup);
         bytes
@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn rejects_gpt_when_backup_entry_array_is_corrupt() {
         let mut bytes = gpt_image();
-        bytes[126 * SECTOR] ^= 1;
+        bytes[95 * SECTOR] ^= 1;
         let mut disk = RamDisk::new(&mut bytes).unwrap();
         assert_eq!(
             PartitionTable::discover(&mut disk),
