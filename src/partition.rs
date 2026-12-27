@@ -56,7 +56,9 @@ impl PartitionTable {
         if mbr[510..512] != MBR_SIGNATURE {
             return Err(KernelError::BadFormat);
         }
-        let has_protective = (0..4).any(|i| mbr[446 + i * 16 + 4] == 0xee);
+        let has_protective = mbr[446..510]
+            .chunks_exact(16)
+            .any(|entry| entry[4] == 0xee);
         let mut primary_header = [0u8; SECTOR];
         device.read(1, &mut primary_header)?;
         let has_gpt_header = &primary_header[..8] == GPT_SIGNATURE;
@@ -76,7 +78,11 @@ impl PartitionTable {
     }
 
     pub fn get(&self, index: usize) -> Option<Partition> {
-        if index >= self.len { None } else { self.entries[index] }
+        if index >= self.len {
+            None
+        } else {
+            self.entries[index]
+        }
     }
 
     /// Open one discovered extent as an independently bounded block device.
@@ -86,7 +92,11 @@ impl PartitionTable {
     }
 
     fn empty(scheme: PartitionScheme) -> Self {
-        Self { scheme, entries: [None; MAX_PARTITIONS], len: 0 }
+        Self {
+            scheme,
+            entries: [None; MAX_PARTITIONS],
+            len: 0,
+        }
     }
 
     fn push(&mut self, partition: Partition) -> Result<()> {
@@ -110,18 +120,25 @@ impl PartitionTable {
         let mut table = Self::empty(PartitionScheme::Mbr);
         let mut extended = [(0u64, 0u64); 4];
         let mut extended_len = 0usize;
-        for index in 0..4 {
-            let entry = &mbr[446 + index * 16..462 + index * 16];
-            if entry.iter().all(|byte| *byte == 0) { continue; }
+        for entry in mbr[446..510].chunks_exact(16) {
+            if entry.iter().all(|byte| *byte == 0) {
+                continue;
+            }
             let status = entry[0];
             let kind = entry[4];
-            let first = u64::from(u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]));
-            let count = u64::from(u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]));
+            let first = u64::from(u32::from_le_bytes([
+                entry[8], entry[9], entry[10], entry[11],
+            ]));
+            let count = u64::from(u32::from_le_bytes([
+                entry[12], entry[13], entry[14], entry[15],
+            ]));
             if !matches!(status, 0 | 0x80) || kind == 0 || first == 0 || count == 0 {
                 return Err(KernelError::Corrupt);
             }
             let end = first.checked_add(count).ok_or(KernelError::Corrupt)?;
-            if end > capacity { return Err(KernelError::Corrupt); }
+            if end > capacity {
+                return Err(KernelError::Corrupt);
+            }
             if EXTENDED_TYPES.contains(&kind) {
                 extended[extended_len] = (first, end);
                 extended_len += 1;
@@ -137,8 +154,8 @@ impl PartitionTable {
                 })?;
             }
         }
-        for left in 0..extended_len {
-            let (left_start, left_end) = extended[left];
+
+        for (left, &(left_start, left_end)) in extended.iter().take(extended_len).enumerate() {
             for partition in table.entries[..table.len].iter().flatten() {
                 let partition_end = partition.end_lba_exclusive()?;
                 if left_start < partition_end && partition.first_lba < left_end {
@@ -151,33 +168,53 @@ impl PartitionTable {
                 }
             }
         }
+
         for (base, limit) in extended.into_iter().take(extended_len) {
             let mut current = base;
             let mut visited = [0u64; MAX_EBR_HOPS];
             let mut hops = 0usize;
             loop {
-                if current < base || current >= limit || current >= capacity || hops == MAX_EBR_HOPS {
+                if current < base || current >= limit || current >= capacity || hops == MAX_EBR_HOPS
+                {
                     return Err(KernelError::Corrupt);
                 }
-                if visited[..hops].contains(&current) { return Err(KernelError::Corrupt); }
+                if visited[..hops].contains(&current) {
+                    return Err(KernelError::Corrupt);
+                }
                 visited[hops] = current;
                 hops += 1;
+
                 let mut ebr = [0u8; SECTOR];
                 device.read(current, &mut ebr)?;
-                if ebr[510..512] != MBR_SIGNATURE { return Err(KernelError::Corrupt); }
-                for slot in 2..4 {
-                    let e = &ebr[446 + slot * 16..462 + slot * 16];
-                    if e.iter().any(|byte| *byte != 0) { return Err(KernelError::Unsupported); }
+                if ebr[510..512] != MBR_SIGNATURE {
+                    return Err(KernelError::Corrupt);
                 }
+                for entry in ebr[478..510].chunks_exact(16) {
+                    if entry.iter().any(|byte| *byte != 0) {
+                        return Err(KernelError::Unsupported);
+                    }
+                }
+
                 let logical = &ebr[446..462];
                 if logical.iter().any(|byte| *byte != 0) {
                     let kind = logical[4];
-                    let relative = u64::from(u32::from_le_bytes([logical[8], logical[9], logical[10], logical[11]]));
-                    let count = u64::from(u32::from_le_bytes([logical[12], logical[13], logical[14], logical[15]]));
+                    let relative = u64::from(u32::from_le_bytes([
+                        logical[8], logical[9], logical[10], logical[11],
+                    ]));
+                    let count = u64::from(u32::from_le_bytes([
+                        logical[12], logical[13], logical[14], logical[15],
+                    ]));
                     let first = current.checked_add(relative).ok_or(KernelError::Corrupt)?;
                     let end = first.checked_add(count).ok_or(KernelError::Corrupt)?;
-                    if !matches!(logical[0], 0 | 0x80) || kind == 0 || EXTENDED_TYPES.contains(&kind)
-                        || relative == 0 || count == 0 || first <= current || end > limit || end > capacity {
+                    if !matches!(logical[0], 0 | 0x80)
+                        || kind == 0
+                        || EXTENDED_TYPES.contains(&kind)
+                        || relative == 0
+                        || count == 0
+                        || first <= current
+                        || end > limit
+                        || end > capacity
+                    {
                         return Err(KernelError::Corrupt);
                     }
                     table.push(Partition {
@@ -188,18 +225,40 @@ impl PartitionTable {
                         unique_guid: [0; 16],
                     })?;
                 }
+
                 let link = &ebr[462..478];
-                if link.iter().all(|byte| *byte == 0) { break; }
+                if link.iter().all(|byte| *byte == 0) {
+                    break;
+                }
                 let kind = link[4];
-                let relative = u64::from(u32::from_le_bytes([link[8], link[9], link[10], link[11]]));
-                let count = u64::from(u32::from_le_bytes([link[12], link[13], link[14], link[15]]));
+                let relative = u64::from(u32::from_le_bytes([
+                    link[8], link[9], link[10], link[11],
+                ]));
+                let count = u64::from(u32::from_le_bytes([
+                    link[12], link[13], link[14], link[15],
+                ]));
                 let next = base.checked_add(relative).ok_or(KernelError::Corrupt)?;
                 let end = next.checked_add(count).ok_or(KernelError::Corrupt)?;
-                if !matches!(link[0], 0 | 0x80) || !EXTENDED_TYPES.contains(&kind)
-                    || relative == 0 || count == 0 || next < base || end > limit {
+                if !matches!(link[0], 0 | 0x80)
+                    || !EXTENDED_TYPES.contains(&kind)
+                    || relative == 0
+                    || count == 0
+                    || next < base
+                    || end > limit
+                {
                     return Err(KernelError::Corrupt);
                 }
                 current = next;
+            }
+
+            for partition in table.entries[..table.len].iter().flatten() {
+                let partition_end = partition.end_lba_exclusive()?;
+                if visited[..hops]
+                    .iter()
+                    .any(|ebr_lba| partition.first_lba <= *ebr_lba && *ebr_lba < partition_end)
+                {
+                    return Err(KernelError::Corrupt);
+                }
             }
         }
         Ok(table)
@@ -217,39 +276,91 @@ impl PartitionTable {
             && report.backup_entry_array_adjacent_to_header == Some(true)
             && report.backup_entry_array_crc_valid == Some(true)
             && report.backup_entry_array_matches_primary == Some(true);
-        if !report.primary_signature_valid || !report.primary_header_size_valid
-            || !report.primary_header_crc_valid || !report.primary_revision_supported
-            || !report.primary_reserved_field_zero || !report.protective_mbr_signature_valid
-            || !report.protective_mbr_entry_valid || report.protective_mbr_hybrid_entry_count != 0
-            || !report.primary_current_lba_valid || !report.primary_backup_lba_valid
-            || !report.usable_lba_range_valid || !report.disk_guid_nonzero
-            || !report.entry_array_bounds_valid || !report.primary_entry_array_before_usable_range
-            || report.entry_array_crc_valid != Some(true) || report.invalid_partition_entries != 0
-            || report.invalid_type_guids != 0 || report.invalid_unique_guids != 0
-            || report.duplicate_unique_guids != 0 || report.entries_with_reserved_attributes != 0
-            || report.entries_with_invalid_names != 0 || report.overlapping_partition_pairs != 0
-            || !backup_ok || mbr[510..512] != MBR_SIGNATURE {
+        if !report.primary_signature_valid
+            || !report.primary_header_size_valid
+            || !report.primary_header_crc_valid
+            || !report.primary_revision_supported
+            || !report.primary_reserved_field_zero
+            || !report.protective_mbr_signature_valid
+            || !report.protective_mbr_entry_valid
+            || report.protective_mbr_hybrid_entry_count != 0
+            || !report.primary_current_lba_valid
+            || !report.primary_backup_lba_valid
+            || !report.usable_lba_range_valid
+            || !report.disk_guid_nonzero
+            || !report.entry_array_bounds_valid
+            || !report.primary_entry_array_before_usable_range
+            || report.entry_array_crc_valid != Some(true)
+            || report.invalid_partition_entries != 0
+            || report.invalid_type_guids != 0
+            || report.invalid_unique_guids != 0
+            || report.duplicate_unique_guids != 0
+            || report.entries_with_reserved_attributes != 0
+            || report.entries_with_invalid_names != 0
+            || report.overlapping_partition_pairs != 0
+            || !backup_ok
+            || mbr[510..512] != MBR_SIGNATURE
+        {
             return Err(KernelError::Corrupt);
         }
+
         let mut header = [0u8; SECTOR];
         device.read(1, &mut header)?;
-        let first_usable = u64::from_le_bytes(header[40..48].try_into().map_err(|_| KernelError::Corrupt)?);
-        let last_usable = u64::from_le_bytes(header[48..56].try_into().map_err(|_| KernelError::Corrupt)?);
-        let entries_lba = u64::from_le_bytes(header[72..80].try_into().map_err(|_| KernelError::Corrupt)?);
-        let count = u32::from_le_bytes(header[80..84].try_into().map_err(|_| KernelError::Corrupt)?) as usize;
-        let size = u32::from_le_bytes(header[84..88].try_into().map_err(|_| KernelError::Corrupt)?) as usize;
+        let first_usable = u64::from_le_bytes(
+            header[40..48]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let last_usable = u64::from_le_bytes(
+            header[48..56]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let entries_lba = u64::from_le_bytes(
+            header[72..80]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let count = u32::from_le_bytes(
+            header[80..84]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        ) as usize;
+        let size = u32::from_le_bytes(
+            header[84..88]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        ) as usize;
         if count > MAX_PARTITIONS || size < 128 || size > 512 || size % 8 != 0 {
             return Err(KernelError::Corrupt);
         }
+
         let mut table = Self::empty(PartitionScheme::Gpt);
         let mut record = [0u8; 512];
         for index in 0..count {
-            read_bytes(device, entries_lba, (index * size) as u64, &mut record[..size])?;
-            if record[..size].iter().all(|byte| *byte == 0) { continue; }
-            let first = u64::from_le_bytes(record[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
-            let last = u64::from_le_bytes(record[40..48].try_into().map_err(|_| KernelError::Corrupt)?);
+            read_bytes(
+                device,
+                entries_lba,
+                (index * size) as u64,
+                &mut record[..size],
+            )?;
+            if record[..size].iter().all(|byte| *byte == 0) {
+                continue;
+            }
+            let first = u64::from_le_bytes(
+                record[32..40]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            );
+            let last = u64::from_le_bytes(
+                record[40..48]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            );
             let end = last.checked_add(1).ok_or(KernelError::Corrupt)?;
-            if first < first_usable || last > last_usable || first > last { return Err(KernelError::Corrupt); }
+            if first < first_usable || last > last_usable || first > last {
+                return Err(KernelError::Corrupt);
+            }
             let mut type_guid = [0u8; 16];
             type_guid.copy_from_slice(&record[..16]);
             let mut unique_guid = [0u8; 16];
@@ -276,41 +387,79 @@ pub struct PartitionDevice<D> {
 impl<D: BlockDevice> PartitionDevice<D> {
     pub fn new(device: D, partition: Partition) -> Result<Self> {
         let end = partition.end_lba_exclusive()?;
-        if partition.sector_count == 0 || end > device.sector_count() {
+        if partition.first_lba == 0
+            || partition.sector_count == 0
+            || end > device.sector_count()
+        {
             return Err(KernelError::InvalidArgument);
         }
-        Ok(Self { device, first_lba: partition.first_lba, sectors: partition.sector_count })
+        Ok(Self {
+            device,
+            first_lba: partition.first_lba,
+            sectors: partition.sector_count,
+        })
     }
 
-    pub const fn partition_start(&self) -> u64 { self.first_lba }
-    pub const fn sector_count(&self) -> u64 { self.sectors }
-    pub fn into_inner(self) -> D { self.device }
+    pub const fn partition_start(&self) -> u64 {
+        self.first_lba
+    }
+
+    pub const fn sector_count(&self) -> u64 {
+        self.sectors
+    }
+
+    pub fn into_inner(self) -> D {
+        self.device
+    }
 }
 
 impl<D: BlockDevice> BlockDevice for PartitionDevice<D> {
-    fn sector_count(&self) -> u64 { self.sectors }
+    fn sector_count(&self) -> u64 {
+        self.sectors
+    }
 
     fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
-        if sector >= self.sectors { return Err(KernelError::Io); }
-        let absolute = self.first_lba.checked_add(sector).ok_or(KernelError::Io)?;
+        if sector >= self.sectors {
+            return Err(KernelError::Io);
+        }
+        let absolute = self
+            .first_lba
+            .checked_add(sector)
+            .ok_or(KernelError::Io)?;
         self.device.read(absolute, out)
     }
 
     fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
-        if sector >= self.sectors { return Err(KernelError::Io); }
-        let absolute = self.first_lba.checked_add(sector).ok_or(KernelError::Io)?;
+        if sector >= self.sectors {
+            return Err(KernelError::Io);
+        }
+        let absolute = self
+            .first_lba
+            .checked_add(sector)
+            .ok_or(KernelError::Io)?;
         self.device.write(absolute, data)
     }
 
-    fn flush(&mut self) -> Result<()> { self.device.flush() }
+    fn flush(&mut self) -> Result<()> {
+        self.device.flush()
+    }
 }
 
-fn read_bytes<D: BlockDevice>(device: &mut D, start: u64, offset: u64, out: &mut [u8]) -> Result<()> {
+fn read_bytes<D: BlockDevice>(
+    device: &mut D,
+    start: u64,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<()> {
     let mut consumed = 0usize;
     let mut sector = [0u8; SECTOR];
     while consumed < out.len() {
-        let absolute = offset.checked_add(consumed as u64).ok_or(KernelError::Corrupt)?;
-        let lba = start.checked_add(absolute / SECTOR as u64).ok_or(KernelError::Corrupt)?;
+        let absolute = offset
+            .checked_add(consumed as u64)
+            .ok_or(KernelError::Corrupt)?;
+        let lba = start
+            .checked_add(absolute / SECTOR as u64)
+            .ok_or(KernelError::Corrupt)?;
         let within = (absolute % SECTOR as u64) as usize;
         device.read(lba, &mut sector)?;
         let take = core::cmp::min(SECTOR - within, out.len() - consumed);
@@ -406,7 +555,13 @@ mod tests {
         let mut bytes = [0u8; SECTOR * 8];
         bytes[SECTOR * 3] = 0x5a;
         let disk = RamDisk::new(&mut bytes).unwrap();
-        let partition = Partition { first_lba: 3, sector_count: 2, mbr_type: 0x0c, type_guid: [0;16], unique_guid: [0;16] };
+        let partition = Partition {
+            first_lba: 3,
+            sector_count: 2,
+            mbr_type: 0x0c,
+            type_guid: [0; 16],
+            unique_guid: [0; 16],
+        };
         let mut view = PartitionDevice::new(disk, partition).unwrap();
         let mut out = [0u8; SECTOR];
         view.read(0, &mut out).unwrap();
@@ -438,7 +593,10 @@ mod tests {
         let mut bytes = gpt_image();
         bytes[126 * SECTOR] ^= 1;
         let mut disk = RamDisk::new(&mut bytes).unwrap();
-        assert_eq!(PartitionTable::discover(&mut disk), Err(KernelError::Corrupt));
+        assert_eq!(
+            PartitionTable::discover(&mut disk),
+            Err(KernelError::Corrupt)
+        );
     }
 
     #[test]
@@ -464,7 +622,10 @@ mod tests {
         bytes[454..458].copy_from_slice(&2u32.to_le_bytes());
         bytes[458..462].copy_from_slice(&12u32.to_le_bytes());
         let mut disk = RamDisk::new(&mut bytes).unwrap();
-        assert_eq!(PartitionTable::discover(&mut disk), Err(KernelError::Corrupt));
+        assert_eq!(
+            PartitionTable::discover(&mut disk),
+            Err(KernelError::Corrupt)
+        );
     }
 
     #[test]
@@ -494,7 +655,9 @@ mod tests {
         bytes[450] = 0x0f;
         bytes[454..458].copy_from_slice(&4u32.to_le_bytes());
         bytes[458..462].copy_from_slice(&24u32.to_le_bytes());
-        for (sector, next_relative, next_count) in [(4usize, 2u32, 22u32), (6, 4, 20), (8, 2, 22)] {
+        for (sector, next_relative, next_count) in
+            [(4usize, 2u32, 22u32), (6, 4, 20), (8, 2, 22)]
+        {
             let ebr = &mut bytes[sector * SECTOR..(sector + 1) * SECTOR];
             ebr[510] = 0x55;
             ebr[511] = 0xaa;
@@ -503,7 +666,10 @@ mod tests {
             ebr[462 + 12..462 + 16].copy_from_slice(&next_count.to_le_bytes());
         }
         let mut disk = RamDisk::new(&mut bytes).unwrap();
-        assert_eq!(PartitionTable::discover(&mut disk), Err(KernelError::Corrupt));
+        assert_eq!(
+            PartitionTable::discover(&mut disk),
+            Err(KernelError::Corrupt)
+        );
     }
 
     #[test]
@@ -512,6 +678,9 @@ mod tests {
         blank_mbr(&mut bytes);
         bytes[SECTOR..SECTOR + 8].copy_from_slice(GPT_SIGNATURE);
         let mut disk = RamDisk::new(&mut bytes).unwrap();
-        assert_eq!(PartitionTable::discover(&mut disk), Err(KernelError::Corrupt));
+        assert_eq!(
+            PartitionTable::discover(&mut disk),
+            Err(KernelError::Corrupt)
+        );
     }
 }
