@@ -330,6 +330,77 @@ mod tests {
         disk[511] = 0xaa;
     }
 
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn put32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put64(bytes: &mut [u8], offset: usize, value: u64) {
+        bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn seal_gpt_header(header: &mut [u8; SECTOR]) {
+        header[16..20].fill(0);
+        let size = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
+        let sum = crc32(&header[..size]);
+        put32(header, 16, sum);
+    }
+
+    fn gpt_image() -> std::vec::Vec<u8> {
+        let mut bytes = std::vec![0u8; SECTOR * 128];
+        blank_mbr(&mut bytes);
+        bytes[450] = 0xee;
+        bytes[454..458].copy_from_slice(&1u32.to_le_bytes());
+        bytes[458..462].copy_from_slice(&127u32.to_le_bytes());
+
+        let mut entries = [0u8; SECTOR];
+        entries[..16].copy_from_slice(&[1; 16]);
+        entries[16..32].copy_from_slice(&[2; 16]);
+        put64(&mut entries, 32, 40);
+        put64(&mut entries, 40, 49);
+        bytes[2 * SECTOR..3 * SECTOR].copy_from_slice(&entries);
+        bytes[126 * SECTOR..127 * SECTOR].copy_from_slice(&entries);
+        let array_crc = crc32(&entries);
+
+        let mut primary = [0u8; SECTOR];
+        primary[..8].copy_from_slice(GPT_SIGNATURE);
+        put32(&mut primary, 8, 0x0001_0000);
+        put32(&mut primary, 12, 92);
+        put64(&mut primary, 24, 1);
+        put64(&mut primary, 32, 127);
+        put64(&mut primary, 40, 34);
+        put64(&mut primary, 48, 125);
+        primary[56..72].copy_from_slice(&[3; 16]);
+        put64(&mut primary, 72, 2);
+        put32(&mut primary, 80, 4);
+        put32(&mut primary, 84, 128);
+        put32(&mut primary, 88, array_crc);
+        seal_gpt_header(&mut primary);
+        bytes[SECTOR..2 * SECTOR].copy_from_slice(&primary);
+
+        let mut backup = primary;
+        put64(&mut backup, 24, 127);
+        put64(&mut backup, 32, 1);
+        put64(&mut backup, 72, 126);
+        seal_gpt_header(&mut backup);
+        bytes[127 * SECTOR..128 * SECTOR].copy_from_slice(&backup);
+        bytes
+    }
+
     #[test]
     fn partition_view_enforces_relative_bounds_and_forwards_flush() {
         let mut bytes = [0u8; SECTOR * 8];
@@ -346,6 +417,28 @@ mod tests {
         view.write(1, &data).unwrap();
         assert_eq!(view.read(1, &mut out), Ok(()));
         assert_eq!(out[0], 0xa5);
+    }
+
+    #[test]
+    fn discovers_gpt_only_with_consistent_primary_and_backup_metadata() {
+        let mut bytes = gpt_image();
+        let mut disk = RamDisk::new(&mut bytes).unwrap();
+        let table = PartitionTable::discover(&mut disk).unwrap();
+        assert_eq!(table.scheme, PartitionScheme::Gpt);
+        assert_eq!(table.len(), 1);
+        let partition = table.get(0).unwrap();
+        assert_eq!(partition.first_lba, 40);
+        assert_eq!(partition.sector_count, 10);
+        assert_eq!(partition.type_guid, [1; 16]);
+        assert_eq!(partition.unique_guid, [2; 16]);
+    }
+
+    #[test]
+    fn rejects_gpt_when_backup_entry_array_is_corrupt() {
+        let mut bytes = gpt_image();
+        bytes[126 * SECTOR] ^= 1;
+        let mut disk = RamDisk::new(&mut bytes).unwrap();
+        assert_eq!(PartitionTable::discover(&mut disk), Err(KernelError::Corrupt));
     }
 
     #[test]
