@@ -42,15 +42,15 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 
 ## CI evidence
 
-Validated implementation commit: `7b9fd6145f3fb4d739ae49359919ddaee804ee15`.
+Validated K8 code commit: `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`.
 
 | Workflow | Run | Result |
 |---|---:|---|
-| Host checks | `51538085532` | Passed: formatting, host tests, Clippy |
-| Quality | `51538085684` | Passed: Zig/Rust formatting and host test suites |
-| ARM build and QEMU boot | `51538085523` | Passed: AArch64/ARMv7-A builds, deterministic bundles, default boots and acceptance matrix |
-| Zig userspace U1 | `51538085529` | Passed: both architectures, ABI/runtime, storage/VFS/configuration, U4–U10 integration and ELF validation |
+| Host checks | `52133139141` | Passed: Rust formatting, host tests, Clippy |
+| Quality | `52133139067` | Passed: Zig/Rust formatting and Zig host test suites |
+| ARM build and QEMU boot | `52133139131` | Passed: AArch64/ARMv7-A builds, persistent filesystem reboot sequences, 15/15 QEMU matrix cases and artifact upload |
+| Zig userspace U1 | `52133139137` | Passed: both architectures, ABI/runtime, storage/VFS/configuration, U4–U10 integration and ELF validation |
 
-The QEMU acceptance matrix passed **15/15 configurations**. Each configuration reported **48 passed, 0 failed**. Coverage includes AArch64 and ARMv7-A, multiple CPU models, 64/65-MiB and 65,540-KiB partial-memory cases, 1-GiB and 2-GiB RAM, and multi-vCPU/virtualization configurations. The kernel self-tests also reported PASS on both default architecture boots.
+The K8 QEMU acceptance matrix passed **15/15 configurations** on code commit `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`; every case reached `SELFTEST: PASS` with no `[FAIL]`, `FATAL` or `PANIC` marker. Coverage includes AArch64 and ARMv7-A, multiple CPU models, 64/65-MiB and 65,540-KiB partial-memory cases, 1-GiB and 2-GiB RAM, and multi-vCPU/virtualization configurations. Default boots on both architectures also passed the 16-cycle parent/child IPC lifecycle and frame-reclamation regression.
 
 A queued, pending, cancelled or in-progress workflow is not a pass. GICv3, SMP execution and physical-device support are not implied by these QEMU results.
