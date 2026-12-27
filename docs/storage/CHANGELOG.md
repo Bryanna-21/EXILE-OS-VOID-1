@@ -199,3 +199,13 @@ size, total sectors, root cluster, FSInfo/backup pointers, derived data-region
 layout, and supported FAT32 legacy fields. Regression tests mutate BPB bytes
 after mount to verify stale on-disk geometry is reported without repair or
 writes.
+
+
+## 2026-12-27 — K6.34
+
+Added an explicit, read-only MBR partition-table audit for mounted FAT32
+partitions. It validates boot indicators and partition extents, detects
+overlapping primary entries, and confirms whether exactly one FAT32 entry
+still matches the mounted volume. Superfloppies are identified separately so
+their volume boot record is never misinterpreted as an MBR. No mount-time
+behavior, cached geometry, partition metadata, or media writes are changed.
