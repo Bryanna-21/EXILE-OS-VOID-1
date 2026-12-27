@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn rejects_targets_inside_journal_and_duplicate_targets() {
         let mut image = [0u8; SECTOR * 12];
-        let mut disk = RamDisk::new(&mut image).unwrap();
+        let disk = RamDisk::new(&mut image).unwrap();
         let mut journal = RedoJournal::new(disk, 2, 6).unwrap();
         let data = [0x5a; SECTOR];
         assert_eq!(
