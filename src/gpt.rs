@@ -22,6 +22,11 @@ pub struct GptAuditReport {
     pub entry_array_crc_valid: Option<bool>,
     pub used_entries: u32,
     pub invalid_partition_entries: u32,
+    pub invalid_type_guids: u32,
+    pub invalid_unique_guids: u32,
+    pub duplicate_unique_guids: u32,
+    pub entries_with_reserved_attributes: u32,
+    pub entries_with_invalid_names: u32,
     pub overlapping_partition_pairs: u32,
     pub backup_header_signature_valid: Option<bool>,
     pub backup_header_crc_valid: Option<bool>,
@@ -72,6 +77,35 @@ fn read_bytes<D: BlockDevice>(
             .ok_or(KernelError::Corrupt)?;
     }
     Ok(())
+}
+
+fn valid_utf16_name(bytes: &[u8]) -> bool {
+    if bytes.len() < 72 {
+        return false;
+    }
+    let mut index = 0usize;
+    while index < 36 {
+        let offset = index * 2;
+        let unit = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+        if unit == 0 {
+            return bytes[offset..72].iter().all(|byte| *byte == 0);
+        }
+        if (0xd800..=0xdbff).contains(&unit) {
+            index += 1;
+            if index >= 36 {
+                return false;
+            }
+            let low_offset = index * 2;
+            let low = u16::from_le_bytes([bytes[low_offset], bytes[low_offset + 1]]);
+            if !(0xdc00..=0xdfff).contains(&low) {
+                return false;
+            }
+        } else if (0xdc00..=0xdfff).contains(&unit) {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 fn header_crc_valid(header: &[u8; SECTOR]) -> bool {
@@ -172,10 +206,17 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
 
     let mut used = 0u32;
     let mut invalid = 0u32;
+    let mut invalid_type_guids = 0u32;
+    let mut invalid_unique_guids = 0u32;
+    let mut duplicate_unique_guids = 0u32;
+    let mut reserved_attributes = 0u32;
+    let mut invalid_names = 0u32;
     let mut overlaps = 0u32;
     let mut starts = [0u64; MAX_GPT_ENTRIES as usize];
     let mut ends = [0u64; MAX_GPT_ENTRIES as usize];
     let mut valid = [false; MAX_GPT_ENTRIES as usize];
+    let mut unique_guids = [[0u8; 16]; MAX_GPT_ENTRIES as usize];
+    let mut unique_guid_valid = [false; MAX_GPT_ENTRIES as usize];
     if array_bounds {
         let size = entry_size as usize;
         let mut entry = [0u8; MAX_ENTRY_SIZE as usize];
@@ -186,10 +227,43 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
                 (index * size) as u64,
                 &mut entry[..size],
             )?;
-            if entry[..16].iter().all(|byte| *byte == 0) {
+            // GPT marks an unused entry by zeroing the entire entry, not
+            // merely its type GUID. Nonzero metadata with a zero type GUID
+            // is malformed and must remain visible to the audit.
+            if entry[..size].iter().all(|byte| *byte == 0) {
                 continue;
             }
             used = used.saturating_add(1);
+            if entry[..16].iter().all(|byte| *byte == 0) {
+                invalid_type_guids = invalid_type_guids.saturating_add(1);
+            }
+            let unique_guid_is_zero = entry[16..32].iter().all(|byte| *byte == 0);
+            if unique_guid_is_zero {
+                invalid_unique_guids = invalid_unique_guids.saturating_add(1);
+            } else {
+                let mut duplicate = false;
+                for previous in 0..index {
+                    if unique_guid_valid[previous]
+                        && unique_guids[previous].as_slice() == &entry[16..32]
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if duplicate {
+                    duplicate_unique_guids = duplicate_unique_guids.saturating_add(1);
+                }
+                unique_guids[index].copy_from_slice(&entry[16..32]);
+                unique_guid_valid[index] = true;
+            }
+            let attributes =
+                u64::from_le_bytes(entry[48..56].try_into().map_err(|_| KernelError::Corrupt)?);
+            if attributes & 0x0000_ffff_ffff_fff8 != 0 {
+                reserved_attributes = reserved_attributes.saturating_add(1);
+            }
+            if !valid_utf16_name(&entry[56..128]) {
+                invalid_names = invalid_names.saturating_add(1);
+            }
             let first =
                 u64::from_le_bytes(entry[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
             let last =
@@ -351,6 +425,11 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         entry_array_crc_valid: array_crc,
         used_entries: used,
         invalid_partition_entries: invalid,
+        invalid_type_guids,
+        invalid_unique_guids,
+        duplicate_unique_guids,
+        entries_with_reserved_attributes: reserved_attributes,
+        entries_with_invalid_names: invalid_names,
         overlapping_partition_pairs: overlaps,
         backup_header_signature_valid: backup_signature,
         backup_header_crc_valid: backup_crc,
@@ -399,6 +478,14 @@ mod tests {
         let checksum = crc32(&h[..size]);
         put32(h, 16, checksum);
     }
+    fn update_array_crcs(disk: &mut Disk) {
+        let crc = crc32(&disk.sectors[2]);
+        put32(&mut disk.sectors[1], 88, crc);
+        seal_header(&mut disk.sectors[1]);
+        put32(&mut disk.sectors[127], 88, crc);
+        seal_header(&mut disk.sectors[127]);
+    }
+
     fn fixture() -> Disk {
         let mut sectors = vec![[0u8; SECTOR]; 128];
         let mut entries = [0u8; SECTOR];
@@ -444,6 +531,11 @@ mod tests {
         assert_eq!(report.entry_array_crc_valid, Some(true));
         assert_eq!(report.used_entries, 1);
         assert_eq!(report.invalid_partition_entries, 0);
+        assert_eq!(report.invalid_type_guids, 0);
+        assert_eq!(report.invalid_unique_guids, 0);
+        assert_eq!(report.duplicate_unique_guids, 0);
+        assert_eq!(report.entries_with_reserved_attributes, 0);
+        assert_eq!(report.entries_with_invalid_names, 0);
         assert_eq!(report.backup_header_signature_valid, Some(true));
         assert_eq!(report.backup_header_crc_valid, Some(true));
         assert_eq!(report.backup_header_reciprocal, Some(true));
@@ -491,6 +583,44 @@ mod tests {
         let report = audit(&mut disk).unwrap();
         assert_eq!(report.backup_entry_array_bounds_valid, Some(false));
         assert_eq!(report.backup_entry_array_crc_valid, Some(false));
+    }
+
+    #[test]
+    fn gpt_audit_reports_invalid_partition_entry_identity_and_metadata() {
+        let mut disk = fixture();
+        disk.sectors[2][..16].fill(0);
+        disk.sectors[2][56..58].copy_from_slice(&0xd800u16.to_le_bytes());
+        put64(&mut disk.sectors[2], 48, 1 << 3);
+
+        let second = 128usize;
+        disk.sectors[2][second..second + 16].copy_from_slice(&[9; 16]);
+        disk.sectors[2][second + 16..second + 32].copy_from_slice(&[2; 16]);
+        put64(&mut disk.sectors[2], second + 32, 50);
+        put64(&mut disk.sectors[2], second + 40, 59);
+
+        let third = 256usize;
+        disk.sectors[2][third..third + 16].copy_from_slice(&[7; 16]);
+        put64(&mut disk.sectors[2], third + 32, 60);
+        put64(&mut disk.sectors[2], third + 40, 69);
+        disk.sectors[126] = disk.sectors[2];
+        update_array_crcs(&mut disk);
+
+        let report = audit(&mut disk).unwrap();
+        assert_eq!(report.invalid_type_guids, 1);
+        assert_eq!(report.invalid_unique_guids, 1);
+        assert_eq!(report.duplicate_unique_guids, 1);
+        assert_eq!(report.entries_with_reserved_attributes, 1);
+        assert_eq!(report.entries_with_invalid_names, 1);
+    }
+
+    #[test]
+    fn gpt_audit_rejects_unpaired_surrogates_in_partition_names() {
+        let mut disk = fixture();
+        disk.sectors[2][56..58].copy_from_slice(&0xdc00u16.to_le_bytes());
+        disk.sectors[126] = disk.sectors[2];
+        update_array_crcs(&mut disk);
+        let report = audit(&mut disk).unwrap();
+        assert_eq!(report.entries_with_invalid_names, 1);
     }
 
     #[test]

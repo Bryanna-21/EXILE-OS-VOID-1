@@ -432,3 +432,8 @@ K6.36 adds a standalone GPT metadata audit. It validates the primary header sign
 
 
 K6.37 extends the explicit GPT audit to validate the backup partition-entry array. It checks that the backup header declares the same entry count and size as the primary header, that the array is bounded after the usable-LBA range and before the backup header, and that its CRC matches the backup header. It also compares the bounded backup array bytes with the primary array and reports content divergence separately. The audit remains read-only and does not repair GPT metadata or select/mount partitions.
+
+
+### K6.38 — GPT partition-entry identity and metadata audit
+
+K6.38 extends the explicit GPT audit beyond partition extents and overlap checks. For each used entry, it reports a zero type GUID, a zero unique partition GUID, a repeated unique GUID, reserved attribute bits (bits 3–47), and malformed UTF-16 partition-name data. Name validation checks surrogate pairing and requires any terminator to be followed only by zero code units. Findings are reported independently from extent validity. The scan remains bounded to the existing 128-entry limit and is read-only; it does not repair entries, select partitions, or mount filesystems.
