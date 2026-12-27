@@ -2,7 +2,7 @@
 //!
 //! The journal is explicit and is not automatically attached to FAT32 or VFS.
 //! It requires a device whose flush operation provides a real persistence barrier.
-use crate::drivers::storage::{BlockDevice, SECTOR};
+use crate::drivers::storage::{BlockDevice, FlushableBlockDevice, SECTOR};
 use crate::error::{KernelError, Result};
 
 const MAGIC: &[u8; 8] = b"NEBJRNL1";
@@ -147,13 +147,13 @@ fn crc32(bytes: &[u8]) -> u32 {
 /// Two-header redo journal. Two alternating checksummed headers ensure that a
 /// torn header update leaves the previous valid generation available for recovery.
 /// The region layout is: header A, header B, then one payload sector per record.
-pub struct RedoJournal<D: BlockDevice> {
+pub struct RedoJournal<D: FlushableBlockDevice> {
     device: D,
     start_lba: u64,
     slots: usize,
 }
 
-impl<D: BlockDevice> RedoJournal<D> {
+impl<D: FlushableBlockDevice> RedoJournal<D> {
     pub fn new(device: D, start_lba: u64, journal_sectors: u64) -> Result<Self> {
         if journal_sectors < 3
             || start_lba.checked_add(journal_sectors).is_none()
@@ -248,7 +248,7 @@ impl<D: BlockDevice> RedoJournal<D> {
                 return Err(KernelError::Corrupt);
             }
         }
-        self.device.flush()?;
+        self.device.flush_barrier()?;
         for index in 0..header.count {
             self.device.read(self.start_lba + 2 + index as u64, &mut payload)?;
             self.device.write(header.targets[index], &payload)?;
@@ -376,6 +376,12 @@ mod tests {
 
         fn flush(&mut self) -> Result<()> {
             self.inner.flush()
+        }
+    }
+
+    impl FlushableBlockDevice for FailOnceDisk<'_> {
+        fn flush_barrier(&mut self) -> Result<()> {
+            self.inner.flush_barrier()
         }
     }
 
