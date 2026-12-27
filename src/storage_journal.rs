@@ -48,8 +48,7 @@ impl Header {
         for index in 0..self.count {
             let offset = RECORDS_OFFSET + index * RECORD_SIZE;
             sector[offset..offset + 8].copy_from_slice(&self.targets[index].to_le_bytes());
-            sector[offset + 8..offset + 12]
-                .copy_from_slice(&self.checksums[index].to_le_bytes());
+            sector[offset + 8..offset + 12].copy_from_slice(&self.checksums[index].to_le_bytes());
             sector[offset + 12..offset + 16].copy_from_slice(&(index as u32).to_le_bytes());
         }
         sector[24] = u8::from(self.committed);
@@ -125,7 +124,10 @@ impl Header {
             }
         }
         let used_end = RECORDS_OFFSET + count * RECORD_SIZE;
-        if sector[used_end..HEADER_CRC_OFFSET].iter().any(|byte| *byte != 0) {
+        if sector[used_end..HEADER_CRC_OFFSET]
+            .iter()
+            .any(|byte| *byte != 0)
+        {
             return Err(KernelError::Corrupt);
         }
         Ok(Some(header))
@@ -206,9 +208,7 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
             }
             [Err(_), Ok(Some(b))] => Ok((Some(b), 1)),
             [Ok(Some(a)), Err(_)] => Ok((Some(a), 0)),
-            [Err(_), Ok(None)] | [Ok(None), Err(_)] | [Err(_), Err(_)] => {
-                Err(KernelError::Corrupt)
-            }
+            [Err(_), Ok(None)] | [Ok(None), Err(_)] | [Err(_), Err(_)] => Err(KernelError::Corrupt),
         }
     }
 
@@ -251,7 +251,8 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
         self.validate_targets(&header.targets[..header.count])?;
         let mut payload = [0u8; SECTOR];
         for index in 0..header.count {
-            self.device.read(self.start_lba + 2 + index as u64, &mut payload)?;
+            self.device
+                .read(self.start_lba + 2 + index as u64, &mut payload)?;
             if crc32(&payload) != header.checksums[index] {
                 return Err(KernelError::Corrupt);
             }
@@ -281,10 +282,7 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
     /// after all payload sectors have been flushed. Replay is idempotent; if a target
     /// write or later flush fails, the committed header remains for the next recovery.
     pub fn commit(&mut self, writes: &[(u64, [u8; SECTOR])]) -> Result<u64> {
-        if writes.is_empty()
-            || writes.len() > self.slots
-            || writes.len() > MAX_JOURNAL_RECORDS
-        {
+        if writes.is_empty() || writes.len() > self.slots || writes.len() > MAX_JOURNAL_RECORDS {
             return Err(KernelError::InvalidArgument);
         }
         let mut targets = [0u64; MAX_JOURNAL_RECORDS];
@@ -322,7 +320,8 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
 
         for (index, (target, data)) in writes.iter().enumerate() {
             let mut verify = [0u8; SECTOR];
-            self.device.read(self.start_lba + 2 + index as u64, &mut verify)?;
+            self.device
+                .read(self.start_lba + 2 + index as u64, &mut verify)?;
             if crc32(&verify) != checksums[index] {
                 return Err(KernelError::Corrupt);
             }
@@ -389,7 +388,6 @@ mod tests {
             self.writes += 1;
             self.inner.write(sector, data)
         }
-
     }
 
     impl FlushableBlockDevice for FailOnceDisk<'_> {
@@ -403,7 +401,11 @@ mod tests {
         let mut image = [0u8; SECTOR * 12];
         {
             let disk = RamDisk::new(&mut image).unwrap();
-            let failing = FailOnceDisk { inner: disk, writes: 0, fail_at: 2 };
+            let failing = FailOnceDisk {
+                inner: disk,
+                writes: 0,
+                fail_at: 2,
+            };
             let mut journal = RedoJournal::new(failing, 2, 6).unwrap();
             let data = [0x6d; SECTOR];
             assert_eq!(journal.commit(&[(0, data)]), Err(KernelError::Io));
@@ -427,7 +429,10 @@ mod tests {
         let mut disk = RamDisk::new(&mut image).unwrap();
         let mut journal = RedoJournal::new(&mut disk, 2, 6).unwrap();
         let data = [0x5a; SECTOR];
-        assert_eq!(journal.commit(&[(3, data)]), Err(KernelError::InvalidArgument));
+        assert_eq!(
+            journal.commit(&[(3, data)]),
+            Err(KernelError::InvalidArgument)
+        );
         assert_eq!(
             journal.commit(&[(0, data), (0, data)]),
             Err(KernelError::InvalidArgument)
