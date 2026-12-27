@@ -560,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn partition_view_enforces_relative_bounds_and_forwards_flush() {
+    fn partition_view_enforces_relative_bounds_and_absolute_offset() {
         let mut bytes = [0u8; SECTOR * 8];
         bytes[SECTOR * 3] = 0x5a;
         let disk = RamDisk::new(&mut bytes).unwrap();
@@ -572,6 +572,7 @@ mod tests {
             unique_guid: [0; 16],
         };
         let mut view = PartitionDevice::new(disk, partition).unwrap();
+        assert_eq!(view.absolute_sector_offset(), 3);
         let mut out = [0u8; SECTOR];
         view.read(0, &mut out).unwrap();
         assert_eq!(out[0], 0x5a);
