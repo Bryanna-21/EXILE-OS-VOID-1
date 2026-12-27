@@ -259,7 +259,8 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
         }
         self.device.flush_barrier()?;
         for index in 0..header.count {
-            self.device.read(self.start_lba + 2 + index as u64, &mut payload)?;
+            self.device
+                .read(self.start_lba + 2 + index as u64, &mut payload)?;
             self.device.write(header.targets[index], &payload)?;
         }
         self.device.flush_barrier()?;
