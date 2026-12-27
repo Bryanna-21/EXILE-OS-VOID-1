@@ -76,6 +76,12 @@ impl PartitionTable {
         if index >= self.len { None } else { self.entries[index] }
     }
 
+    /// Open one discovered extent as an independently bounded block device.
+    pub fn open<D: BlockDevice>(&self, device: D, index: usize) -> Result<PartitionDevice<D>> {
+        let partition = self.get(index).ok_or(KernelError::NotFound)?;
+        PartitionDevice::new(device, partition)
+    }
+
     fn empty(scheme: PartitionScheme) -> Self {
         Self { scheme, entries: [None; MAX_PARTITIONS], len: 0 }
     }
@@ -126,6 +132,20 @@ impl PartitionTable {
                     type_guid: [0; 16],
                     unique_guid: [0; 16],
                 })?;
+            }
+        }
+        for left in 0..extended_len {
+            let (left_start, left_end) = extended[left];
+            for partition in table.entries[..table.len].iter().flatten() {
+                let partition_end = partition.end_lba_exclusive()?;
+                if left_start < partition_end && partition.first_lba < left_end {
+                    return Err(KernelError::Corrupt);
+                }
+            }
+            for &(right_start, right_end) in extended.iter().take(left) {
+                if left_start < right_end && right_start < left_end {
+                    return Err(KernelError::Corrupt);
+                }
             }
         }
         for (base, limit) in extended.into_iter().take(extended_len) {
@@ -349,6 +369,26 @@ mod tests {
         bytes[458..462].copy_from_slice(&12u32.to_le_bytes());
         let mut disk = RamDisk::new(&mut bytes).unwrap();
         assert_eq!(PartitionTable::discover(&mut disk), Err(KernelError::Corrupt));
+    }
+
+    #[test]
+    fn discovers_valid_ebr_logical_partition() {
+        let mut bytes = [0u8; SECTOR * 32];
+        blank_mbr(&mut bytes);
+        bytes[450] = 0x0f;
+        bytes[454..458].copy_from_slice(&4u32.to_le_bytes());
+        bytes[458..462].copy_from_slice(&24u32.to_le_bytes());
+        let ebr = &mut bytes[4 * SECTOR..5 * SECTOR];
+        ebr[510] = 0x55;
+        ebr[511] = 0xaa;
+        ebr[450] = 0x0c;
+        ebr[454..458].copy_from_slice(&1u32.to_le_bytes());
+        ebr[458..462].copy_from_slice(&5u32.to_le_bytes());
+        let mut disk = RamDisk::new(&mut bytes).unwrap();
+        let table = PartitionTable::discover(&mut disk).unwrap();
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.get(0).unwrap().first_lba, 5);
+        assert_eq!(table.get(0).unwrap().sector_count, 5);
     }
 
     #[test]
