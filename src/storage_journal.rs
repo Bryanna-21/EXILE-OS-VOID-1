@@ -8,7 +8,7 @@ use crate::error::{KernelError, Result};
 const MAGIC: &[u8; 8] = b"NEBJRNL1";
 const VERSION: u32 = 1;
 const HEADER_CRC_OFFSET: usize = SECTOR - 4;
-const RECORDS_OFFSET: usize = 24;
+const RECORDS_OFFSET: usize = 28;
 const RECORD_SIZE: usize = 16;
 pub const MAX_JOURNAL_RECORDS: usize = (HEADER_CRC_OFFSET - RECORDS_OFFSET) / RECORD_SIZE;
 
@@ -52,7 +52,7 @@ impl Header {
                 .copy_from_slice(&self.checksums[index].to_le_bytes());
             sector[offset + 12..offset + 16].copy_from_slice(&(index as u32).to_le_bytes());
         }
-        sector[24 - 1] = u8::from(self.committed);
+        sector[24] = u8::from(self.committed);
         let checksum = crc32(&sector[..HEADER_CRC_OFFSET]);
         sector[HEADER_CRC_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
         sector
@@ -81,7 +81,7 @@ impl Header {
                 .try_into()
                 .map_err(|_| KernelError::Corrupt)?,
         ) as usize;
-        if count > slots || count > MAX_JOURNAL_RECORDS || sector[24..RECORDS_OFFSET].iter().any(|b| *b != 0) {
+        if count > slots || count > MAX_JOURNAL_RECORDS || sector[25..RECORDS_OFFSET].iter().any(|b| *b != 0) {
             return Err(KernelError::Corrupt);
         }
         let generation = u64::from_le_bytes(
@@ -89,7 +89,7 @@ impl Header {
                 .try_into()
                 .map_err(|_| KernelError::Corrupt)?,
         );
-        let committed = match sector[23] {
+        let committed = match sector[24] {
             0 => false,
             1 => true,
             _ => return Err(KernelError::Corrupt),
