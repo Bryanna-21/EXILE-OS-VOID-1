@@ -27,7 +27,7 @@ The kernel self-test now repeats 16 parent/child IPC process lifecycles and chec
 - VirtIO network TX/RX is not implemented; network devices are discovered but remain non-operational.
 - VirtIO GPU presentation and input event delivery are not connected to live kernel device drivers. Zig graphics/input components currently have host-side service tests, not hardware-backed QEMU delivery.
 - The Zig service manager is a bounded dependency/restart state machine, not yet a kernel-backed process supervisor with service launch, monitoring and restart.
-- The ABI has working process, IPC, block and file operations plus process-owned rights checks, but does not expose a complete general-purpose capability/handle management syscall family.
+- The ABI has working process, IPC, block and file operations plus capability enumeration, inspection, close and restricted parent/child transfer. Kernel-controlled object creation/grant remains intentional; arbitrary userspace object creation and unrestricted service-channel creation are not exposed.
 - The 16-cycle IPC stress is a bounded regression, not a comprehensive long-duration, multi-process or adversarial stress campaign. Device reset/recovery and systematic fault injection remain incomplete.
 - Physical-device/SoC qualification, power management, real radios, display/input hardware, and independent security review remain outside the QEMU evidence.
 - K7's software DMA guard is not an IOMMU; drivers remain trusted kernel code. SMP remains disabled.
