@@ -29,6 +29,15 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | VirtIO input | QEMU virt | Transport discovery | Discovery only |
 | W^X and process permissions | Both | ELF validation, descriptor permissions and user-copy checks | Implemented in bounded address spaces |
 | Driver sandboxing/DMA isolation | Both | No complete mechanism | Not implemented |
+| Mounted persistent root volume | AArch64/ARMv7-A QEMU virt | NebulaVfs mounts existing NebulaFS v1 or FAT32; unformatted media remains untouched | Implemented and exercised |
+| Filesystem reboot persistence | Both architectures | Zig creates and reads `/k6test`; same disk is rebooted and payload revalidated | K8 QEMU qualification |
+| Cross-architecture volume compatibility | AArch64 to ARMv7-A and reverse reboot | Same retained NebulaFS and FAT32 images mounted by both kernels; exact payload checked | K8 QEMU qualification |
+| Parent/child IPC process churn | Both architectures | 16 repeated user process/IPC/wait/reap cycles with frame-count restoration check | Implemented; bounded stress |
+| VirtIO network TX/RX | QEMU virt | Device discovery only | Not implemented |
+| VirtIO GPU presentation | QEMU virt | Device discovery; Zig graphics model host-tested | Not hardware integrated |
+| VirtIO input delivery | QEMU virt | Device discovery; Zig input model host-tested | Not hardware integrated |
+| Kernel-backed service supervision | QEMU virt | Zig service dependency/restart state machine only | Not integrated |
+| Physical-device qualification | ARM SoCs/phones | No physical-device test evidence | Not qualified |
 | Full K8 qualification | QEMU/physical devices | End-to-end gaps remain | Not complete |
 
 ## CI evidence
