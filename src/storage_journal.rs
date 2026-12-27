@@ -324,7 +324,7 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drivers::storage::RamDisk;
+    use crate::drivers::storage::{FlushableBlockDevice, RamDisk};
 
     #[test]
     fn commit_writes_all_targets_and_leaves_clean_generation() {
