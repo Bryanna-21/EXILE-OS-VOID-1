@@ -223,3 +223,8 @@ fixed-size storage, performs no writes, and does not alter mount behavior.
 ## 2026-12-27 — K6.36
 
 Added a bounded, read-only GPT audit covering primary header CRC and geometry, partition-entry-array bounds and CRC, partition extent validity and overlaps, and reciprocal backup-header metadata. Entry scanning is capped at 128 records. No mount selection, partition mounting, repair, or media writes were introduced.
+
+
+## 2026-12-27 — K6.37
+
+Extended the bounded, read-only GPT audit to inspect the backup partition-entry array. The audit validates backup-array bounds and CRC, verifies entry geometry against the primary header, and compares backup array contents with the primary array. Tests cover a valid mirrored array, corrupted backup content/CRC, and an array placed inside the usable-LBA region. No repair, mount selection, or media writes were introduced.
