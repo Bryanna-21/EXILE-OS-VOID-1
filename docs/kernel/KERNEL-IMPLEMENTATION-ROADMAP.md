@@ -37,13 +37,13 @@ See K3-INTERRUPT-TIMER-SUBSYSTEM.md.
 
 ## K4 — Multitasking and synchronization (partially implemented)
 
-Existing architecture context switching, fixed-slot preemption, process IDs, ELF process lifecycle and cleanup remain. Scheduler state includes blocked/wake and priority controls, generation-safe deadline wakeups, and tick catch-up. General wait queues, mutexes, spinlocks, blocking IPC/wait integration and SMP are not complete.
+AArch64 and ARMv7-A context switching and fixed-slot preemption are integrated with process IDs, ELF lifecycle and cleanup. Bounded generation-tagged FIFO wait queues, kernel mutex state, lock-order diagnostics, blocking SYS_RECV and blocking parent/child SYS_WAIT are implemented with trap-frame retry on both architectures. These mechanisms are serialized by the IRQ-masked single-core critical section; they are not SMP-safe. Contention, cancellation, child-fault wakeup and unified thread/resource lifecycle ownership remain incomplete. K8 adds 16 repeated parent/child IPC process lifecycles with frame-count restoration as a bounded regression.
 
 See K4-MULTITASKING.md.
 
 ## K5 — Syscall ABI and kernel services (partially implemented)
 
-ABI v1, process spawn/wait, bounded IPC, handles, one-page data mapping and block sector read/write syscall numbers exist. Syscall user buffers receive page-by-page permission checks and bounded copy-in/copy-out. A complete capability syscall family, blocking IPC and a complete Zig ABI contract remain outstanding.
+ABI v1 exposes process spawn/wait, bounded blocking parent/child IPC, PID, one-page data mapping, block sector read/write and file open/read/write/seek/close/directory-read operations. User buffers receive page-by-page permission checks and bounded kernel-buffer copy-in/copy-out; K7 adds narrow architecture-specific user-copy fault recovery and process-owned block/file/IPC rights enforcement. A general userspace capability/handle syscall family, arbitrary service channels and a complete Zig ABI contract remain outstanding.
 
 See K5-SYSCALL-AND-KERNEL-ABI.md.
 
@@ -69,6 +69,6 @@ See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 
 ## CI and branch policy
 
-Latest K3 validation on `7b9fd6145f3fb4d739ae49359919ddaee804ee15`: Host checks **51538085532**, Quality **51538085684**, ARM build/QEMU **51538085523**, and Zig userspace U1 **51538085529** all passed. Every subsequent code milestone must also pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
+K8 code validation on `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`: Host checks **52133139141**, Quality **52133139067**, ARM build/QEMU **52133139131**, and Zig userspace U1 **52133139137** all passed. The ARM/QEMU run passed the persistent NebulaFS/FAT32 reboot and cross-architecture sequences, the 15-configuration acceptance matrix and artifact upload. Every subsequent code milestone must also pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
 
 K8 integration and qualification is the active milestone after K7. Keep ABI v1 and the established AArch64/ARMv7-A boot contracts compatible; do not enable SMP or claim physical-device readiness from QEMU. Do not merge without explicit user authorization. Preserve the existing U-series/R-series work and report only tested functionality.
