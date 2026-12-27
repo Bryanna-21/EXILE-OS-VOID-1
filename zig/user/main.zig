@@ -12,8 +12,8 @@ fn verifyFileContents(fd: usize, payload: []const u8, stage: []const u8) bool {
     if ((syscall.seek(fd, 0) catch return fileTestFailure(stage)) != 0) {
         return fileTestFailure("seek-result");
     }
-    var output: [payload.len]u8 = undefined;
-    const count = syscall.read(fd, &output) catch return fileTestFailure(stage);
+    var output: [64]u8 = undefined;
+    const count = syscall.read(fd, output[0..payload.len]) catch return fileTestFailure(stage);
     if (count != payload.len) return fileTestFailure("read-count");
     for (payload, 0..) |byte, index| {
         if (output[index] != byte) return fileTestFailure("read-content");
