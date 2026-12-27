@@ -429,3 +429,6 @@ GPT, mount logical partitions, change mount selection, or modify media.
 ### K6.36 — bounded read-only GPT partition audit
 
 K6.36 adds a standalone GPT metadata audit. It validates the primary header signature, supported header size and CRC, current/backup LBA relationships, usable-LBA bounds, disk GUID presence, and bounded partition-entry-array geometry and CRC. It scans at most 128 entries, validates used partition extents against the usable range, and reports overlapping extents. When the backup header is addressable, its signature, header CRC, reciprocal LBAs, disk GUID, usable range, and entry-array checksum declaration are compared with the primary header. The audit is explicit, performs no writes, does not select or mount partitions, and does not replace MBR/EBR inspection.
+
+
+K6.37 extends the explicit GPT audit to validate the backup partition-entry array. It checks that the backup header declares the same entry count and size as the primary header, that the array is bounded after the usable-LBA range and before the backup header, and that its CRC matches the backup header. It also compares the bounded backup array bytes with the primary array and reports content divergence separately. The audit remains read-only and does not repair GPT metadata or select/mount partitions.
