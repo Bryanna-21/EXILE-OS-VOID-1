@@ -601,7 +601,8 @@ impl<D: BlockDevice> Fat32<D> {
         let mut logical_valid = [false; 64];
         let mut logical_count = 0usize;
         for primary in 0..4 {
-            if !valid_extents[primary] || !EXTENDED_MBR_TYPES.contains(&mbr[446 + primary * 16 + 4]) {
+            if !valid_extents[primary] || !EXTENDED_MBR_TYPES.contains(&mbr[446 + primary * 16 + 4])
+            {
                 continue;
             }
             report.extended_partition_entries = report.extended_partition_entries.saturating_add(1);
