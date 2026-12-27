@@ -33,3 +33,16 @@ The kernel self-test now repeats 16 parent/child IPC process lifecycles and chec
 - K7's software DMA guard is not an IOMMU; drivers remain trusted kernel code. SMP remains disabled.
 
 **Status:** Partially implemented. Persistent filesystem reboot and cross-architecture integration are now covered by repeatable QEMU acceptance tests. K8 is not complete and no production-ready or physical-device qualification claim is made.
+
+## CI evidence
+
+Validated K8 code commit: `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`.
+
+| Workflow | Run | Result |
+|---|---:|---|
+| Host checks | `52133139141` | Passed: Rust formatting, host tests and Clippy |
+| Quality | `52133139067` | Passed: Zig/Rust formatting and Zig host test suites |
+| ARM build and QEMU boot | `52133139131` | Passed: AArch64/ARMv7-A builds and boots, NebulaFS/FAT32 reboot sequences, 15/15 QEMU matrix cases, artifact upload |
+| Zig userspace U1 | `52133139137` | Passed: both architectures, U1–U10 host checks, ABI validation and ELF inspection |
+
+The QEMU workflow artifact is `nebula-mobile-arm-qemu-52133139131`; it contains the retained test volumes and per-boot serial logs and expires after 14 days.
