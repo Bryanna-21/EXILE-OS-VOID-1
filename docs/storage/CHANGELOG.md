@@ -218,3 +218,8 @@ traversal. It validates EBR signatures, logical partition extents, and links
 relative to the extended-partition base; reports malformed EBRs, loops,
 truncation at the fixed traversal budget, and logical-extent overlaps. Uses
 fixed-size storage, performs no writes, and does not alter mount behavior.
+
+
+## 2026-12-27 — K6.36
+
+Added a bounded, read-only GPT audit covering primary header CRC and geometry, partition-entry-array bounds and CRC, partition extent validity and overlaps, and reciprocal backup-header metadata. Entry scanning is capped at 128 records. No mount selection, partition mounting, repair, or media writes were introduced.
