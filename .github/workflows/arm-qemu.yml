@@ -71,15 +71,20 @@ jobs:
       - name: Boot ARMv7-A and require self-test PASS
         run: ./run.sh armv7
 
-      - name: Boot both architectures with NebulaFS and exercise file syscalls
+      - name: Qualify NebulaFS writes across reboot and architecture handoff
         run: |
-          NEBULA_FS_TEST=1 ./run.sh aarch64
-          NEBULA_FS_TEST=1 ./run.sh armv7
+          mkdir -p dist/shared
+          NEBULA_FS_TEST=1 NEBULA_DISK_IMAGE=dist/shared/nebula-fs.img QEMU_LOG_NAME=nebula-first-aarch64.log ./run.sh aarch64
+          NEBULA_FS_TEST=1 PERSISTENCE_TEST=1 NEBULA_DISK_IMAGE=dist/shared/nebula-fs.img QEMU_LOG_NAME=nebula-reboot-aarch64.log ./run.sh aarch64
+          NEBULA_FS_TEST=1 PERSISTENCE_TEST=1 NEBULA_DISK_IMAGE=dist/shared/nebula-fs.img QEMU_LOG_NAME=nebula-cross-arch-armv7.log ./run.sh armv7
+          NEBULA_FS_TEST=1 PERSISTENCE_TEST=1 NEBULA_DISK_IMAGE=dist/shared/nebula-fs.img QEMU_LOG_NAME=nebula-reboot-armv7.log ./run.sh armv7
 
-      - name: Boot both architectures with FAT32 and exercise create, truncate and file syscalls
+      - name: Qualify FAT32 writes across reboot and architecture handoff
         run: |
-          FAT32_FS_TEST=1 ./run.sh aarch64
-          FAT32_FS_TEST=1 ./run.sh armv7
+          FAT32_FS_TEST=1 NEBULA_DISK_IMAGE=dist/shared/fat32.img QEMU_LOG_NAME=fat32-first-aarch64.log ./run.sh aarch64
+          FAT32_FS_TEST=1 PERSISTENCE_TEST=1 NEBULA_DISK_IMAGE=dist/shared/fat32.img QEMU_LOG_NAME=fat32-reboot-aarch64.log ./run.sh aarch64
+          FAT32_FS_TEST=1 PERSISTENCE_TEST=1 NEBULA_DISK_IMAGE=dist/shared/fat32.img QEMU_LOG_NAME=fat32-cross-arch-armv7.log ./run.sh armv7
+          FAT32_FS_TEST=1 PERSISTENCE_TEST=1 NEBULA_DISK_IMAGE=dist/shared/fat32.img QEMU_LOG_NAME=fat32-reboot-armv7.log ./run.sh armv7
 
       - name: Run QEMU acceptance matrix
         env:
