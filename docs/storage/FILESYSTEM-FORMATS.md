@@ -437,3 +437,8 @@ K6.37 extends the explicit GPT audit to validate the backup partition-entry arra
 ### K6.38 — GPT partition-entry identity and metadata audit
 
 K6.38 extends the explicit GPT audit beyond partition extents and overlap checks. For each used entry, it reports a zero type GUID, a zero unique partition GUID, a repeated unique GUID, reserved attribute bits (bits 3–47), and malformed UTF-16 partition-name data. Name validation checks surrogate pairing and requires any terminator to be followed only by zero code units. Findings are reported independently from extent validity. The scan remains bounded to the existing 128-entry limit and is read-only; it does not repair entries, select partitions, or mount filesystems.
+
+
+### K6.39 — GPT header revision and reserved-field audit
+
+K6.39 adds independent primary- and backup-header checks for the supported GPT 1.0 revision value and the required zero reserved 32-bit field. A header can therefore have a valid CRC while still being reported as using an unsupported revision or a nonzero reserved field. When the backup header is unavailable, its new fields remain unknown. The audit remains bounded and read-only; it does not rewrite headers, choose a partition table copy, or mount partitions.

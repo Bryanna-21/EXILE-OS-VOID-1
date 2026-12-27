@@ -12,6 +12,8 @@ pub struct GptAuditReport {
     pub primary_signature_valid: bool,
     pub primary_header_size_valid: bool,
     pub primary_header_crc_valid: bool,
+    pub primary_revision_supported: bool,
+    pub primary_reserved_field_zero: bool,
     pub primary_current_lba_valid: bool,
     pub primary_backup_lba_valid: bool,
     pub usable_lba_range_valid: bool,
@@ -30,6 +32,8 @@ pub struct GptAuditReport {
     pub overlapping_partition_pairs: u32,
     pub backup_header_signature_valid: Option<bool>,
     pub backup_header_crc_valid: Option<bool>,
+    pub backup_revision_supported: Option<bool>,
+    pub backup_reserved_field_zero: Option<bool>,
     pub backup_header_reciprocal: Option<bool>,
     pub backup_entry_array_bounds_valid: Option<bool>,
     pub backup_entry_array_crc_valid: Option<bool>,
@@ -131,6 +135,9 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
     let header_size = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
     let size_valid = (MIN_HEADER_SIZE..=SECTOR as u32).contains(&header_size);
     let header_crc = signature && size_valid && header_crc_valid(&header);
+    let revision = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    let revision_supported = revision == 0x0001_0000;
+    let reserved_field_zero = header[20..24].iter().all(|byte| *byte == 0);
     let current = u64::from_le_bytes(
         header[24..32]
             .try_into()
@@ -294,6 +301,8 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
     let (
         backup_signature,
         backup_crc,
+        backup_revision,
+        backup_reserved_zero,
         reciprocal,
         backup_array_bounds,
         backup_array_crc,
@@ -311,6 +320,13 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         let backup_crc = backup_signature
             && (MIN_HEADER_SIZE..=SECTOR as u32).contains(&backup_size)
             && header_crc_valid(&backup_header);
+        let backup_revision = u32::from_le_bytes([
+            backup_header[8],
+            backup_header[9],
+            backup_header[10],
+            backup_header[11],
+        ]) == 0x0001_0000;
+        let backup_reserved_zero = backup_header[20..24].iter().all(|byte| *byte == 0);
         let backup_current = u64::from_le_bytes(
             backup_header[24..32]
                 .try_into()
@@ -402,19 +418,23 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         (
             Some(backup_signature),
             Some(backup_crc),
+            Some(backup_revision),
+            Some(backup_reserved_zero),
             Some(reciprocal),
             Some(backup_array_bounds),
             backup_array_crc,
             backup_array_matches,
         )
     } else {
-        (None, None, None, None, None, None)
+        (None, None, None, None, None, None, None, None)
     };
 
     Ok(GptAuditReport {
         primary_signature_valid: signature,
         primary_header_size_valid: size_valid,
         primary_header_crc_valid: header_crc,
+        primary_revision_supported: revision_supported,
+        primary_reserved_field_zero: reserved_field_zero,
         primary_current_lba_valid: current_valid,
         primary_backup_lba_valid: backup_valid,
         usable_lba_range_valid: usable_valid,
@@ -433,6 +453,8 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         overlapping_partition_pairs: overlaps,
         backup_header_signature_valid: backup_signature,
         backup_header_crc_valid: backup_crc,
+        backup_revision_supported: backup_revision,
+        backup_reserved_field_zero: backup_reserved_zero,
         backup_header_reciprocal: reciprocal,
         backup_entry_array_bounds_valid: backup_array_bounds,
         backup_entry_array_crc_valid: backup_array_crc,
@@ -527,6 +549,8 @@ mod tests {
         let report = audit(&mut disk).unwrap();
         assert!(report.primary_signature_valid);
         assert!(report.primary_header_crc_valid);
+        assert!(report.primary_revision_supported);
+        assert!(report.primary_reserved_field_zero);
         assert!(report.entry_array_bounds_valid);
         assert_eq!(report.entry_array_crc_valid, Some(true));
         assert_eq!(report.used_entries, 1);
@@ -538,11 +562,31 @@ mod tests {
         assert_eq!(report.entries_with_invalid_names, 0);
         assert_eq!(report.backup_header_signature_valid, Some(true));
         assert_eq!(report.backup_header_crc_valid, Some(true));
+        assert_eq!(report.backup_revision_supported, Some(true));
+        assert_eq!(report.backup_reserved_field_zero, Some(true));
         assert_eq!(report.backup_header_reciprocal, Some(true));
         assert_eq!(report.backup_entry_array_bounds_valid, Some(true));
         assert_eq!(report.backup_entry_array_crc_valid, Some(true));
         assert_eq!(report.backup_entry_array_matches_primary, Some(true));
         assert_eq!(disk.sectors, before);
+    }
+
+    #[test]
+    fn gpt_audit_reports_primary_and_backup_revision_and_reserved_fields() {
+        let mut disk = fixture();
+        put32(&mut disk.sectors[1], 8, 0x0002_0000);
+        disk.sectors[1][20] = 1;
+        seal_header(&mut disk.sectors[1]);
+        put32(&mut disk.sectors[127], 8, 0x0002_0000);
+        disk.sectors[127][20] = 1;
+        seal_header(&mut disk.sectors[127]);
+        let report = audit(&mut disk).unwrap();
+        assert!(report.primary_header_crc_valid);
+        assert!(!report.primary_revision_supported);
+        assert!(!report.primary_reserved_field_zero);
+        assert_eq!(report.backup_header_crc_valid, Some(true));
+        assert_eq!(report.backup_revision_supported, Some(false));
+        assert_eq!(report.backup_reserved_field_zero, Some(false));
     }
 
     #[test]
