@@ -291,9 +291,15 @@ mod tests {
         let second = table.insert(8, 12, ObjectType::File, RIGHT_WRITE).unwrap();
         assert_eq!(table.lookup(7, first).unwrap().object_id, 11);
         assert_eq!(table.lookup(8, first), Err(HandleError::WrongOwner));
-        assert_eq!(table.owned_from(7, 0).unwrap(), (0, table.lookup(7, first).unwrap()));
+        assert_eq!(
+            table.owned_from(7, 0).unwrap(),
+            (0, table.lookup(7, first).unwrap())
+        );
         assert_eq!(table.owned_from(7, 1), None);
-        assert_eq!(table.owned_from(8, 0).unwrap(), (1, table.lookup(8, second).unwrap()));
+        assert_eq!(
+            table.owned_from(8, 0).unwrap(),
+            (1, table.lookup(8, second).unwrap())
+        );
         assert_eq!(table.owned_from(0, 0), None);
         assert_eq!(table.owned_from(7, MAX_HANDLES), None);
         table.revoke(7, first).unwrap();
