@@ -20,15 +20,17 @@ K6.5 provides root-directory lookup and iteration, 8.3 short names, file reads, 
 - Host persistence tests covering remount, nested lookup, multi-cluster growth, directory extension, truncation, and mirrored FAT updates.
 - QEMU file-syscall round trips on both AArch64 and ARMv7-A using a generated FAT32 volume.
 
-The supported namespace remains deliberately bounded:
+The supported namespace is deliberately bounded but includes the K6 extensions documented below:
 
-- VFAT long-name records are skipped; only validated 8.3 names are accepted.
-- Existing directories can be traversed, but directory creation/removal and file unlink/rename are not implemented.
+- VFAT long names are supported through a bounded codec and directory integration; the VFS name buffer and two-record LFN limit cap accepted names. Short-name aliases are collision checked.
+- Nested directory traversal, directory creation/removal, regular-file unlink, same-directory rename, regular-file cross-directory moves, and supported file operations are implemented. Cross-parent directory moves remain unsupported.
 - Sparse-file semantics are not implemented; VFS seeks remain bounded to the current file size.
 - File writes are synchronous sector read-modify-write operations. There is no journal, copy-on-write metadata transaction, or crash-atomic guarantee across FAT copies and directory entries.
 - Mirrored-FAT mode is required; volumes selecting a single active FAT are rejected. The first FAT copy is authoritative for allocation decisions. Allocation/link updates write the primary copy first; frees update secondary copies first and the primary last, preferring a leak over accidental reuse after a partial write failure. Divergent copies are reported by an explicit read-only inspection; an explicit primary-to-secondary repair primitive exists, but mount never repairs mirrors.
 - FSInfo free-count and next-free hints are advisory and maintained best-effort; the FAT remains authoritative.
 - Device flush capability depends on the underlying block driver; the current VirtIO transport reports flush as unsupported.
+
+The explicit partition API in `src/partition.rs` discovers validated MBR/EBR or GPT partitions and can wrap an extent in a bounded `PartitionDevice`. GPT discovery requires consistent primary and backup metadata and rejects hybrid MBR layouts. Discovery does not automatically select or mount a partition, and it does not change the existing boot path.
 
 Unsupported operations return an error rather than silently changing filesystem structure. A blank, unrecognized, or malformed medium is left unchanged. FAT32 support does not replace or reformat NebulaFS volumes.
 
