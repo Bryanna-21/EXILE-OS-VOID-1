@@ -27,6 +27,18 @@ FAT32 supports bounded nested directory traversal, regular-file creation, cluste
 
 These operations are not journaled. A reset or power loss between sector writes can leave divergent FAT copies or partially updated directory metadata. Explicit primary-to-secondary FAT repair is destructive to secondary-only data and is never invoked automatically.
 
+## Explicit redo-journal primitive (K7.1)
+
+`src/storage_journal.rs` provides a bounded caller-managed redo journal with
+two alternating checksummed headers and fixed payload sectors. It supports
+single-sector target updates, validates all payload checksums before recovery
+replay, and leaves a committed log available when target writes fail. The
+journal is not yet wired into FAT32, NebulaFS, VFS, or boot. Callers must reserve
+a non-overlapping region and invoke recovery before exposing protected data.
+Every commit requires a real `BlockDevice::flush` persistence barrier; the
+current VirtIO-MMIO v1 adapter returns `Unsupported`, so it cannot currently
+host durable journal transactions. See [K7.1 redo journal](K7-1-REDO-JOURNAL.md).
+
 ## Device and durability limits
 
 - The current physical driver is the legacy VirtIO-MMIO v1 polling implementation for the QEMU platform; it is serialized for the single-core kernel.
