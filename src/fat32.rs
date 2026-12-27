@@ -534,8 +534,7 @@ impl<D: BlockDevice> Fat32<D> {
 
             report.non_empty_entries = report.non_empty_entries.saturating_add(1);
             if status != 0 && status != 0x80 {
-                report.invalid_boot_indicators =
-                    report.invalid_boot_indicators.saturating_add(1);
+                report.invalid_boot_indicators = report.invalid_boot_indicators.saturating_add(1);
             }
             let end = start.checked_add(count);
             let extent_valid = partition_type != 0
@@ -555,8 +554,7 @@ impl<D: BlockDevice> Fat32<D> {
                 && start == self.geometry.volume_start
                 && count == self.geometry.volume_sectors
             {
-                report.matching_volume_entries =
-                    report.matching_volume_entries.saturating_add(1);
+                report.matching_volume_entries = report.matching_volume_entries.saturating_add(1);
                 if report.mounted_partition_entry.is_none() {
                     report.mounted_partition_entry = Some(index as u8);
                     report.mounted_partition_type = Some(partition_type);
@@ -569,10 +567,7 @@ impl<D: BlockDevice> Fat32<D> {
                 continue;
             }
             for right in (left + 1)..4 {
-                if valid_extents[right]
-                    && starts[left] < ends[right]
-                    && starts[right] < ends[left]
-                {
+                if valid_extents[right] && starts[left] < ends[right] && starts[right] < ends[left] {
                     report.overlapping_partition_pairs =
                         report.overlapping_partition_pairs.saturating_add(1);
                 }
@@ -3034,8 +3029,7 @@ mod tests {
         mbr[entry] = 0x80;
         mbr[entry + 4] = 0x0c;
         mbr[entry + 8..entry + 12].copy_from_slice(&(start as u32).to_le_bytes());
-        mbr[entry + 12..entry + 16]
-            .copy_from_slice(&(volume_sectors as u32).to_le_bytes());
+        mbr[entry + 12..entry + 16].copy_from_slice(&(volume_sectors as u32).to_le_bytes());
         mbr[510..512].copy_from_slice(&MBR_SIGNATURE);
         MemDisk { sectors }
     }
@@ -3920,8 +3914,7 @@ mod tests {
         let mut disk = partitioned_fixture();
         let second = 446 + 16;
         disk.sectors[0][second + 4] = 0x83;
-        disk.sectors[0][second + 8..second + 12]
-            .copy_from_slice(&u32::MAX.to_le_bytes());
+        disk.sectors[0][second + 8..second + 12].copy_from_slice(&u32::MAX.to_le_bytes());
         disk.sectors[0][second + 12..second + 16].copy_from_slice(&2u32.to_le_bytes());
         let before = disk.sectors[0];
         let mut fs = Fat32::mount(disk).unwrap();
