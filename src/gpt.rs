@@ -247,12 +247,36 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
                 .try_into()
                 .map_err(|_| KernelError::Corrupt)?,
         );
-        let backup_first = u64::from_le_bytes(backup_header[40..48].try_into().map_err(|_| KernelError::Corrupt)?);
-        let backup_last = u64::from_le_bytes(backup_header[48..56].try_into().map_err(|_| KernelError::Corrupt)?);
-        let backup_entries_lba = u64::from_le_bytes(backup_header[72..80].try_into().map_err(|_| KernelError::Corrupt)?);
-        let backup_entry_count = u32::from_le_bytes(backup_header[80..84].try_into().map_err(|_| KernelError::Corrupt)?);
-        let backup_entry_size = u32::from_le_bytes(backup_header[84..88].try_into().map_err(|_| KernelError::Corrupt)?);
-        let backup_expected_array_crc = u32::from_le_bytes(backup_header[88..92].try_into().map_err(|_| KernelError::Corrupt)?);
+        let backup_first = u64::from_le_bytes(
+            backup_header[40..48]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let backup_last = u64::from_le_bytes(
+            backup_header[48..56]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let backup_entries_lba = u64::from_le_bytes(
+            backup_header[72..80]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let backup_entry_count = u32::from_le_bytes(
+            backup_header[80..84]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let backup_entry_size = u32::from_le_bytes(
+            backup_header[84..88]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let backup_expected_array_crc = u32::from_le_bytes(
+            backup_header[88..92]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
         let reciprocal = backup_current == backup
             && backup_peer == current
             && backup_header[56..72] == header[56..72]
@@ -279,20 +303,36 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
             let mut backup_sector = [0u8; SECTOR];
             while consumed < bytes {
                 let offset = consumed / SECTOR as u64;
-                let primary_lba = entries_lba.checked_add(offset).ok_or(KernelError::Corrupt)?;
-                let backup_lba = backup_entries_lba.checked_add(offset).ok_or(KernelError::Corrupt)?;
+                let primary_lba = entries_lba
+                    .checked_add(offset)
+                    .ok_or(KernelError::Corrupt)?;
+                let backup_lba = backup_entries_lba
+                    .checked_add(offset)
+                    .ok_or(KernelError::Corrupt)?;
                 device.read(primary_lba, &mut primary_sector)?;
                 device.read(backup_lba, &mut backup_sector)?;
                 let take = core::cmp::min(SECTOR as u64, bytes - consumed) as usize;
                 crc = crc32_update(crc, &backup_sector[..take]);
-                if primary_sector[..take] != backup_sector[..take] { matches_primary = false; }
+                if primary_sector[..take] != backup_sector[..take] {
+                    matches_primary = false;
+                }
                 consumed += take as u64;
             }
-            (Some(!crc == backup_expected_array_crc), Some(matches_primary))
+            (
+                Some(!crc == backup_expected_array_crc),
+                Some(matches_primary),
+            )
         } else {
             (Some(false), Some(false))
         };
-        (Some(backup_signature), Some(backup_crc), Some(reciprocal), Some(backup_array_bounds), backup_array_crc, backup_array_matches)
+        (
+            Some(backup_signature),
+            Some(backup_crc),
+            Some(reciprocal),
+            Some(backup_array_bounds),
+            backup_array_crc,
+            backup_array_matches,
+        )
     } else {
         (None, None, None, None, None, None)
     };
