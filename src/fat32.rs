@@ -3941,8 +3941,7 @@ mod tests {
         let disk = partitioned_fixture();
         let mut fs = Fat32::mount(disk).unwrap();
         let entry = 446;
-        fs.device.sectors[0][entry + 12..entry + 16]
-            .copy_from_slice(&100u32.to_le_bytes());
+        fs.device.sectors[0][entry + 12..entry + 16].copy_from_slice(&100u32.to_le_bytes());
         let report = fs.audit_partition_table().unwrap();
         assert_eq!(report.matching_volume_entries, 0);
         assert_eq!(report.mounted_volume_entry_matches, Some(false));
