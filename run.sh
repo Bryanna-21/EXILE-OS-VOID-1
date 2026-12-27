@@ -18,6 +18,7 @@ if [[ -n "${NEBULA_DISK_IMAGE:-}" ]]; then
   keep_disk=1
 else
   disk="$(mktemp)"
+  rm -f "$disk"
 fi
 log_name="${QEMU_LOG_NAME:-qemu.log}"
 nebula_test="${NEBULA_FS_TEST:-0}"
