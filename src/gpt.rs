@@ -1,0 +1,312 @@
+//! Explicit, bounded, read-only GPT partition metadata audit.
+use crate::drivers::storage::{BlockDevice, SECTOR};
+use crate::error::{KernelError, Result};
+
+const GPT_SIGNATURE: &[u8; 8] = b"EFI PART";
+const MAX_GPT_ENTRIES: u32 = 128;
+const MIN_HEADER_SIZE: u32 = 92;
+const MAX_ENTRY_SIZE: u32 = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GptAuditReport {
+    pub primary_signature_valid: bool,
+    pub primary_header_size_valid: bool,
+    pub primary_header_crc_valid: bool,
+    pub primary_current_lba_valid: bool,
+    pub primary_backup_lba_valid: bool,
+    pub usable_lba_range_valid: bool,
+    pub disk_guid_nonzero: bool,
+    pub entry_count: u32,
+    pub entry_size: u32,
+    pub entry_array_bounds_valid: bool,
+    pub entry_array_crc_valid: Option<bool>,
+    pub used_entries: u32,
+    pub invalid_partition_entries: u32,
+    pub overlapping_partition_pairs: u32,
+    pub backup_header_signature_valid: Option<bool>,
+    pub backup_header_crc_valid: Option<bool>,
+    pub backup_header_reciprocal: Option<bool>,
+}
+
+fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+    crc
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    !crc32_update(!0, bytes)
+}
+
+fn read_bytes<D: BlockDevice>(device: &mut D, start: u64, offset: u64, out: &mut [u8]) -> Result<()> {
+    let mut absolute = offset;
+    let mut written = 0usize;
+    let mut sector = [0u8; SECTOR];
+    while written < out.len() {
+        let lba = start.checked_add(absolute / SECTOR as u64).ok_or(KernelError::Corrupt)?;
+        let within = (absolute % SECTOR as u64) as usize;
+        device.read(lba, &mut sector)?;
+        let count = core::cmp::min(SECTOR - within, out.len() - written);
+        out[written..written + count].copy_from_slice(&sector[within..within + count]);
+        written += count;
+        absolute = absolute.checked_add(count as u64).ok_or(KernelError::Corrupt)?;
+    }
+    Ok(())
+}
+
+fn header_crc_valid(header: &[u8; SECTOR]) -> bool {
+    let size = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
+    if !(MIN_HEADER_SIZE as usize..=SECTOR).contains(&size) {
+        return false;
+    }
+    let expected = u32::from_le_bytes([header[16], header[17], header[18], header[19]]);
+    let mut copy = *header;
+    copy[16..20].fill(0);
+    crc32(&copy[..size]) == expected
+}
+
+/// Audit a GPT primary header, bounded entry array, and reciprocal backup header.
+/// This operation never writes and is not called by filesystem mount.
+pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
+    if device.sector_count() < 3 {
+        return Err(KernelError::Corrupt);
+    }
+    let mut header = [0u8; SECTOR];
+    device.read(1, &mut header)?;
+    let signature = &header[..8] == GPT_SIGNATURE;
+    let header_size = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
+    let size_valid = (MIN_HEADER_SIZE..=SECTOR as u32).contains(&header_size);
+    let header_crc = signature && size_valid && header_crc_valid(&header);
+    let current = u64::from_le_bytes(header[24..32].try_into().map_err(|_| KernelError::Corrupt)?);
+    let backup = u64::from_le_bytes(header[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
+    let first_usable = u64::from_le_bytes(header[40..48].try_into().map_err(|_| KernelError::Corrupt)?);
+    let last_usable = u64::from_le_bytes(header[48..56].try_into().map_err(|_| KernelError::Corrupt)?);
+    let disk_guid_nonzero = header[56..72].iter().any(|byte| *byte != 0);
+    let entries_lba = u64::from_le_bytes(header[72..80].try_into().map_err(|_| KernelError::Corrupt)?);
+    let entry_count = u32::from_le_bytes(header[80..84].try_into().map_err(|_| KernelError::Corrupt)?);
+    let entry_size = u32::from_le_bytes(header[84..88].try_into().map_err(|_| KernelError::Corrupt)?);
+    let expected_array_crc = u32::from_le_bytes(header[88..92].try_into().map_err(|_| KernelError::Corrupt)?);
+    let sectors = device.sector_count();
+    let usable_valid = first_usable >= 2 && first_usable <= last_usable && last_usable < sectors;
+    let backup_valid = backup > 1 && backup < sectors && backup != current;
+    let current_valid = current == 1;
+    let entries_shape_valid = entry_count > 0
+        && entry_count <= MAX_GPT_ENTRIES
+        && entry_size >= 128
+        && entry_size <= MAX_ENTRY_SIZE
+        && entry_size % 8 == 0;
+    let array_bytes = u64::from(entry_count).checked_mul(u64::from(entry_size));
+    let array_sectors = array_bytes.map(|bytes| bytes.div_ceil(SECTOR as u64));
+    let array_end = array_sectors.and_then(|count| entries_lba.checked_add(count));
+    let array_bounds = entries_shape_valid
+        && matches!((array_bytes, array_end), (Some(bytes), Some(end)) if bytes != 0 && entries_lba >= 2 && end <= sectors && (backup_valid && end <= backup));
+    let array_crc = if array_bounds {
+        let bytes = array_bytes.ok_or(KernelError::Corrupt)?;
+        let mut crc = !0u32;
+        let mut consumed = 0u64;
+        let mut sector = [0u8; SECTOR];
+        while consumed < bytes {
+            let lba = entries_lba.checked_add(consumed / SECTOR as u64).ok_or(KernelError::Corrupt)?;
+            device.read(lba, &mut sector)?;
+            let take = core::cmp::min(SECTOR as u64, bytes - consumed) as usize;
+            crc = crc32_update(crc, &sector[..take]);
+            consumed += take as u64;
+        }
+        Some(!crc == expected_array_crc)
+    } else {
+        None
+    };
+
+    let mut used = 0u32;
+    let mut invalid = 0u32;
+    let mut overlaps = 0u32;
+    let mut starts = [0u64; MAX_GPT_ENTRIES as usize];
+    let mut ends = [0u64; MAX_GPT_ENTRIES as usize];
+    let mut valid = [false; MAX_GPT_ENTRIES as usize];
+    if array_bounds {
+        let size = entry_size as usize;
+        let mut entry = [0u8; MAX_ENTRY_SIZE as usize];
+        for index in 0..entry_count as usize {
+            read_bytes(device, entries_lba, (index * size) as u64, &mut entry[..size])?;
+            if entry[..16].iter().all(|byte| *byte == 0) {
+                continue;
+            }
+            used = used.saturating_add(1);
+            let first = u64::from_le_bytes(entry[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
+            let last = u64::from_le_bytes(entry[40..48].try_into().map_err(|_| KernelError::Corrupt)?);
+            let end = last.checked_add(1);
+            let is_valid = first >= first_usable && first <= last && last <= last_usable && end.is_some();
+            if is_valid {
+                starts[index] = first;
+                ends[index] = end.ok_or(KernelError::Corrupt)?;
+                valid[index] = true;
+            } else {
+                invalid = invalid.saturating_add(1);
+            }
+        }
+        for left in 0..entry_count as usize {
+            if !valid[left] { continue; }
+            for right in left + 1..entry_count as usize {
+                if valid[right] && starts[left] < ends[right] && starts[right] < ends[left] {
+                    overlaps = overlaps.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    let (backup_signature, backup_crc, reciprocal) = if backup_valid {
+        let mut backup_header = [0u8; SECTOR];
+        device.read(backup, &mut backup_header)?;
+        let backup_signature = &backup_header[..8] == GPT_SIGNATURE;
+        let backup_size = u32::from_le_bytes([backup_header[12], backup_header[13], backup_header[14], backup_header[15]]);
+        let backup_crc = backup_signature
+            && (MIN_HEADER_SIZE..=SECTOR as u32).contains(&backup_size)
+            && header_crc_valid(&backup_header);
+        let backup_current = u64::from_le_bytes(backup_header[24..32].try_into().map_err(|_| KernelError::Corrupt)?);
+        let backup_peer = u64::from_le_bytes(backup_header[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
+        let reciprocal = backup_current == backup && backup_peer == current
+            && backup_header[56..72] == header[56..72]
+            && u64::from_le_bytes(backup_header[40..48].try_into().map_err(|_| KernelError::Corrupt)?) == first_usable
+            && u64::from_le_bytes(backup_header[48..56].try_into().map_err(|_| KernelError::Corrupt)?) == last_usable
+            && u32::from_le_bytes(backup_header[88..92].try_into().map_err(|_| KernelError::Corrupt)?) == expected_array_crc;
+        (Some(backup_signature), Some(backup_crc), Some(reciprocal))
+    } else {
+        (None, None, None)
+    };
+
+    Ok(GptAuditReport {
+        primary_signature_valid: signature,
+        primary_header_size_valid: size_valid,
+        primary_header_crc_valid: header_crc,
+        primary_current_lba_valid: current_valid,
+        primary_backup_lba_valid: backup_valid,
+        usable_lba_range_valid: usable_valid,
+        disk_guid_nonzero,
+        entry_count,
+        entry_size,
+        entry_array_bounds_valid: array_bounds,
+        entry_array_crc_valid: array_crc,
+        used_entries: used,
+        invalid_partition_entries: invalid,
+        overlapping_partition_pairs: overlaps,
+        backup_header_signature_valid: backup_signature,
+        backup_header_crc_valid: backup_crc,
+        backup_header_reciprocal: reciprocal,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    struct Disk { sectors: Vec<[u8; SECTOR]> }
+    impl BlockDevice for Disk {
+        fn sector_count(&self) -> u64 { self.sectors.len() as u64 }
+        fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
+            *out = *self.sectors.get(sector as usize).ok_or(KernelError::Io)?;
+            Ok(())
+        }
+        fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
+            *self.sectors.get_mut(sector as usize).ok_or(KernelError::Io)? = *data;
+            Ok(())
+        }
+    }
+
+    fn put64(buf: &mut [u8], at: usize, value: u64) { buf[at..at+8].copy_from_slice(&value.to_le_bytes()); }
+    fn put32(buf: &mut [u8], at: usize, value: u32) { buf[at..at+4].copy_from_slice(&value.to_le_bytes()); }
+    fn seal_header(h: &mut [u8; SECTOR]) {
+        h[16..20].fill(0);
+        let size = u32::from_le_bytes(h[12..16].try_into().unwrap()) as usize;
+        put32(h, 16, crc32(&h[..size]));
+    }
+    fn fixture() -> Disk {
+        let mut sectors = vec![[0u8; SECTOR]; 128];
+        let mut entries = [0u8; SECTOR];
+        entries[..16].copy_from_slice(&[1; 16]);
+        entries[16..32].copy_from_slice(&[2; 16]);
+        put64(&mut entries, 32, 40);
+        put64(&mut entries, 40, 49);
+        sectors[2] = entries;
+        let array_crc = crc32(&entries);
+        let mut primary = [0u8; SECTOR];
+        primary[..8].copy_from_slice(GPT_SIGNATURE);
+        put32(&mut primary, 8, 0x0001_0000);
+        put32(&mut primary, 12, 92);
+        put64(&mut primary, 24, 1);
+        put64(&mut primary, 32, 127);
+        put64(&mut primary, 40, 34);
+        put64(&mut primary, 48, 126);
+        primary[56..72].copy_from_slice(&[3; 16]);
+        put64(&mut primary, 72, 2);
+        put32(&mut primary, 80, 4);
+        put32(&mut primary, 84, 128);
+        put32(&mut primary, 88, array_crc);
+        seal_header(&mut primary);
+        sectors[1] = primary;
+        let mut backup = primary;
+        put64(&mut backup, 24, 127);
+        put64(&mut backup, 32, 1);
+        put64(&mut backup, 72, 126);
+        seal_header(&mut backup);
+        sectors[127] = backup;
+        Disk { sectors }
+    }
+
+    #[test]
+    fn valid_primary_and_backup_gpt_audit_is_read_only() {
+        let mut disk = fixture();
+        let before = disk.sectors.clone();
+        let report = audit(&mut disk).unwrap();
+        assert!(report.primary_signature_valid);
+        assert!(report.primary_header_crc_valid);
+        assert!(report.entry_array_bounds_valid);
+        assert_eq!(report.entry_array_crc_valid, Some(true));
+        assert_eq!(report.used_entries, 1);
+        assert_eq!(report.invalid_partition_entries, 0);
+        assert_eq!(report.backup_header_signature_valid, Some(true));
+        assert_eq!(report.backup_header_crc_valid, Some(true));
+        assert_eq!(report.backup_header_reciprocal, Some(true));
+        assert_eq!(disk.sectors, before);
+    }
+
+    #[test]
+    fn gpt_audit_detects_header_crc_and_array_crc_corruption() {
+        let mut disk = fixture();
+        disk.sectors[1][20] ^= 1;
+        disk.sectors[2][0] ^= 1;
+        let report = audit(&mut disk).unwrap();
+        assert!(!report.primary_header_crc_valid);
+        assert_eq!(report.entry_array_crc_valid, Some(false));
+    }
+
+    #[test]
+    fn gpt_audit_rejects_entry_array_outside_device() {
+        let mut disk = fixture();
+        put64(&mut disk.sectors[1], 72, 127);
+        seal_header(&mut disk.sectors[1]);
+        let report = audit(&mut disk).unwrap();
+        assert!(!report.entry_array_bounds_valid);
+        assert_eq!(report.entry_array_crc_valid, None);
+    }
+
+    #[test]
+    fn gpt_audit_reports_overlapping_partition_entries() {
+        let mut disk = fixture();
+        let mut entry = [0u8; 128];
+        entry[..16].copy_from_slice(&[9; 16]);
+        put64(&mut entry, 32, 45);
+        put64(&mut entry, 40, 55);
+        disk.sectors[2][128..256].copy_from_slice(&entry);
+        let crc = crc32(&disk.sectors[2]);
+        put32(&mut disk.sectors[1], 88, crc);
+        seal_header(&mut disk.sectors[1]);
+        let report = audit(&mut disk).unwrap();
+        assert_eq!(report.overlapping_partition_pairs, 1);
+    }
+}
