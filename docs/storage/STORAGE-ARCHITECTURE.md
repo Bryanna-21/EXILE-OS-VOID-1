@@ -19,7 +19,7 @@ The boot path remains conservative: it probes FDT-described VirtIO-MMIO devices,
 
 `PartitionTable::discover` is explicit and read-only. MBR primary entries are validated against device capacity; extended partitions are traversed with a fixed 16-EBR limit and logical extents are checked against their container. GPT discovery is accepted only when the primary and backup headers and entry arrays pass the existing bounded audit, the protective MBR is consistent, all partition-entry metadata is valid, and extents do not overlap. Hybrid MBRs are rejected rather than guessed.
 
-The returned table is fixed-capacity (at most 128 GPT entries). `PartitionTable::open` creates a `PartitionDevice` that exposes a partition-relative sector range. Every read and write is translated with checked arithmetic and bounded to the partition; flush is forwarded to the underlying device. Discovery does not select a boot volume, mount a filesystem, repair metadata, or alter the existing boot path.
+The returned table is fixed-capacity (at most 64 discovered partitions); the underlying GPT audit still scans at most 128 on-disk entries. A valid table with more than 64 used partitions is rejected with a capacity error. `PartitionTable::open` creates a `PartitionDevice` that exposes a partition-relative sector range. Every read and write is translated with checked arithmetic and bounded to the partition; flush is forwarded to the underlying device. Discovery does not select a boot volume, mount a filesystem, repair metadata, or alter the existing boot path.
 
 ## FAT32 and VFAT
 
