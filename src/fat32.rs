@@ -4570,6 +4570,28 @@ mod tests {
     }
 
     #[test]
+    fn mounts_fat32_through_bounded_partition_view() {
+        let mut disk = partitioned_fixture();
+        let start = 10usize;
+        // Boot-code bytes can resemble an MBR partition entry. A valid FAT32
+        // BPB must take precedence when mounting a partition-relative view.
+        disk.sectors[start][450] = 0x0c;
+        disk.sectors[start][454..458].copy_from_slice(&3u32.to_le_bytes());
+        disk.sectors[start][458..462].copy_from_slice(&100u32.to_le_bytes());
+
+        let table = crate::partition::PartitionTable::discover(&mut disk).unwrap();
+        assert_eq!(table.len(), 1);
+        let mut view = table.open(disk, 0).unwrap();
+        let mut fs = Fat32::mount(view).unwrap();
+        let audit = fs.audit_boot_sector().unwrap();
+        assert!(audit.hidden_sector_count_matches);
+        let node = fs.lookup("/HELLO.TXT").unwrap();
+        let mut output = [0u8; 5];
+        assert_eq!(fs.read(&node, 0, &mut output).unwrap(), 5);
+        assert_eq!(&output, b"hello");
+    }
+
+    #[test]
     fn mounts_fat32_and_reads_root_file() {
         let mut disk = fixture();
         let mut probe = [0u8; SECTOR];
