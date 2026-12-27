@@ -345,8 +345,8 @@ mod tests {
     #[test]
     fn commit_writes_all_targets_and_leaves_clean_generation() {
         let mut image = [0u8; SECTOR * 12];
-        let mut disk = RamDisk::new(&mut image).unwrap();
-        let mut journal = RedoJournal::new(&mut disk, 2, 6).unwrap();
+        let disk = RamDisk::new(&mut image).unwrap();
+        let mut journal = RedoJournal::new(disk, 2, 6).unwrap();
         let mut first = [0u8; SECTOR];
         let mut second = [0u8; SECTOR];
         first[0] = 0xa1;
@@ -428,7 +428,7 @@ mod tests {
     fn rejects_targets_inside_journal_and_duplicate_targets() {
         let mut image = [0u8; SECTOR * 12];
         let mut disk = RamDisk::new(&mut image).unwrap();
-        let mut journal = RedoJournal::new(&mut disk, 2, 6).unwrap();
+        let mut journal = RedoJournal::new(disk, 2, 6).unwrap();
         let data = [0x5a; SECTOR];
         assert_eq!(
             journal.commit(&[(3, data)]),
@@ -444,8 +444,8 @@ mod tests {
     fn corrupt_payload_is_rejected_before_target_replay() {
         let mut image = [0u8; SECTOR * 12];
         {
-            let mut disk = RamDisk::new(&mut image).unwrap();
-            let mut journal = RedoJournal::new(&mut disk, 2, 6).unwrap();
+            let disk = RamDisk::new(&mut image).unwrap();
+            let mut journal = RedoJournal::new(disk, 2, 6).unwrap();
             let data = [0x77; SECTOR];
             // Construct the durable journal state directly to model a committed
             // transaction whose payload sector was subsequently damaged.
