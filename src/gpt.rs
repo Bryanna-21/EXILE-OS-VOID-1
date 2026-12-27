@@ -202,8 +202,8 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
-    use alloc::vec::Vec;
+    use std::vec;
+    use std::vec::Vec;
 
     struct Disk { sectors: Vec<[u8; SECTOR]> }
     impl BlockDevice for Disk {
@@ -223,7 +223,8 @@ mod tests {
     fn seal_header(h: &mut [u8; SECTOR]) {
         h[16..20].fill(0);
         let size = u32::from_le_bytes(h[12..16].try_into().unwrap()) as usize;
-        put32(h, 16, crc32(&h[..size]));
+        let checksum = crc32(&h[..size]);
+        put32(h, 16, checksum);
     }
     fn fixture() -> Disk {
         let mut sectors = vec![[0u8; SECTOR]; 128];
