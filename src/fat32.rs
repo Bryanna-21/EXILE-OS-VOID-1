@@ -346,14 +346,20 @@ impl<D: BlockDevice> Fat32<D> {
         let fsinfo_raw = u16::from_le_bytes([primary[48], primary[49]]);
         let backup_raw = u16::from_le_bytes([primary[50], primary[51]]);
         let total_sectors_32 = u32::from_le_bytes(
-            primary[32..36].try_into().map_err(|_| KernelError::Corrupt)?,
+            primary[32..36]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
         );
         let fat_size_32 = u32::from_le_bytes(
-            primary[36..40].try_into().map_err(|_| KernelError::Corrupt)?,
+            primary[36..40]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
         );
         let version = u16::from_le_bytes([primary[42], primary[43]]);
         let root_cluster = u32::from_le_bytes(
-            primary[44..48].try_into().map_err(|_| KernelError::Corrupt)?,
+            primary[44..48]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
         ) & 0x0fff_ffff;
         let fsinfo_sector = if fsinfo_raw == 0 || fsinfo_raw == u16::MAX {
             None
@@ -367,12 +373,17 @@ impl<D: BlockDevice> Fat32<D> {
         };
         let data_region_layout_matches = {
             let fat_area = u64::from(fat_count).checked_mul(u64::from(fat_size_32));
-            let data_relative = fat_area.and_then(|area| u64::from(reserved_sectors).checked_add(area));
+            let data_relative =
+                fat_area.and_then(|area| u64::from(reserved_sectors).checked_add(area));
             match data_relative {
-                Some(data_relative) if sectors_per_cluster != 0 && data_relative < u64::from(total_sectors_32) => {
-                    let cluster_count =
-                        (u64::from(total_sectors_32) - data_relative) / u64::from(sectors_per_cluster);
-                    self.geometry.volume_start.checked_add(u64::from(reserved_sectors))
+                Some(data_relative)
+                    if sectors_per_cluster != 0 && data_relative < u64::from(total_sectors_32) =>
+                {
+                    let cluster_count = (u64::from(total_sectors_32) - data_relative)
+                        / u64::from(sectors_per_cluster);
+                    self.geometry
+                        .volume_start
+                        .checked_add(u64::from(reserved_sectors))
                         == Some(self.geometry.fat_start)
                         && self.geometry.volume_start.checked_add(data_relative)
                             == Some(self.geometry.data_start)
