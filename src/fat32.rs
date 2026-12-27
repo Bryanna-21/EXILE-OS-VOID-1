@@ -3916,6 +3916,33 @@ mod tests {
     }
 
     #[test]
+    fn partition_table_audit_reports_out_of_device_extents() {
+        let mut disk = partitioned_fixture();
+        let second = 446 + 16;
+        disk.sectors[0][second + 4] = 0x83;
+        disk.sectors[0][second + 8..second + 12]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        disk.sectors[0][second + 12..second + 16].copy_from_slice(&2u32.to_le_bytes());
+        let before = disk.sectors[0];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.invalid_extents, 1);
+        assert_eq!(report.overlapping_partition_pairs, 0);
+        assert_eq!(report.mounted_volume_entry_matches, Some(true));
+        assert_eq!(fs.device.sectors[0], before);
+    }
+
+    #[test]
+    fn partition_table_audit_reports_changed_mbr_signature() {
+        let mut disk = partitioned_fixture();
+        disk.sectors[0][510..512].fill(0);
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.signature_valid, Some(false));
+        assert_eq!(report.mounted_volume_entry_matches, Some(false));
+    }
+
+    #[test]
     fn partition_table_audit_detects_mounted_extent_mutation() {
         let mut disk = partitioned_fixture();
         let entry = 446;
