@@ -3928,9 +3928,9 @@ mod tests {
 
     #[test]
     fn partition_table_audit_reports_changed_mbr_signature() {
-        let mut disk = partitioned_fixture();
-        disk.sectors[0][510..512].fill(0);
+        let disk = partitioned_fixture();
         let mut fs = Fat32::mount(disk).unwrap();
+        fs.device.sectors[0][510..512].fill(0);
         let report = fs.audit_partition_table().unwrap();
         assert_eq!(report.signature_valid, Some(false));
         assert_eq!(report.mounted_volume_entry_matches, Some(false));
@@ -3938,10 +3938,11 @@ mod tests {
 
     #[test]
     fn partition_table_audit_detects_mounted_extent_mutation() {
-        let mut disk = partitioned_fixture();
-        let entry = 446;
-        disk.sectors[0][entry + 12..entry + 16].copy_from_slice(&100u32.to_le_bytes());
+        let disk = partitioned_fixture();
         let mut fs = Fat32::mount(disk).unwrap();
+        let entry = 446;
+        fs.device.sectors[0][entry + 12..entry + 16]
+            .copy_from_slice(&100u32.to_le_bytes());
         let report = fs.audit_partition_table().unwrap();
         assert_eq!(report.matching_volume_entries, 0);
         assert_eq!(report.mounted_volume_entry_matches, Some(false));
