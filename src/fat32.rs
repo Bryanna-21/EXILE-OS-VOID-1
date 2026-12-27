@@ -613,7 +613,6 @@ impl<D: BlockDevice> Fat32<D> {
             let mut current_ebr = extended_start;
             let mut visited = [0u64; 16];
             let mut visited_count = 0usize;
-            let mut has_next = false;
 
             for hop in 0..16 {
                 if current_ebr < extended_start || current_ebr >= extended_end {
@@ -659,11 +658,19 @@ impl<D: BlockDevice> Fat32<D> {
                     let logical_start = current_ebr.checked_add(logical_relative);
                     let logical_end = logical_start
                         .and_then(|start| start.checked_add(logical_sectors));
-                    let valid = logical_type != 0
-                        && !EXTENDED_MBR_TYPES.contains(&logical_type)
-                        && logical_relative != 0
-                        && logical_sectors != 0
-                        && matches!(logical_end, Some(end) if logical_start.is_some_and(|start| start < end && start > current_ebr) && end <= extended_end && end <= self.device.sector_count());
+                    let valid = match (logical_start, logical_end) {
+                        (Some(start), Some(end)) => {
+                            logical_type != 0
+                                && !EXTENDED_MBR_TYPES.contains(&logical_type)
+                                && logical_relative != 0
+                                && logical_sectors != 0
+                                && start > current_ebr
+                                && start < end
+                                && end <= extended_end
+                                && end <= self.device.sector_count()
+                        }
+                        _ => false,
+                    };
                     if valid {
                         let start = logical_start.ok_or(KernelError::Corrupt)?;
                         let end = logical_end.ok_or(KernelError::Corrupt)?;
@@ -698,7 +705,6 @@ impl<D: BlockDevice> Fat32<D> {
                     || link_relative != 0
                     || link_sectors != 0;
                 if !link_nonempty {
-                    has_next = false;
                     break;
                 }
                 if link_status != 0 && link_status != 0x80 {
@@ -707,22 +713,27 @@ impl<D: BlockDevice> Fat32<D> {
                 }
                 let next_ebr = extended_start.checked_add(link_relative);
                 let next_end = next_ebr.and_then(|start| start.checked_add(link_sectors));
-                let valid_link = EXTENDED_MBR_TYPES.contains(&link_type)
-                    && link_relative != 0
-                    && link_sectors != 0
-                    && matches!(next_end, Some(end) if next_ebr.is_some_and(|start| start >= extended_start && start < end) && end <= extended_end && end <= self.device.sector_count());
+                let valid_link = match (next_ebr, next_end) {
+                    (Some(start), Some(end)) => {
+                        EXTENDED_MBR_TYPES.contains(&link_type)
+                            && link_relative != 0
+                            && link_sectors != 0
+                            && start >= extended_start
+                            && start < end
+                            && end <= extended_end
+                            && end <= self.device.sector_count()
+                    }
+                    _ => false,
+                };
                 if !valid_link {
                     report.invalid_extents = report.invalid_extents.saturating_add(1);
-                    has_next = false;
                     break;
                 }
                 current_ebr = next_ebr.ok_or(KernelError::Corrupt)?;
-                has_next = true;
                 if hop == 15 {
                     report.ebr_chain_truncations = report.ebr_chain_truncations.saturating_add(1);
                 }
             }
-            let _ = has_next;
         }
 
         for left in 0..logical_count {
