@@ -352,6 +352,59 @@ mod tests {
         assert_eq!(out[SECTOR - 1], 0xb2);
     }
 
+    struct FailOnceDisk<'a> {
+        inner: RamDisk<'a>,
+        writes: usize,
+        fail_at: usize,
+    }
+
+    impl BlockDevice for FailOnceDisk<'_> {
+        fn sector_count(&self) -> u64 {
+            self.inner.sector_count()
+        }
+
+        fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
+            self.inner.read(sector, out)
+        }
+
+        fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
+            if self.writes == self.fail_at {
+                self.writes += 1;
+                self.fail_at = usize::MAX;
+                return Err(KernelError::Io);
+            }
+            self.writes += 1;
+            self.inner.write(sector, data)
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    #[test]
+    fn recovery_replays_committed_transaction_after_target_write_failure() {
+        let mut image = [0u8; SECTOR * 12];
+        {
+            let disk = RamDisk::new(&mut image).unwrap();
+            let failing = FailOnceDisk { inner: disk, writes: 0, fail_at: 2 };
+            let mut journal = RedoJournal::new(failing, 2, 6).unwrap();
+            let data = [0x6d; SECTOR];
+            assert_eq!(journal.commit(&[(0, data)]), Err(KernelError::Io));
+            let disk = journal.into_device();
+            assert_eq!(disk.fail_at, usize::MAX);
+            let mut recovered = RedoJournal::new(disk, 2, 6).unwrap();
+            let report = recovered.recover().unwrap();
+            assert!(report.was_committed);
+            assert_eq!(report.replayed_sectors, 1);
+            assert!(!recovered.recover().unwrap().was_committed);
+            let mut disk = recovered.into_device();
+            let mut actual = [0u8; SECTOR];
+            disk.read(0, &mut actual).unwrap();
+            assert_eq!(actual, data);
+        }
+    }
+
     #[test]
     fn rejects_targets_inside_journal_and_duplicate_targets() {
         let mut image = [0u8; SECTOR * 12];
