@@ -188,3 +188,14 @@ Extended the explicit read-only FAT32 boot-sector audit with independent
 backup jump-instruction and hidden-sector-count validation. Out-of-range
 backup sectors remain unread, and no mount-time behavior or media writes
 were introduced.
+
+
+## 2026-12-27 — K6.33
+
+Extended the explicit read-only FAT32 boot-sector audit with field-by-field
+primary BPB geometry comparisons against the geometry captured at mount.
+Added checks for sector and cluster sizing, reserved sectors, FAT count and
+size, total sectors, root cluster, FSInfo/backup pointers, derived data-region
+layout, and supported FAT32 legacy fields. Regression tests mutate BPB bytes
+after mount to verify stale on-disk geometry is reported without repair or
+writes.

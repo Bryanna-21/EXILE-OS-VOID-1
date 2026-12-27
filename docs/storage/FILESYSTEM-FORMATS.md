@@ -379,3 +379,18 @@ BPB mismatch result. If the declared backup sector is absent or outside the
 reserved region, all backup validation fields remain unknown and the sector
 is not read. The audit performs no writes and remains outside mount and normal
 file operations.
+
+
+### K6.33 — primary FAT32 BPB geometry audit
+
+K6.33 extends the explicit, read-only boot-sector audit with independent
+comparisons between the current primary BPB and the geometry captured when the
+volume was mounted. It reports sector size, cluster size, reserved-sector
+count, FAT count and size, total-sector count, root cluster, FSInfo and backup
+sector pointers, and the derived data-region layout. It also reports whether
+the FAT32 legacy fields remain in their supported form.
+
+This is useful for detecting on-media BPB changes after mount and for exposing
+which geometry field differs. The audit does not remount the volume or change
+cached geometry, allocation, or file operations. It performs no writes; device
+read errors propagate.
