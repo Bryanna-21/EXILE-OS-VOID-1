@@ -615,12 +615,29 @@ mod tests {
     }
 
     #[test]
-    fn rejects_out_of_device_and_overlapping_mbr_partitions() {
+    fn rejects_out_of_device_mbr_partition() {
         let mut bytes = [0u8; SECTOR * 16];
         blank_mbr(&mut bytes);
         bytes[450] = 0x0c;
         bytes[454..458].copy_from_slice(&2u32.to_le_bytes());
         bytes[458..462].copy_from_slice(&20u32.to_le_bytes());
+        let mut disk = RamDisk::new(&mut bytes).unwrap();
+        assert_eq!(
+            PartitionTable::discover(&mut disk),
+            Err(KernelError::Corrupt)
+        );
+    }
+
+    #[test]
+    fn rejects_overlapping_mbr_primary_partitions() {
+        let mut bytes = [0u8; SECTOR * 16];
+        blank_mbr(&mut bytes);
+        bytes[450] = 0x0c;
+        bytes[454..458].copy_from_slice(&2u32.to_le_bytes());
+        bytes[458..462].copy_from_slice(&8u32.to_le_bytes());
+        bytes[466] = 0x83;
+        bytes[470..474].copy_from_slice(&6u32.to_le_bytes());
+        bytes[474..478].copy_from_slice(&4u32.to_le_bytes());
         let mut disk = RamDisk::new(&mut bytes).unwrap();
         assert_eq!(
             PartitionTable::discover(&mut disk),
