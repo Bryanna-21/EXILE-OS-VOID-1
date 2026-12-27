@@ -3874,7 +3874,7 @@ mod tests {
 
     #[test]
     fn partition_table_audit_matches_mounted_fat32_extent_without_writing() {
-        let mut disk = partitioned_fixture();
+        let disk = partitioned_fixture();
         let before = disk.sectors.clone();
         let mut fs = Fat32::mount(disk).unwrap();
         let report = fs.audit_partition_table().unwrap();
