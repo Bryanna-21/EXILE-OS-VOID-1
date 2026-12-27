@@ -173,6 +173,8 @@ pub struct FatBootSectorAuditReport {
     pub backup_sector: Option<u16>,
     pub backup_sector_in_reserved_area: Option<bool>,
     pub backup_signature_valid: Option<bool>,
+    pub backup_jump_valid: Option<bool>,
+    pub backup_hidden_sector_count_matches: Option<bool>,
     pub backup_bpb_matches: Option<bool>,
 }
 
@@ -325,22 +327,34 @@ impl<D: BlockDevice> Fat32<D> {
         let backup_sector = self.geometry.backup_boot_sector;
         let backup_sector_in_reserved_area =
             backup_sector.map(|sector| sector != 0 && sector < self.geometry.reserved_sectors);
-        let (backup_signature_valid, backup_bpb_matches) =
-            if backup_sector_in_reserved_area == Some(true) {
-                let absolute = self
-                    .geometry
-                    .volume_start
-                    .checked_add(u64::from(backup_sector.ok_or(KernelError::Corrupt)?))
-                    .ok_or(KernelError::Corrupt)?;
-                let mut backup = [0u8; SECTOR];
-                self.device.read(absolute, &mut backup)?;
-                (
-                    Some(backup[510..512] == MBR_SIGNATURE),
-                    Some(backup[11..90] == primary[11..90]),
-                )
-            } else {
-                (None, None)
-            };
+        let (
+            backup_signature_valid,
+            backup_jump_valid,
+            backup_hidden_sector_count_matches,
+            backup_bpb_matches,
+        ) = if backup_sector_in_reserved_area == Some(true) {
+            let absolute = self
+                .geometry
+                .volume_start
+                .checked_add(u64::from(backup_sector.ok_or(KernelError::Corrupt)?))
+                .ok_or(KernelError::Corrupt)?;
+            let mut backup = [0u8; SECTOR];
+            self.device.read(absolute, &mut backup)?;
+            let backup_jump = (backup[0] == 0xeb && backup[2] == 0x90) || backup[0] == 0xe9;
+            let backup_hidden = u32::from_le_bytes(
+                backup[28..32]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            );
+            (
+                Some(backup[510..512] == MBR_SIGNATURE),
+                Some(backup_jump),
+                Some(u64::from(backup_hidden) == self.geometry.volume_start),
+                Some(backup[11..90] == primary[11..90]),
+            )
+        } else {
+            (None, None, None, None)
+        };
         Ok(FatBootSectorAuditReport {
             primary_signature_valid: primary[510..512] == MBR_SIGNATURE,
             primary_jump_valid: jump,
@@ -348,6 +362,8 @@ impl<D: BlockDevice> Fat32<D> {
             backup_sector,
             backup_sector_in_reserved_area,
             backup_signature_valid,
+            backup_jump_valid,
+            backup_hidden_sector_count_matches,
             backup_bpb_matches,
         })
     }
@@ -3631,6 +3647,8 @@ mod tests {
         assert_eq!(report.backup_sector, Some(6));
         assert_eq!(report.backup_sector_in_reserved_area, Some(true));
         assert_eq!(report.backup_signature_valid, Some(true));
+        assert_eq!(report.backup_jump_valid, Some(true));
+        assert_eq!(report.backup_hidden_sector_count_matches, Some(true));
         assert_eq!(report.backup_bpb_matches, Some(true));
         assert_eq!(fs.device.sectors, before);
     }
@@ -3645,6 +3663,25 @@ mod tests {
         let mut fs = Fat32::mount(disk).unwrap();
         let report = fs.audit_boot_sector().unwrap();
         assert_eq!(report.backup_signature_valid, Some(true));
+        assert_eq!(report.backup_jump_valid, Some(true));
+        assert_eq!(report.backup_hidden_sector_count_matches, Some(true));
+        assert_eq!(report.backup_bpb_matches, Some(false));
+        assert_eq!(fs.device.sectors, before);
+    }
+
+    #[test]
+    fn boot_sector_audit_reports_backup_jump_and_hidden_sector_defects() {
+        let mut disk = fixture();
+        disk.sectors[0][50..52].copy_from_slice(&6u16.to_le_bytes());
+        disk.sectors[6] = disk.sectors[0];
+        disk.sectors[6][0] = 0x00;
+        disk.sectors[6][28..32].copy_from_slice(&1u32.to_le_bytes());
+        let before = disk.sectors.clone();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_boot_sector().unwrap();
+        assert_eq!(report.backup_signature_valid, Some(true));
+        assert_eq!(report.backup_jump_valid, Some(false));
+        assert_eq!(report.backup_hidden_sector_count_matches, Some(false));
         assert_eq!(report.backup_bpb_matches, Some(false));
         assert_eq!(fs.device.sectors, before);
     }
@@ -3658,6 +3695,8 @@ mod tests {
         assert_eq!(report.backup_sector, Some(40));
         assert_eq!(report.backup_sector_in_reserved_area, Some(false));
         assert_eq!(report.backup_signature_valid, None);
+        assert_eq!(report.backup_jump_valid, None);
+        assert_eq!(report.backup_hidden_sector_count_matches, None);
         assert_eq!(report.backup_bpb_matches, None);
     }
 
