@@ -57,9 +57,7 @@ impl PartitionTable {
         if mbr[510..512] != MBR_SIGNATURE {
             return Err(KernelError::BadFormat);
         }
-        let has_protective = mbr[446..510]
-            .chunks_exact(16)
-            .any(|entry| entry[4] == 0xee);
+        let has_protective = mbr[446..510].chunks_exact(16).any(|entry| entry[4] == 0xee);
         let mut primary_header = [0u8; SECTOR];
         device.read(1, &mut primary_header)?;
         let has_gpt_header = &primary_header[..8] == GPT_SIGNATURE;
@@ -203,10 +201,16 @@ impl PartitionTable {
                 if logical.iter().any(|byte| *byte != 0) {
                     let kind = logical[4];
                     let relative = u64::from(u32::from_le_bytes([
-                        logical[8], logical[9], logical[10], logical[11],
+                        logical[8],
+                        logical[9],
+                        logical[10],
+                        logical[11],
                     ]));
                     let count = u64::from(u32::from_le_bytes([
-                        logical[12], logical[13], logical[14], logical[15],
+                        logical[12],
+                        logical[13],
+                        logical[14],
+                        logical[15],
                     ]));
                     let first = current.checked_add(relative).ok_or(KernelError::Corrupt)?;
                     let end = first.checked_add(count).ok_or(KernelError::Corrupt)?;
@@ -235,12 +239,9 @@ impl PartitionTable {
                     break;
                 }
                 let kind = link[4];
-                let relative = u64::from(u32::from_le_bytes([
-                    link[8], link[9], link[10], link[11],
-                ]));
-                let count = u64::from(u32::from_le_bytes([
-                    link[12], link[13], link[14], link[15],
-                ]));
+                let relative =
+                    u64::from(u32::from_le_bytes([link[8], link[9], link[10], link[11]]));
+                let count = u64::from(u32::from_le_bytes([link[12], link[13], link[14], link[15]]));
                 let next = base.checked_add(relative).ok_or(KernelError::Corrupt)?;
                 let end = next.checked_add(count).ok_or(KernelError::Corrupt)?;
                 if !matches!(link[0], 0 | 0x80)
@@ -391,10 +392,7 @@ pub struct PartitionDevice<D> {
 impl<D: BlockDevice> PartitionDevice<D> {
     pub fn new(device: D, partition: Partition) -> Result<Self> {
         let end = partition.end_lba_exclusive()?;
-        if partition.first_lba == 0
-            || partition.sector_count == 0
-            || end > device.sector_count()
-        {
+        if partition.first_lba == 0 || partition.sector_count == 0 || end > device.sector_count() {
             return Err(KernelError::InvalidArgument);
         }
         Ok(Self {
@@ -426,10 +424,7 @@ impl<D: BlockDevice> BlockDevice for PartitionDevice<D> {
         if sector >= self.sectors {
             return Err(KernelError::Io);
         }
-        let absolute = self
-            .first_lba
-            .checked_add(sector)
-            .ok_or(KernelError::Io)?;
+        let absolute = self.first_lba.checked_add(sector).ok_or(KernelError::Io)?;
         self.device.read(absolute, out)
     }
 
@@ -682,9 +677,7 @@ mod tests {
         bytes[450] = 0x0f;
         bytes[454..458].copy_from_slice(&4u32.to_le_bytes());
         bytes[458..462].copy_from_slice(&24u32.to_le_bytes());
-        for (sector, next_relative, next_count) in
-            [(4usize, 2u32, 22u32), (6, 4, 20), (8, 2, 22)]
-        {
+        for (sector, next_relative, next_count) in [(4usize, 2u32, 22u32), (6, 4, 20), (8, 2, 22)] {
             let ebr = &mut bytes[sector * SECTOR..(sector + 1) * SECTOR];
             ebr[510] = 0x55;
             ebr[511] = 0xaa;
