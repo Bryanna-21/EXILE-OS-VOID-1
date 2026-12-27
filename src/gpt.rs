@@ -32,7 +32,11 @@ fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
     for byte in bytes {
         crc ^= u32::from(*byte);
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     crc
@@ -42,18 +46,27 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc32_update(!0, bytes)
 }
 
-fn read_bytes<D: BlockDevice>(device: &mut D, start: u64, offset: u64, out: &mut [u8]) -> Result<()> {
+fn read_bytes<D: BlockDevice>(
+    device: &mut D,
+    start: u64,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<()> {
     let mut absolute = offset;
     let mut written = 0usize;
     let mut sector = [0u8; SECTOR];
     while written < out.len() {
-        let lba = start.checked_add(absolute / SECTOR as u64).ok_or(KernelError::Corrupt)?;
+        let lba = start
+            .checked_add(absolute / SECTOR as u64)
+            .ok_or(KernelError::Corrupt)?;
         let within = (absolute % SECTOR as u64) as usize;
         device.read(lba, &mut sector)?;
         let count = core::cmp::min(SECTOR - within, out.len() - written);
         out[written..written + count].copy_from_slice(&sector[within..within + count]);
         written += count;
-        absolute = absolute.checked_add(count as u64).ok_or(KernelError::Corrupt)?;
+        absolute = absolute
+            .checked_add(count as u64)
+            .ok_or(KernelError::Corrupt)?;
     }
     Ok(())
 }
@@ -81,15 +94,47 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
     let header_size = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
     let size_valid = (MIN_HEADER_SIZE..=SECTOR as u32).contains(&header_size);
     let header_crc = signature && size_valid && header_crc_valid(&header);
-    let current = u64::from_le_bytes(header[24..32].try_into().map_err(|_| KernelError::Corrupt)?);
-    let backup = u64::from_le_bytes(header[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
-    let first_usable = u64::from_le_bytes(header[40..48].try_into().map_err(|_| KernelError::Corrupt)?);
-    let last_usable = u64::from_le_bytes(header[48..56].try_into().map_err(|_| KernelError::Corrupt)?);
+    let current = u64::from_le_bytes(
+        header[24..32]
+            .try_into()
+            .map_err(|_| KernelError::Corrupt)?,
+    );
+    let backup = u64::from_le_bytes(
+        header[32..40]
+            .try_into()
+            .map_err(|_| KernelError::Corrupt)?,
+    );
+    let first_usable = u64::from_le_bytes(
+        header[40..48]
+            .try_into()
+            .map_err(|_| KernelError::Corrupt)?,
+    );
+    let last_usable = u64::from_le_bytes(
+        header[48..56]
+            .try_into()
+            .map_err(|_| KernelError::Corrupt)?,
+    );
     let disk_guid_nonzero = header[56..72].iter().any(|byte| *byte != 0);
-    let entries_lba = u64::from_le_bytes(header[72..80].try_into().map_err(|_| KernelError::Corrupt)?);
-    let entry_count = u32::from_le_bytes(header[80..84].try_into().map_err(|_| KernelError::Corrupt)?);
-    let entry_size = u32::from_le_bytes(header[84..88].try_into().map_err(|_| KernelError::Corrupt)?);
-    let expected_array_crc = u32::from_le_bytes(header[88..92].try_into().map_err(|_| KernelError::Corrupt)?);
+    let entries_lba = u64::from_le_bytes(
+        header[72..80]
+            .try_into()
+            .map_err(|_| KernelError::Corrupt)?,
+    );
+    let entry_count = u32::from_le_bytes(
+        header[80..84]
+            .try_into()
+            .map_err(|_| KernelError::Corrupt)?,
+    );
+    let entry_size = u32::from_le_bytes(
+        header[84..88]
+            .try_into()
+            .map_err(|_| KernelError::Corrupt)?,
+    );
+    let expected_array_crc = u32::from_le_bytes(
+        header[88..92]
+            .try_into()
+            .map_err(|_| KernelError::Corrupt)?,
+    );
     let sectors = device.sector_count();
     let usable_valid = first_usable >= 2 && first_usable <= last_usable && last_usable < sectors;
     let backup_valid = backup > 1 && backup < sectors && backup != current;
@@ -110,7 +155,9 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         let mut consumed = 0u64;
         let mut sector = [0u8; SECTOR];
         while consumed < bytes {
-            let lba = entries_lba.checked_add(consumed / SECTOR as u64).ok_or(KernelError::Corrupt)?;
+            let lba = entries_lba
+                .checked_add(consumed / SECTOR as u64)
+                .ok_or(KernelError::Corrupt)?;
             device.read(lba, &mut sector)?;
             let take = core::cmp::min(SECTOR as u64, bytes - consumed) as usize;
             crc = crc32_update(crc, &sector[..take]);
@@ -131,15 +178,23 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         let size = entry_size as usize;
         let mut entry = [0u8; MAX_ENTRY_SIZE as usize];
         for index in 0..entry_count as usize {
-            read_bytes(device, entries_lba, (index * size) as u64, &mut entry[..size])?;
+            read_bytes(
+                device,
+                entries_lba,
+                (index * size) as u64,
+                &mut entry[..size],
+            )?;
             if entry[..16].iter().all(|byte| *byte == 0) {
                 continue;
             }
             used = used.saturating_add(1);
-            let first = u64::from_le_bytes(entry[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
-            let last = u64::from_le_bytes(entry[40..48].try_into().map_err(|_| KernelError::Corrupt)?);
+            let first =
+                u64::from_le_bytes(entry[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
+            let last =
+                u64::from_le_bytes(entry[40..48].try_into().map_err(|_| KernelError::Corrupt)?);
             let end = last.checked_add(1);
-            let is_valid = first >= first_usable && first <= last && last <= last_usable && end.is_some();
+            let is_valid =
+                first >= first_usable && first <= last && last <= last_usable && end.is_some();
             if is_valid {
                 starts[index] = first;
                 ends[index] = end.ok_or(KernelError::Corrupt)?;
@@ -149,7 +204,9 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
             }
         }
         for left in 0..entry_count as usize {
-            if !valid[left] { continue; }
+            if !valid[left] {
+                continue;
+            }
             for right in left + 1..entry_count as usize {
                 if valid[right] && starts[left] < ends[right] && starts[right] < ends[left] {
                     overlaps = overlaps.saturating_add(1);
@@ -162,17 +219,43 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         let mut backup_header = [0u8; SECTOR];
         device.read(backup, &mut backup_header)?;
         let backup_signature = &backup_header[..8] == GPT_SIGNATURE;
-        let backup_size = u32::from_le_bytes([backup_header[12], backup_header[13], backup_header[14], backup_header[15]]);
+        let backup_size = u32::from_le_bytes([
+            backup_header[12],
+            backup_header[13],
+            backup_header[14],
+            backup_header[15],
+        ]);
         let backup_crc = backup_signature
             && (MIN_HEADER_SIZE..=SECTOR as u32).contains(&backup_size)
             && header_crc_valid(&backup_header);
-        let backup_current = u64::from_le_bytes(backup_header[24..32].try_into().map_err(|_| KernelError::Corrupt)?);
-        let backup_peer = u64::from_le_bytes(backup_header[32..40].try_into().map_err(|_| KernelError::Corrupt)?);
-        let reciprocal = backup_current == backup && backup_peer == current
+        let backup_current = u64::from_le_bytes(
+            backup_header[24..32]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let backup_peer = u64::from_le_bytes(
+            backup_header[32..40]
+                .try_into()
+                .map_err(|_| KernelError::Corrupt)?,
+        );
+        let reciprocal = backup_current == backup
+            && backup_peer == current
             && backup_header[56..72] == header[56..72]
-            && u64::from_le_bytes(backup_header[40..48].try_into().map_err(|_| KernelError::Corrupt)?) == first_usable
-            && u64::from_le_bytes(backup_header[48..56].try_into().map_err(|_| KernelError::Corrupt)?) == last_usable
-            && u32::from_le_bytes(backup_header[88..92].try_into().map_err(|_| KernelError::Corrupt)?) == expected_array_crc;
+            && u64::from_le_bytes(
+                backup_header[40..48]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            ) == first_usable
+            && u64::from_le_bytes(
+                backup_header[48..56]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            ) == last_usable
+            && u32::from_le_bytes(
+                backup_header[88..92]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            ) == expected_array_crc;
         (Some(backup_signature), Some(backup_crc), Some(reciprocal))
     } else {
         (None, None, None)
@@ -205,21 +288,32 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    struct Disk { sectors: Vec<[u8; SECTOR]> }
+    struct Disk {
+        sectors: Vec<[u8; SECTOR]>,
+    }
     impl BlockDevice for Disk {
-        fn sector_count(&self) -> u64 { self.sectors.len() as u64 }
+        fn sector_count(&self) -> u64 {
+            self.sectors.len() as u64
+        }
         fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
             *out = *self.sectors.get(sector as usize).ok_or(KernelError::Io)?;
             Ok(())
         }
         fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
-            *self.sectors.get_mut(sector as usize).ok_or(KernelError::Io)? = *data;
+            *self
+                .sectors
+                .get_mut(sector as usize)
+                .ok_or(KernelError::Io)? = *data;
             Ok(())
         }
     }
 
-    fn put64(buf: &mut [u8], at: usize, value: u64) { buf[at..at+8].copy_from_slice(&value.to_le_bytes()); }
-    fn put32(buf: &mut [u8], at: usize, value: u32) { buf[at..at+4].copy_from_slice(&value.to_le_bytes()); }
+    fn put64(buf: &mut [u8], at: usize, value: u64) {
+        buf[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put32(buf: &mut [u8], at: usize, value: u32) {
+        buf[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
     fn seal_header(h: &mut [u8; SECTOR]) {
         h[16..20].fill(0);
         let size = u32::from_le_bytes(h[12..16].try_into().unwrap()) as usize;
