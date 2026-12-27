@@ -424,3 +424,8 @@ Traversal uses fixed-size stack storage and a maximum of 16 EBR sectors per
 extended container. Every EBR and logical extent must remain inside its
 containing extended partition and the block device. The audit does not parse
 GPT, mount logical partitions, change mount selection, or modify media.
+
+
+### K6.36 — bounded read-only GPT partition audit
+
+K6.36 adds a standalone GPT metadata audit. It validates the primary header signature, supported header size and CRC, current/backup LBA relationships, usable-LBA bounds, disk GUID presence, and bounded partition-entry-array geometry and CRC. It scans at most 128 entries, validates used partition extents against the usable range, and reports overlapping extents. When the backup header is addressable, its signature, header CRC, reciprocal LBAs, disk GUID, usable range, and entry-array checksum declaration are compared with the primary header. The audit is explicit, performs no writes, does not select or mount partitions, and does not replace MBR/EBR inspection.
