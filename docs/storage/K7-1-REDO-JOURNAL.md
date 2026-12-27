@@ -26,8 +26,8 @@ worker, mount-time scan, or automatic journal discovery is introduced.
 ## Commit protocol
 
 1. Validate all target LBAs and reject a pending committed transaction.
-2. Call the device's flush operation before modifying journal media. If flush
-   is unsupported, return that error before the first write.
+2. Require the explicit `FlushableBlockDevice::flush_barrier` capability. A
+   device that only implements `BlockDevice` cannot be passed to the journal.
 3. Write payload sectors and flush them.
 4. Write a checksummed committed header to the inactive header slot and flush.
    This is the transaction commit point.
@@ -53,9 +53,9 @@ causes a new commit attempt to return `Busy`.
 
 ## Durability contract and limitations
 
-- The device's `flush()` implementation must provide a genuine persistence
-  barrier. The journal cannot manufacture durability when a transport does
-  not support flush.
+- The device must explicitly implement `FlushableBlockDevice`; its
+  `flush_barrier()` must provide a genuine persistence barrier. The journal
+  cannot manufacture durability when a transport does not support flush.
 - The current VirtIO-MMIO v1 adapter does not implement
   `FlushableBlockDevice`, so it cannot be passed to this journal.
 - The in-memory RamDisk has immediate writes and is suitable for deterministic
