@@ -541,7 +541,7 @@ impl<D: BlockDevice> Fat32<D> {
             let extent_valid = partition_type != 0
                 && start != 0
                 && count != 0
-                && end.is_some_and(|value| value <= self.device.sector_count());
+                && matches!(end, Some(value) if value <= self.device.sector_count());
             if !extent_valid {
                 report.invalid_extents = report.invalid_extents.saturating_add(1);
                 continue;
