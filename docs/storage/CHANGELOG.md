@@ -228,3 +228,8 @@ Added a bounded, read-only GPT audit covering primary header CRC and geometry, p
 ## 2026-12-27 — K6.37
 
 Extended the bounded, read-only GPT audit to inspect the backup partition-entry array. The audit validates backup-array bounds and CRC, verifies entry geometry against the primary header, and compares backup array contents with the primary array. Tests cover a valid mirrored array, corrupted backup content/CRC, and an array placed inside the usable-LBA region. No repair, mount selection, or media writes were introduced.
+
+
+## 2026-12-27 — K6.38
+
+Extended the bounded, read-only GPT audit to validate used partition-entry metadata: nonzero type and unique GUIDs, duplicate unique GUIDs, reserved attribute bits, and well-formed UTF-16 names. The scan remains capped at 128 entries, uses fixed-size storage, and performs no writes, repairs, partition selection, or mounting.
