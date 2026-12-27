@@ -384,10 +384,12 @@ fn user_mode() {
         EXITED,
     );
     let ipc_frames_before = with_frames(|pool| pool.free_frames());
-    let ipc_reuse = (0..16).all(|_| match spawn_user(u_ipc_parent as *const () as usize, 0, 5) {
-        Some(id) => join(id) && OUTCOME[id].load(SeqCst) == EXITED,
-        None => false,
-    });
+    let ipc_reuse = (0..16).all(
+        |_| match spawn_user(u_ipc_parent as *const () as usize, 0, 5) {
+            Some(id) => join(id) && OUTCOME[id].load(SeqCst) == EXITED,
+            None => false,
+        },
+    );
     let ipc_frames_after = with_frames(|pool| pool.free_frames());
     check(
         "16 parent-child IPC process lifecycles reuse slots without frame leaks",
