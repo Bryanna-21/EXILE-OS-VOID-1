@@ -233,3 +233,8 @@ Extended the bounded, read-only GPT audit to inspect the backup partition-entry 
 ## 2026-12-27 — K6.38
 
 Extended the bounded, read-only GPT audit to validate used partition-entry metadata: nonzero type and unique GUIDs, duplicate unique GUIDs, reserved attribute bits, and well-formed UTF-16 names. The scan remains capped at 128 entries, uses fixed-size storage, and performs no writes, repairs, partition selection, or mounting.
+
+
+## 2026-12-27 — K6.39
+
+Extended the read-only GPT audit to validate the primary and backup header revision against the supported GPT 1.0 revision and to report whether each header's reserved 32-bit field is zero. These checks are independent of header CRC validity, so a structurally checksummed but unsupported or malformed header remains visible. No writes, repair, partition selection, or mounting were added.
