@@ -1,5 +1,5 @@
 //! Borrowed in-memory block device for deterministic tests and recovery environments.
-use super::{BlockDevice, SECTOR};
+use super::{BlockDevice, FlushableBlockDevice, SECTOR};
 use crate::error::{KernelError, Result};
 
 pub struct RamDisk<'a> {
@@ -44,6 +44,13 @@ impl BlockDevice for RamDisk<'_> {
     fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
         let range = self.sector_range(sector)?;
         self.bytes[range].copy_from_slice(data);
+        Ok(())
+    }
+}
+
+impl FlushableBlockDevice for RamDisk<'_> {
+    fn flush_barrier(&mut self) -> Result<()> {
+        // Writes are immediately visible in the backing memory slice.
         Ok(())
     }
 }

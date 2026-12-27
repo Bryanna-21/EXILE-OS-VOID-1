@@ -19,6 +19,15 @@ pub trait BlockDevice {
     }
 }
 
+/// Capability marker for devices that can provide a real persistence barrier.
+///
+/// Implement this only when returning success guarantees that all earlier
+/// writes have reached the device's persistence domain. A default BlockDevice
+/// flush result is not sufficient evidence of durability.
+pub trait FlushableBlockDevice: BlockDevice {
+    fn flush_barrier(&mut self) -> Result<()>;
+}
+
 pub mod ramdisk;
 pub use ramdisk::RamDisk;
 
