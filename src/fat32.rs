@@ -170,6 +170,17 @@ pub struct FatBootSectorAuditReport {
     pub primary_signature_valid: bool,
     pub primary_jump_valid: bool,
     pub hidden_sector_count_matches: bool,
+    pub bytes_per_sector_matches: bool,
+    pub sectors_per_cluster_matches: bool,
+    pub reserved_sector_count_matches: bool,
+    pub fat_count_matches: bool,
+    pub total_sector_count_matches: bool,
+    pub fat_size_matches: bool,
+    pub root_cluster_matches: bool,
+    pub fsinfo_sector_matches: bool,
+    pub backup_sector_matches: bool,
+    pub data_region_layout_matches: bool,
+    pub legacy_fat_fields_valid: bool,
     pub backup_sector: Option<u16>,
     pub backup_sector_in_reserved_area: Option<bool>,
     pub backup_signature_valid: Option<bool>,
@@ -324,6 +335,52 @@ impl<D: BlockDevice> Fat32<D> {
                 .try_into()
                 .map_err(|_| KernelError::Corrupt)?,
         );
+        let bytes_per_sector = u16::from_le_bytes([primary[11], primary[12]]);
+        let sectors_per_cluster = u32::from(primary[13]);
+        let reserved_sectors = u16::from_le_bytes([primary[14], primary[15]]);
+        let fat_count = primary[16];
+        let root_entry_count = u16::from_le_bytes([primary[17], primary[18]]);
+        let total_sectors_16 = u16::from_le_bytes([primary[19], primary[20]]);
+        let fat_size_16 = u16::from_le_bytes([primary[22], primary[23]]);
+        let ext_flags = u16::from_le_bytes([primary[40], primary[41]]);
+        let fsinfo_raw = u16::from_le_bytes([primary[48], primary[49]]);
+        let backup_raw = u16::from_le_bytes([primary[50], primary[51]]);
+        let total_sectors_32 = u32::from_le_bytes(
+            primary[32..36].try_into().map_err(|_| KernelError::Corrupt)?,
+        );
+        let fat_size_32 = u32::from_le_bytes(
+            primary[36..40].try_into().map_err(|_| KernelError::Corrupt)?,
+        );
+        let version = u16::from_le_bytes([primary[42], primary[43]]);
+        let root_cluster = u32::from_le_bytes(
+            primary[44..48].try_into().map_err(|_| KernelError::Corrupt)?,
+        ) & 0x0fff_ffff;
+        let fsinfo_sector = if fsinfo_raw == 0 || fsinfo_raw == u16::MAX {
+            None
+        } else {
+            Some(fsinfo_raw)
+        };
+        let declared_backup_sector = if backup_raw == 0 || backup_raw == u16::MAX {
+            None
+        } else {
+            Some(backup_raw)
+        };
+        let data_region_layout_matches = {
+            let fat_area = u64::from(fat_count).checked_mul(u64::from(fat_size_32));
+            let data_relative = fat_area.and_then(|area| u64::from(reserved_sectors).checked_add(area));
+            match data_relative {
+                Some(data_relative) if sectors_per_cluster != 0 && data_relative < u64::from(total_sectors_32) => {
+                    let cluster_count =
+                        (u64::from(total_sectors_32) - data_relative) / u64::from(sectors_per_cluster);
+                    self.geometry.volume_start.checked_add(u64::from(reserved_sectors))
+                        == Some(self.geometry.fat_start)
+                        && self.geometry.volume_start.checked_add(data_relative)
+                            == Some(self.geometry.data_start)
+                        && cluster_count == u64::from(self.geometry.cluster_count)
+                }
+                _ => false,
+            }
+        };
         let backup_sector = self.geometry.backup_boot_sector;
         let backup_sector_in_reserved_area =
             backup_sector.map(|sector| sector != 0 && sector < self.geometry.reserved_sectors);
@@ -359,6 +416,22 @@ impl<D: BlockDevice> Fat32<D> {
             primary_signature_valid: primary[510..512] == MBR_SIGNATURE,
             primary_jump_valid: jump,
             hidden_sector_count_matches: u64::from(hidden) == self.geometry.volume_start,
+            bytes_per_sector_matches: bytes_per_sector == SECTOR as u16,
+            sectors_per_cluster_matches: sectors_per_cluster == self.geometry.sectors_per_cluster,
+            reserved_sector_count_matches: reserved_sectors == self.geometry.reserved_sectors,
+            fat_count_matches: fat_count == self.geometry.fat_count,
+            total_sector_count_matches: u64::from(total_sectors_32) == self.geometry.volume_sectors
+                && total_sectors_16 == 0,
+            fat_size_matches: fat_size_32 == self.geometry.fat_sectors && fat_size_16 == 0,
+            root_cluster_matches: root_cluster == self.geometry.root_cluster,
+            fsinfo_sector_matches: fsinfo_sector == self.geometry.fsinfo_sector,
+            backup_sector_matches: declared_backup_sector == self.geometry.backup_boot_sector,
+            data_region_layout_matches,
+            legacy_fat_fields_valid: root_entry_count == 0
+                && total_sectors_16 == 0
+                && fat_size_16 == 0
+                && ext_flags == 0
+                && version == 0,
             backup_sector,
             backup_sector_in_reserved_area,
             backup_signature_valid,
@@ -3630,6 +3703,60 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(entry.name(), b"LONGFI~1.TXT");
+    }
+
+    #[test]
+    fn boot_sector_audit_reports_primary_geometry_matches_without_writing() {
+        let disk = fixture();
+        let before = disk.sectors.clone();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_boot_sector().unwrap();
+        assert!(report.bytes_per_sector_matches);
+        assert!(report.sectors_per_cluster_matches);
+        assert!(report.reserved_sector_count_matches);
+        assert!(report.fat_count_matches);
+        assert!(report.total_sector_count_matches);
+        assert!(report.fat_size_matches);
+        assert!(report.root_cluster_matches);
+        assert!(report.fsinfo_sector_matches);
+        assert!(report.backup_sector_matches);
+        assert!(report.data_region_layout_matches);
+        assert!(report.legacy_fat_fields_valid);
+        assert_eq!(fs.device.sectors, before);
+    }
+
+    #[test]
+    fn boot_sector_audit_detects_primary_geometry_changes_after_mount() {
+        let disk = fixture();
+        let mut fs = Fat32::mount(disk).unwrap();
+        fs.device.sectors[0][13] = 2;
+        fs.device.sectors[0][14..16].copy_from_slice(&31u16.to_le_bytes());
+        fs.device.sectors[0][16] = 1;
+        fs.device.sectors[0][32..36].copy_from_slice(&70_000u32.to_le_bytes());
+        fs.device.sectors[0][36..40].copy_from_slice(&511u32.to_le_bytes());
+        fs.device.sectors[0][44..48].copy_from_slice(&3u32.to_le_bytes());
+        fs.device.sectors[0][42..44].copy_from_slice(&1u16.to_le_bytes());
+        let report = fs.audit_boot_sector().unwrap();
+        assert!(!report.sectors_per_cluster_matches);
+        assert!(!report.reserved_sector_count_matches);
+        assert!(!report.fat_count_matches);
+        assert!(!report.total_sector_count_matches);
+        assert!(!report.fat_size_matches);
+        assert!(!report.root_cluster_matches);
+        assert!(!report.data_region_layout_matches);
+        assert!(!report.legacy_fat_fields_valid);
+    }
+
+    #[test]
+    fn boot_sector_audit_detects_reserved_metadata_pointer_changes() {
+        let mut disk = fixture();
+        enable_fsinfo(&mut disk, 65_523, 5);
+        let mut fs = Fat32::mount(disk).unwrap();
+        fs.device.sectors[0][48..50].copy_from_slice(&2u16.to_le_bytes());
+        fs.device.sectors[0][50..52].copy_from_slice(&7u16.to_le_bytes());
+        let report = fs.audit_boot_sector().unwrap();
+        assert!(!report.fsinfo_sector_matches);
+        assert!(!report.backup_sector_matches);
     }
 
     #[test]
