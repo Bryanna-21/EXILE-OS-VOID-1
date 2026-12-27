@@ -253,10 +253,10 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
             self.device.read(self.start_lba + 2 + index as u64, &mut payload)?;
             self.device.write(header.targets[index], &payload)?;
         }
-        self.device.flush()?;
+        self.device.flush_barrier()?;
         let clean = Header::clean(\n            header\n                .generation\n                .checked_add(1)\n                .ok_or(KernelError::NoSpace)?,\n        );
         self.write_header(1 - active, clean)?;
-        self.device.flush()?;
+        self.device.flush_barrier()?;
         Ok(RecoveryReport {
             replayed_sectors: header.count,
             was_committed: true,
@@ -287,13 +287,13 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
             .ok_or(KernelError::NoSpace)?;
 
         // Check flush support before writing any journal or target sector.
-        self.device.flush()?;
+        self.device.flush_barrier()?;
         let mut checksums = [0u32; MAX_JOURNAL_RECORDS];
         for (index, (_, data)) in writes.iter().enumerate() {
             checksums[index] = crc32(data);
             self.device.write(self.start_lba + 2 + index as u64, data)?;
         }
-        self.device.flush()?;
+        self.device.flush_barrier()?;
 
         let mut committed = Header::clean(generation);
         committed.committed = true;
@@ -302,7 +302,7 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
         committed.checksums[..writes.len()].copy_from_slice(&checksums[..writes.len()]);
         let commit_header = 1 - active;
         self.write_header(commit_header, committed)?;
-        self.device.flush()?;
+        self.device.flush_barrier()?;
 
         for (index, (target, data)) in writes.iter().enumerate() {
             let mut verify = [0u8; SECTOR];
@@ -312,11 +312,11 @@ impl<D: FlushableBlockDevice> RedoJournal<D> {
             }
             self.device.write(*target, data)?;
         }
-        self.device.flush()?;
+        self.device.flush_barrier()?;
 
         let clean_generation = generation.checked_add(1).ok_or(KernelError::NoSpace)?;
         self.write_header(active, Header::clean(clean_generation))?;
-        self.device.flush()?;
+        self.device.flush_barrier()?;
         Ok(clean_generation)
     }
 }
