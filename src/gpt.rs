@@ -14,6 +14,10 @@ pub struct GptAuditReport {
     pub primary_header_crc_valid: bool,
     pub primary_revision_supported: bool,
     pub primary_reserved_field_zero: bool,
+    pub protective_mbr_signature_valid: bool,
+    pub protective_mbr_entry_count: u32,
+    pub protective_mbr_entry_valid: bool,
+    pub protective_mbr_hybrid_entry_count: u32,
     pub primary_current_lba_valid: bool,
     pub primary_backup_lba_valid: bool,
     pub usable_lba_range_valid: bool,
@@ -180,6 +184,32 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
             .map_err(|_| KernelError::Corrupt)?,
     );
     let sectors = device.sector_count();
+    let mut protective_mbr = [0u8; SECTOR];
+    device.read(0, &mut protective_mbr)?;
+    let protective_mbr_signature_valid = protective_mbr[510..512] == [0x55, 0xaa];
+    let expected_protective_size =
+        core::cmp::min(sectors.saturating_sub(1), u64::from(u32::MAX)) as u32;
+    let mut protective_mbr_entry_count = 0u32;
+    let mut protective_mbr_hybrid_entry_count = 0u32;
+    let mut protective_mbr_entry_valid = false;
+    for index in 0..4 {
+        let offset = 446 + index * 16;
+        let entry = &protective_mbr[offset..offset + 16];
+        if entry.iter().all(|byte| *byte == 0) {
+            continue;
+        }
+        let partition_type = entry[4];
+        let start_lba = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
+        let sector_count = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]);
+        if partition_type == 0xee {
+            protective_mbr_entry_count = protective_mbr_entry_count.saturating_add(1);
+            protective_mbr_entry_valid =
+                entry[0] == 0 && start_lba == 1 && sector_count == expected_protective_size;
+        } else {
+            protective_mbr_hybrid_entry_count = protective_mbr_hybrid_entry_count.saturating_add(1);
+        }
+    }
+    protective_mbr_entry_valid &= protective_mbr_entry_count == 1;
     let usable_valid = first_usable >= 2 && first_usable <= last_usable && last_usable < sectors;
     let backup_valid = backup > 1 && backup < sectors && backup != current;
     let current_valid = current == 1;
@@ -435,6 +465,10 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
         primary_header_crc_valid: header_crc,
         primary_revision_supported: revision_supported,
         primary_reserved_field_zero: reserved_field_zero,
+        protective_mbr_signature_valid,
+        protective_mbr_entry_count,
+        protective_mbr_entry_valid,
+        protective_mbr_hybrid_entry_count,
         primary_current_lba_valid: current_valid,
         primary_backup_lba_valid: backup_valid,
         usable_lba_range_valid: usable_valid,
@@ -510,6 +544,14 @@ mod tests {
 
     fn fixture() -> Disk {
         let mut sectors = vec![[0u8; SECTOR]; 128];
+        let mut protective_mbr = [0u8; SECTOR];
+        protective_mbr[446 + 1..446 + 4].copy_from_slice(&[0, 2, 0]);
+        protective_mbr[446 + 4] = 0xee;
+        protective_mbr[446 + 5..446 + 8].copy_from_slice(&[0xff, 0xff, 0xff]);
+        put32(&mut protective_mbr, 446 + 8, 1);
+        put32(&mut protective_mbr, 446 + 12, 127);
+        protective_mbr[510..512].copy_from_slice(&[0x55, 0xaa]);
+        sectors[0] = protective_mbr;
         let mut entries = [0u8; SECTOR];
         entries[..16].copy_from_slice(&[1; 16]);
         entries[16..32].copy_from_slice(&[2; 16]);
@@ -551,6 +593,10 @@ mod tests {
         assert!(report.primary_header_crc_valid);
         assert!(report.primary_revision_supported);
         assert!(report.primary_reserved_field_zero);
+        assert!(report.protective_mbr_signature_valid);
+        assert_eq!(report.protective_mbr_entry_count, 1);
+        assert!(report.protective_mbr_entry_valid);
+        assert_eq!(report.protective_mbr_hybrid_entry_count, 0);
         assert!(report.entry_array_bounds_valid);
         assert_eq!(report.entry_array_crc_valid, Some(true));
         assert_eq!(report.used_entries, 1);
@@ -569,6 +615,21 @@ mod tests {
         assert_eq!(report.backup_entry_array_crc_valid, Some(true));
         assert_eq!(report.backup_entry_array_matches_primary, Some(true));
         assert_eq!(disk.sectors, before);
+    }
+
+    #[test]
+    fn gpt_audit_detects_invalid_protective_mbr_and_hybrid_entries() {
+        let mut disk = fixture();
+        disk.sectors[0][510] = 0;
+        let hybrid = 446 + 16;
+        disk.sectors[0][hybrid + 4] = 0x83;
+        put32(&mut disk.sectors[0], hybrid + 8, 40);
+        put32(&mut disk.sectors[0], hybrid + 12, 20);
+        let report = audit(&mut disk).unwrap();
+        assert!(!report.protective_mbr_signature_valid);
+        assert_eq!(report.protective_mbr_entry_count, 1);
+        assert!(report.protective_mbr_entry_valid);
+        assert_eq!(report.protective_mbr_hybrid_entry_count, 1);
     }
 
     #[test]

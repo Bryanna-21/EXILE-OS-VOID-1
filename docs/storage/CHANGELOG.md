@@ -238,3 +238,8 @@ Extended the bounded, read-only GPT audit to validate used partition-entry metad
 ## 2026-12-27 — K6.39
 
 Extended the read-only GPT audit to validate the primary and backup header revision against the supported GPT 1.0 revision and to report whether each header's reserved 32-bit field is zero. These checks are independent of header CRC validity, so a structurally checksummed but unsupported or malformed header remains visible. No writes, repair, partition selection, or mounting were added.
+
+
+### K6.40 — protective MBR audit for GPT disks
+
+K6.40 extends the explicit GPT audit to inspect sector zero as a protective MBR. It reports the MBR signature, count of 0xEE entries, whether the single protective entry has a clear boot indicator and the expected LBA-1 start and device-bounded size, and the number of additional non-empty hybrid entries. The check is separate from the FAT32-mounted-volume MBR/EBR audit. It is read-only, does not change partition selection, and does not repair legacy partition metadata.

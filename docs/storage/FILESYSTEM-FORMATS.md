@@ -442,3 +442,8 @@ K6.38 extends the explicit GPT audit beyond partition extents and overlap checks
 ### K6.39 — GPT header revision and reserved-field audit
 
 K6.39 adds independent primary- and backup-header checks for the supported GPT 1.0 revision value and the required zero reserved 32-bit field. A header can therefore have a valid CRC while still being reported as using an unsupported revision or a nonzero reserved field. When the backup header is unavailable, its new fields remain unknown. The audit remains bounded and read-only; it does not rewrite headers, choose a partition table copy, or mount partitions.
+
+
+### K6.40 — GPT protective MBR validation
+
+K6.40 adds a read-only check of the protective MBR at LBA 0. It reports the 0x55AA signature, the number of 0xEE protective entries, whether exactly one has a zero boot indicator, starts at LBA 1, and spans the device-bounded protective extent, and how many additional non-empty entries form a hybrid MBR. This is independent of the FAT32 mounted-partition MBR/EBR audit. It does not validate legacy CHS geometry, choose a partition table, write repairs, or mount partitions.
