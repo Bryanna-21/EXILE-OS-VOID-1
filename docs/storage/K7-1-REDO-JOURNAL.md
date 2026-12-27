@@ -56,9 +56,8 @@ causes a new commit attempt to return `Busy`.
 - The device's `flush()` implementation must provide a genuine persistence
   barrier. The journal cannot manufacture durability when a transport does
   not support flush.
-- The current VirtIO-MMIO v1 adapter returns `Unsupported` for flush, so this
-  journal cannot yet be used for durable transactions on the current QEMU
-  storage transport. It will fail before writing.
+- The current VirtIO-MMIO v1 adapter does not implement
+  `FlushableBlockDevice`, so it cannot be passed to this journal.
 - The in-memory RamDisk has immediate writes and is suitable for deterministic
   functional tests, not power-loss qualification.
 - A sector write is assumed to be either readable as the old or new complete
