@@ -189,9 +189,28 @@ pub struct FatBootSectorAuditReport {
     pub backup_bpb_matches: Option<bool>,
 }
 
+/// Read-only validation of the MBR partition table for a mounted FAT32 partition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FatPartitionTableAuditReport {
+    /// False for a FAT32 superfloppy, whose sector zero is the volume boot record.
+    pub partitioned_volume: bool,
+    pub signature_valid: Option<bool>,
+    pub non_empty_entries: u8,
+    pub invalid_boot_indicators: u8,
+    pub invalid_extents: u8,
+    pub overlapping_partition_pairs: u8,
+    pub matching_volume_entries: u8,
+    /// Zero-based MBR partition-table slot.
+    pub mounted_partition_entry: Option<u8>,
+    pub mounted_partition_type: Option<u8>,
+    /// True only when exactly one FAT32 entry matches the mounted extent.
+    pub mounted_volume_entry_matches: Option<bool>,
+}
+
 /// Combined, read-only results from the explicit FAT32 volume audit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FatVolumeAuditReport {
+    pub partition_table: FatPartitionTableAuditReport,
     pub boot_sector: FatBootSectorAuditReport,
     /// None for volumes configured with only one FAT copy.
     pub fat_mirror: Option<FatMirrorReport>,
@@ -450,6 +469,114 @@ impl<D: BlockDevice> Fat32<D> {
             backup_hidden_sector_count_matches,
             backup_bpb_matches,
         })
+    }
+
+    /// Audit the MBR partition table that selected this FAT32 volume.
+    ///
+    /// Superfloppy volumes are reported as not partitioned; sector zero is their
+    /// volume boot record and is deliberately not interpreted as an MBR. For an
+    /// MBR-backed volume, all four primary entries are checked for valid boot
+    /// indicators, bounded non-empty extents, overlap, and a unique exact match
+    /// for the mounted FAT32 partition. This operation is read-only and is not
+    /// part of mount or normal file operations.
+    pub fn audit_partition_table(&mut self) -> Result<FatPartitionTableAuditReport> {
+        if self.geometry.volume_start == 0 {
+            return Ok(FatPartitionTableAuditReport {
+                partitioned_volume: false,
+                signature_valid: None,
+                non_empty_entries: 0,
+                invalid_boot_indicators: 0,
+                invalid_extents: 0,
+                overlapping_partition_pairs: 0,
+                matching_volume_entries: 0,
+                mounted_partition_entry: None,
+                mounted_partition_type: None,
+                mounted_volume_entry_matches: None,
+            });
+        }
+
+        let mut mbr = [0u8; SECTOR];
+        self.device.read(0, &mut mbr)?;
+        let signature_valid = mbr[510..512] == MBR_SIGNATURE;
+        let mut starts = [0u64; 4];
+        let mut ends = [0u64; 4];
+        let mut valid_extents = [false; 4];
+        let mut report = FatPartitionTableAuditReport {
+            partitioned_volume: true,
+            signature_valid: Some(signature_valid),
+            non_empty_entries: 0,
+            invalid_boot_indicators: 0,
+            invalid_extents: 0,
+            overlapping_partition_pairs: 0,
+            matching_volume_entries: 0,
+            mounted_partition_entry: None,
+            mounted_partition_type: None,
+            mounted_volume_entry_matches: Some(false),
+        };
+
+        for index in 0..4 {
+            let offset = 446 + index * 16;
+            let status = mbr[offset];
+            let partition_type = mbr[offset + 4];
+            let start = u64::from(u32::from_le_bytes(
+                mbr[offset + 8..offset + 12]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            ));
+            let count = u64::from(u32::from_le_bytes(
+                mbr[offset + 12..offset + 16]
+                    .try_into()
+                    .map_err(|_| KernelError::Corrupt)?,
+            ));
+            if status == 0 && partition_type == 0 && start == 0 && count == 0 {
+                continue;
+            }
+
+            report.non_empty_entries = report.non_empty_entries.saturating_add(1);
+            if status != 0 && status != 0x80 {
+                report.invalid_boot_indicators = report.invalid_boot_indicators.saturating_add(1);
+            }
+            let end = start.checked_add(count);
+            let extent_valid = partition_type != 0
+                && start != 0
+                && count != 0
+                && matches!(end, Some(value) if value <= self.device.sector_count());
+            if !extent_valid {
+                report.invalid_extents = report.invalid_extents.saturating_add(1);
+                continue;
+            }
+            let end = end.ok_or(KernelError::Corrupt)?;
+            starts[index] = start;
+            ends[index] = end;
+            valid_extents[index] = true;
+
+            if FAT32_TYPES.contains(&partition_type)
+                && start == self.geometry.volume_start
+                && count == self.geometry.volume_sectors
+            {
+                report.matching_volume_entries = report.matching_volume_entries.saturating_add(1);
+                if report.mounted_partition_entry.is_none() {
+                    report.mounted_partition_entry = Some(index as u8);
+                    report.mounted_partition_type = Some(partition_type);
+                }
+            }
+        }
+
+        for left in 0..4 {
+            if !valid_extents[left] {
+                continue;
+            }
+            for right in (left + 1)..4 {
+                if valid_extents[right] && starts[left] < ends[right] && starts[right] < ends[left]
+                {
+                    report.overlapping_partition_pairs =
+                        report.overlapping_partition_pairs.saturating_add(1);
+                }
+            }
+        }
+        report.mounted_volume_entry_matches =
+            Some(signature_valid && report.matching_volume_entries == 1);
+        Ok(report)
     }
 
     /// Audit every data-cluster entry in the primary FAT without modifying it.
@@ -1323,6 +1450,7 @@ impl<D: BlockDevice> Fat32<D> {
     /// No repair is attempted. A one-FAT volume reports `fat_mirror: None`.
     pub fn audit_volume(&mut self, ownership: &mut [u8]) -> Result<FatVolumeAuditReport> {
         let root = self.geometry.root_cluster;
+        let partition_table = self.audit_partition_table()?;
         let boot_sector = self.audit_boot_sector()?;
         let fat_table = self.audit_primary_fat()?;
         let fat_mirror = if self.geometry.fat_count > 1 {
@@ -1334,6 +1462,7 @@ impl<D: BlockDevice> Fat32<D> {
         let directory_tree = self.audit_directory_tree(root)?;
         let cluster_ownership = self.audit_cluster_ownership(root, ownership)?;
         Ok(FatVolumeAuditReport {
+            partition_table,
             boot_sector,
             fat_mirror,
             fat_table,
@@ -2888,6 +3017,24 @@ mod tests {
         disk
     }
 
+    fn partitioned_fixture() -> MemDisk {
+        let volume = fixture();
+        let volume_sectors = volume.sectors.len();
+        let start = 10usize;
+        let mut sectors = std::vec![[0u8; SECTOR]; volume_sectors + start];
+        sectors[start..].copy_from_slice(&volume.sectors);
+        sectors[start][28..32].copy_from_slice(&(start as u32).to_le_bytes());
+
+        let mbr = &mut sectors[0];
+        let entry = 446;
+        mbr[entry] = 0x80;
+        mbr[entry + 4] = 0x0c;
+        mbr[entry + 8..entry + 12].copy_from_slice(&(start as u32).to_le_bytes());
+        mbr[entry + 12..entry + 16].copy_from_slice(&(volume_sectors as u32).to_le_bytes());
+        mbr[510..512].copy_from_slice(&MBR_SIGNATURE);
+        MemDisk { sectors }
+    }
+
     fn enable_fsinfo(disk: &mut MemDisk, free_count: u32, next_free: u32) {
         disk.sectors[0][48..50].copy_from_slice(&1u16.to_le_bytes());
         let info = &mut disk.sectors[1];
@@ -3714,6 +3861,90 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(entry.name(), b"LONGFI~1.TXT");
+    }
+
+    #[test]
+    fn partition_table_audit_marks_superfloppy_as_not_partitioned() {
+        let mut fs = Fat32::mount(fixture()).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert!(!report.partitioned_volume);
+        assert_eq!(report.signature_valid, None);
+        assert_eq!(report.mounted_volume_entry_matches, None);
+    }
+
+    #[test]
+    fn partition_table_audit_matches_mounted_fat32_extent_without_writing() {
+        let disk = partitioned_fixture();
+        let before = disk.sectors.clone();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert!(report.partitioned_volume);
+        assert_eq!(report.signature_valid, Some(true));
+        assert_eq!(report.non_empty_entries, 1);
+        assert_eq!(report.invalid_boot_indicators, 0);
+        assert_eq!(report.invalid_extents, 0);
+        assert_eq!(report.overlapping_partition_pairs, 0);
+        assert_eq!(report.matching_volume_entries, 1);
+        assert_eq!(report.mounted_partition_entry, Some(0));
+        assert_eq!(report.mounted_partition_type, Some(0x0c));
+        assert_eq!(report.mounted_volume_entry_matches, Some(true));
+        assert_eq!(fs.device.sectors, before);
+    }
+
+    #[test]
+    fn partition_table_audit_reports_invalid_and_overlapping_entries() {
+        let mut disk = partitioned_fixture();
+        let first = 446;
+        let second = first + 16;
+        disk.sectors[0][first] = 0x7f;
+        disk.sectors[0][second] = 0;
+        disk.sectors[0][second + 4] = 0x83;
+        disk.sectors[0][second + 8..second + 12].copy_from_slice(&20u32.to_le_bytes());
+        disk.sectors[0][second + 12..second + 16].copy_from_slice(&100u32.to_le_bytes());
+        let before = disk.sectors[0];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.invalid_boot_indicators, 1);
+        assert_eq!(report.overlapping_partition_pairs, 1);
+        assert_eq!(report.mounted_volume_entry_matches, Some(true));
+        assert_eq!(fs.device.sectors[0], before);
+    }
+
+    #[test]
+    fn partition_table_audit_reports_out_of_device_extents() {
+        let mut disk = partitioned_fixture();
+        let second = 446 + 16;
+        disk.sectors[0][second + 4] = 0x83;
+        disk.sectors[0][second + 8..second + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+        disk.sectors[0][second + 12..second + 16].copy_from_slice(&2u32.to_le_bytes());
+        let before = disk.sectors[0];
+        let mut fs = Fat32::mount(disk).unwrap();
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.invalid_extents, 1);
+        assert_eq!(report.overlapping_partition_pairs, 0);
+        assert_eq!(report.mounted_volume_entry_matches, Some(true));
+        assert_eq!(fs.device.sectors[0], before);
+    }
+
+    #[test]
+    fn partition_table_audit_reports_changed_mbr_signature() {
+        let disk = partitioned_fixture();
+        let mut fs = Fat32::mount(disk).unwrap();
+        fs.device.sectors[0][510..512].fill(0);
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.signature_valid, Some(false));
+        assert_eq!(report.mounted_volume_entry_matches, Some(false));
+    }
+
+    #[test]
+    fn partition_table_audit_detects_mounted_extent_mutation() {
+        let disk = partitioned_fixture();
+        let mut fs = Fat32::mount(disk).unwrap();
+        let entry = 446;
+        fs.device.sectors[0][entry + 12..entry + 16].copy_from_slice(&100u32.to_le_bytes());
+        let report = fs.audit_partition_table().unwrap();
+        assert_eq!(report.matching_volume_entries, 0);
+        assert_eq!(report.mounted_volume_entry_matches, Some(false));
     }
 
     #[test]

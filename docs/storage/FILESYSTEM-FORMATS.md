@@ -394,3 +394,18 @@ This is useful for detecting on-media BPB changes after mount and for exposing
 which geometry field differs. The audit does not remount the volume or change
 cached geometry, allocation, or file operations. It performs no writes; device
 read errors propagate.
+
+
+### K6.34 — read-only MBR partition-table audit
+
+K6.34 adds an explicit audit of the MBR partition table associated with a
+mounted FAT32 partition. It reports MBR signature validity, non-empty primary
+entries, invalid boot indicators, invalid or out-of-device extents, overlapping
+partition pairs, and whether exactly one FAT32 entry still matches the mounted
+volume's start and length. The matching entry's slot and partition type are
+also exposed.
+
+FAT32 superfloppies are reported as not partitioned; their sector zero is the
+volume boot record and is not interpreted as an MBR. For partitioned volumes,
+the audit rereads sector zero but does not remount, change cached geometry,
+write to the device, or repair partition metadata. Device read errors propagate.
