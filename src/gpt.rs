@@ -141,8 +141,7 @@ pub fn audit<D: BlockDevice>(device: &mut D) -> Result<GptAuditReport> {
     let current_valid = current == 1;
     let entries_shape_valid = entry_count > 0
         && entry_count <= MAX_GPT_ENTRIES
-        && entry_size >= 128
-        && entry_size <= MAX_ENTRY_SIZE
+        && (128..=MAX_ENTRY_SIZE).contains(&entry_size)
         && entry_size % 8 == 0;
     let array_bytes = u64::from(entry_count).checked_mul(u64::from(entry_size));
     let array_sectors = array_bytes.map(|bytes| bytes.div_ceil(SECTOR as u64));
