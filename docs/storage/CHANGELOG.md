@@ -253,3 +253,14 @@ Extended the explicit GPT audit with primary partition-entry-array placement rel
 ## 2026-12-27 — Consolidated partition discovery
 
 Added an explicit, bounded MBR/EBR/GPT partition discovery API and partition-relative block-device view. MBR primary entries and bounded EBR chains are checked against device and container bounds; GPT discovery requires the full primary/backup audit, consistent protective MBR, valid entry metadata, and non-overlapping extents. The new view translates relative sector I/O and rejects requests outside the selected partition. Discovery is read-only and does not alter boot-time mount selection.
+
+
+## 2026-12-27 — K7.1 bounded storage redo journal
+
+Added an explicit, fixed-capacity redo-journal primitive with alternating
+checksummed headers, payload preflight, idempotent replay, and recovery after
+interrupted target writes. Transactions require a real device flush barrier
+and reject journal overlap and duplicate targets. The primitive is not yet
+integrated with FAT32, NebulaFS, VFS, or boot; the current VirtIO-MMIO v1
+transport reports flush as unsupported, so durable commits fail before
+writing on that transport.
