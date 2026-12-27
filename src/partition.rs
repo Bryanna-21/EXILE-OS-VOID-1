@@ -620,7 +620,7 @@ mod tests {
         blank_mbr(&mut bytes);
         bytes[450] = 0x0c;
         bytes[454..458].copy_from_slice(&2u32.to_le_bytes());
-        bytes[458..462].copy_from_slice(&12u32.to_le_bytes());
+        bytes[458..462].copy_from_slice(&20u32.to_le_bytes());
         let mut disk = RamDisk::new(&mut bytes).unwrap();
         assert_eq!(
             PartitionTable::discover(&mut disk),
