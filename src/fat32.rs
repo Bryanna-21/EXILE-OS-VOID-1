@@ -610,9 +610,7 @@ impl<D: BlockDevice> Fat32<D> {
             let extended_end = ends[primary];
             let mut current_ebr = extended_start;
             let mut visited = [0u64; 16];
-            let mut visited_count = 0usize;
-
-            for hop in 0..16 {
+            for (visited_count, hop) in (0..16).enumerate() {
                 if current_ebr < extended_start || current_ebr >= extended_end {
                     report.invalid_ebr_sectors = report.invalid_ebr_sectors.saturating_add(1);
                     break;
@@ -622,7 +620,6 @@ impl<D: BlockDevice> Fat32<D> {
                     break;
                 }
                 visited[visited_count] = current_ebr;
-                visited_count += 1;
 
                 let mut ebr = [0u8; SECTOR];
                 self.device.read(current_ebr, &mut ebr)?;
