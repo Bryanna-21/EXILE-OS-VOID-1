@@ -19,7 +19,7 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | Scheduler blocking/wakeup | Host + QEMU | Sleep/block/wake, tick catch-up, generation-safe wake token and live blocked-thread timer wake | Implemented in fixed-slot scheduler |
 | Process lifecycle | QEMU virt | Spawn, exit, wait/reap, ELF frame cleanup and rollback stress | Implemented in constrained fixed slots |
 | Stable syscall ABI v1 | Both + Zig init | ABI constants and existing syscall set | Partially implemented |
-| Full capability syscall API | Both | Handle table primitive exists | Not implemented |
+| Capability syscall API | Both + Zig init | ABI v1 syscalls 22–25: owner-scoped enumeration, inspection, close/revoke and parent/child rights-attenuating transfer; live init tests enumerate device/file grants and close a file grant | Implemented with kernel-controlled grant creation; arbitrary user-created objects are intentionally unsupported |
 | PL011 | QEMU virt | Serial logging and userspace marker | Operational |
 | Architectural timer | QEMU virt | 100-Hz scheduler tick plus earlier one-shot deadline interrupts | Operational |
 | VirtIO block read | QEMU virt | Sector read regression | Operational |
@@ -28,7 +28,7 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | VirtIO GPU/display | QEMU virt | Transport discovery | Discovery only |
 | VirtIO input | QEMU virt | Transport discovery | Discovery only |
 | W^X and process permissions | Both | ELF validation, descriptor permissions and user-copy checks | Implemented in bounded address spaces |
-| Driver sandboxing/DMA isolation | Both | No complete mechanism | Not implemented |
+| Driver sandbox policy | Host + QEMU | Process-bound active-device assignment, MMIO/IRQ subrange checks, generation-tagged direction-checked DMA descriptor mappings, detach revocation | Software policy implemented and host-tested; no IOMMU enforcement or complete user-mode driver runtime |
 | Mounted persistent root volume | AArch64/ARMv7-A QEMU virt | NebulaVfs mounts existing NebulaFS v1 or FAT32; unformatted media remains untouched | Implemented and exercised |
 | Filesystem reboot persistence | Both architectures | Zig creates and reads `/k6test`; same disk is rebooted and payload revalidated | K8 QEMU qualification |
 | Cross-architecture volume compatibility | AArch64 to ARMv7-A handoff | Same retained NebulaFS and FAT32 images mounted by both kernels; exact payload checked after each boot | K8 QEMU qualification |
