@@ -432,10 +432,7 @@ impl<D: BlockDevice> BlockDevice for PartitionDevice<D> {
         if sector >= self.sectors {
             return Err(KernelError::Io);
         }
-        let absolute = self
-            .first_lba
-            .checked_add(sector)
-            .ok_or(KernelError::Io)?;
+        let absolute = self.first_lba.checked_add(sector).ok_or(KernelError::Io)?;
         self.device.write(absolute, data)
     }
 
