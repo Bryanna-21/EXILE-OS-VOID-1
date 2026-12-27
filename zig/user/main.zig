@@ -69,8 +69,35 @@ fn fileSyscallSelfTest() bool {
             if (matches) found = true;
         }
     }
-    syscall.close(directory) catch return fileTestFailure("close-directory");
     if (!found) return fileTestFailure("directory-entry-not-found");
+
+    var cursor: usize = 0;
+    var directory_capability: ?u64 = null;
+    while (true) {
+        var capability: abi.CapabilityInfo = undefined;
+        const next = syscall.capabilityNext(cursor, &capability) catch {
+            return fileTestFailure("cap-enumerate-file");
+        };
+        const next_cursor = next orelse break;
+        if (next_cursor <= cursor or next_cursor > 64) {
+            return fileTestFailure("cap-enumerate-cursor");
+        }
+        cursor = next_cursor;
+        if (capability.object_type == abi.CAP_OBJECT_FILE) {
+            directory_capability = capability.handle;
+            break;
+        }
+    }
+    const directory_handle = directory_capability orelse {
+        return fileTestFailure("cap-file-not-found");
+    };
+    syscall.capabilityClose(directory_handle) catch {
+        return fileTestFailure("cap-close-file");
+    };
+    if (syscall.readDir(directory, &entry)) |_| {
+        return fileTestFailure("cap-close-not-revoked");
+    } else |_| {}
+
     return true;
 }
 
