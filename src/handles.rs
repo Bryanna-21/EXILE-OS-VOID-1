@@ -144,6 +144,33 @@ impl HandleTable {
         }
     }
 
+    /// Look up one exact capability after checking its owner.
+    pub fn lookup(&self, owner_pid: u64, handle: u64) -> Result<Entry, HandleError> {
+        if owner_pid == 0 {
+            return Err(HandleError::Invalid);
+        }
+        let (_, entry) = self.find(handle)?;
+        if entry.owner_pid != owner_pid {
+            return Err(HandleError::WrongOwner);
+        }
+        Ok(entry)
+    }
+
+    /// Return the next capability owned by a process at or after a slot cursor.
+    ///
+    /// The cursor is a table slot, not a handle or object identifier. Callers
+    /// must treat returned handles as opaque generation-tagged values.
+    pub fn owned_from(&self, owner_pid: u64, cursor: usize) -> Option<(usize, Entry)> {
+        if owner_pid == 0 || cursor >= MAX_HANDLES {
+            return None;
+        }
+        (cursor..MAX_HANDLES).find_map(|slot| {
+            self.entries[slot]
+                .filter(|entry| entry.owner_pid == owner_pid)
+                .map(|entry| (slot, entry))
+        })
+    }
+
     /// Revoke all grants for one object from one process, invalidating old handles.
     pub fn revoke_object(
         &mut self,
@@ -255,6 +282,22 @@ mod tests {
             table.authorize(8, moved, RIGHT_READ),
             Err(HandleError::Stale)
         );
+    }
+
+    #[test]
+    fn lookup_and_enumeration_are_owner_scoped_and_generation_safe() {
+        let mut table = HandleTable::new();
+        let first = table.insert(7, 11, ObjectType::Device, RIGHT_READ).unwrap();
+        let second = table.insert(8, 12, ObjectType::File, RIGHT_WRITE).unwrap();
+        assert_eq!(table.lookup(7, first).unwrap().object_id, 11);
+        assert_eq!(table.lookup(8, first), Err(HandleError::WrongOwner));
+        assert_eq!(table.owned_from(7, 0).unwrap(), (0, table.lookup(7, first).unwrap()));
+        assert_eq!(table.owned_from(7, 1), None);
+        assert_eq!(table.owned_from(8, 0).unwrap(), (1, table.lookup(8, second).unwrap()));
+        assert_eq!(table.owned_from(0, 0), None);
+        assert_eq!(table.owned_from(7, MAX_HANDLES), None);
+        table.revoke(7, first).unwrap();
+        assert_eq!(table.lookup(7, first), Err(HandleError::Stale));
     }
 
     #[test]
