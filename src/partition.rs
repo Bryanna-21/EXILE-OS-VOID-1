@@ -8,6 +8,7 @@ use crate::error::{KernelError, Result};
 const MBR_SIGNATURE: [u8; 2] = [0x55, 0xaa];
 const EXTENDED_TYPES: [u8; 3] = [0x05, 0x0f, 0x85];
 const MAX_PARTITIONS: usize = 64;
+const MAX_GPT_ENTRIES: usize = 128;
 const MAX_EBR_HOPS: usize = 16;
 const GPT_SIGNATURE: &[u8; 8] = b"EFI PART";
 
@@ -334,7 +335,7 @@ impl PartitionTable {
                 .try_into()
                 .map_err(|_| KernelError::Corrupt)?,
         ) as usize;
-        if count > MAX_PARTITIONS || size < 128 || size > 512 || size % 8 != 0 {
+        if count > MAX_GPT_ENTRIES || size < 128 || size > 512 || size % 8 != 0 {
             return Err(KernelError::Corrupt);
         }
 
