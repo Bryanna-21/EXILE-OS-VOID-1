@@ -1,17 +1,48 @@
 # K8 — Integration and Qualification
 
-## Current integration
+## Integrated runtime baseline
 
-- Rust remains the authoritative no_std kernel for AArch64 and ARMv7-A.
-- The kernel embeds and executes the separately built Zig init image in user mode.
-- Existing process, IPC, storage-sector and syscall paths are retained.
-- Host Rust tests, Rust formatting/lint, dual-architecture build/QEMU, and Zig userspace workflows passed on commit `9837a21aefca475c1f9e25581c1375c2de6dedd8`: Host `51146523440`, Quality `51146523465`, ARM build/QEMU `51146523442`, Zig userspace U1 `51146523448`.
-- U-series and R-series branches are not modified by this kernel branch.
+- Rust remains the authoritative `no_std` kernel for AArch64 and ARMv7-A; Zig U1 is built separately, embedded, validated as an ELF and executed in user mode.
+- At boot, the kernel probes an attached VirtIO block device and mounts an existing validated NebulaFS v1 or FAT32 volume through `NebulaVfs`. FAT32 supports the tested superfloppy and MBR partition paths. Unknown or unformatted media is left unchanged.
+- The Zig init process exercises the mounted root VFS through the user ABI: open/create, read, write, seek, close and directory enumeration.
+- The existing QEMU baseline retains the dual-architecture boot checks and 15-configuration acceptance matrix. QEMU results do not imply SMP, GICv3 or physical-device support.
 
-## Qualification gaps
+## Persistent-volume reboot qualification
 
-The current system does not yet demonstrate a mounted root filesystem, operational network TX/RX, GPU presentation, input delivery, service-manager process supervision, complete capability syscalls, high-volume stress, device failure recovery or physical-device operation. The QEMU block write path now has a sector-1 read-back regression, passed on both architectures. Other end-to-end device and service gaps remain.
+The K8 QEMU workflow now uses a single retained disk image for each filesystem and executes a four-boot sequence:
 
-K8 requires repeatable full-system QEMU workloads and artifact/log retention beyond a successful compile or single boot.
+1. AArch64 formats the disposable test image, mounts it and creates `/k6test` through user-mode file syscalls.
+2. AArch64 boots again from the same image. Zig opens the existing file read-only and verifies the exact payload; it does not truncate or recreate it.
+3. ARMv7-A mounts the same image and verifies the same persisted bytes.
+4. ARMv7-A reboots from that image and verifies the bytes again.
 
-**Status:** Partially implemented. No production-ready or physical-device qualification claim is made.
+The sequence runs independently for NebulaFS v1 and FAT32. Every persistence boot must emit the explicit `NEBULA-INIT: file persistence PASS` marker. The disk images and per-boot serial logs are retained in the QEMU workflow artifact for 14 days. This validates orderly reboot persistence and cross-architecture filesystem compatibility on QEMU virt; it is not a power-loss, write-cache durability or physical-media guarantee.
+
+## Runtime stress
+
+The kernel self-test now repeats 16 parent/child IPC process lifecycles and checks that the free-frame count returns to its pre-test value. Existing 100-thread churn, user-copy fault containment, process isolation and QEMU acceptance checks remain enabled.
+
+## Remaining K8 qualification gaps
+
+- VirtIO network TX/RX is not implemented; network devices are discovered but remain non-operational.
+- VirtIO GPU presentation and input event delivery are not connected to live kernel device drivers. Zig graphics/input components currently have host-side service tests, not hardware-backed QEMU delivery.
+- The Zig service manager is a bounded dependency/restart state machine, not yet a kernel-backed process supervisor with service launch, monitoring and restart.
+- The ABI has working process, IPC, block and file operations plus process-owned rights checks, but does not expose a complete general-purpose capability/handle management syscall family.
+- The 16-cycle IPC stress is a bounded regression, not a comprehensive long-duration, multi-process or adversarial stress campaign. Device reset/recovery and systematic fault injection remain incomplete.
+- Physical-device/SoC qualification, power management, real radios, display/input hardware, and independent security review remain outside the QEMU evidence.
+- K7's software DMA guard is not an IOMMU; drivers remain trusted kernel code. SMP remains disabled.
+
+**Status:** Partially implemented. Persistent filesystem reboot and cross-architecture integration are now covered by repeatable QEMU acceptance tests. K8 is not complete and no production-ready or physical-device qualification claim is made.
+
+## CI evidence
+
+Validated K8 code commit: `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`.
+
+| Workflow | Run | Result |
+|---|---:|---|
+| Host checks | `52133139141` | Passed: Rust formatting, host tests and Clippy |
+| Quality | `52133139067` | Passed: Zig/Rust formatting and Zig host test suites |
+| ARM build and QEMU boot | `52133139131` | Passed: AArch64/ARMv7-A builds and boots, NebulaFS/FAT32 reboot sequences, 15/15 QEMU matrix cases, artifact upload |
+| Zig userspace U1 | `52133139137` | Passed: both architectures, U1–U10 host checks, ABI validation and ELF inspection |
+
+The QEMU workflow artifact is `nebula-mobile-arm-qemu-52133139131`; it contains the retained test volumes and per-boot serial logs and expires after 14 days.

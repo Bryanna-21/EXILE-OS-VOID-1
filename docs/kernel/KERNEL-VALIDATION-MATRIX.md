@@ -29,19 +29,28 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | VirtIO input | QEMU virt | Transport discovery | Discovery only |
 | W^X and process permissions | Both | ELF validation, descriptor permissions and user-copy checks | Implemented in bounded address spaces |
 | Driver sandboxing/DMA isolation | Both | No complete mechanism | Not implemented |
+| Mounted persistent root volume | AArch64/ARMv7-A QEMU virt | NebulaVfs mounts existing NebulaFS v1 or FAT32; unformatted media remains untouched | Implemented and exercised |
+| Filesystem reboot persistence | Both architectures | Zig creates and reads `/k6test`; same disk is rebooted and payload revalidated | K8 QEMU qualification |
+| Cross-architecture volume compatibility | AArch64 to ARMv7-A handoff | Same retained NebulaFS and FAT32 images mounted by both kernels; exact payload checked after each boot | K8 QEMU qualification |
+| Parent/child IPC process churn | Both architectures | 16 repeated user process/IPC/wait/reap cycles with frame-count restoration check | Implemented; bounded stress |
+| VirtIO network TX/RX | QEMU virt | Device discovery only | Not implemented |
+| VirtIO GPU presentation | QEMU virt | Device discovery; Zig graphics model host-tested | Not hardware integrated |
+| VirtIO input delivery | QEMU virt | Device discovery; Zig input model host-tested | Not hardware integrated |
+| Kernel-backed service supervision | QEMU virt | Zig service dependency/restart state machine only | Not integrated |
+| Physical-device qualification | ARM SoCs/phones | No physical-device test evidence | Not qualified |
 | Full K8 qualification | QEMU/physical devices | End-to-end gaps remain | Not complete |
 
 ## CI evidence
 
-Validated implementation commit: `7b9fd6145f3fb4d739ae49359919ddaee804ee15`.
+Validated K8 code commit: `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`.
 
 | Workflow | Run | Result |
 |---|---:|---|
-| Host checks | `51538085532` | Passed: formatting, host tests, Clippy |
-| Quality | `51538085684` | Passed: Zig/Rust formatting and host test suites |
-| ARM build and QEMU boot | `51538085523` | Passed: AArch64/ARMv7-A builds, deterministic bundles, default boots and acceptance matrix |
-| Zig userspace U1 | `51538085529` | Passed: both architectures, ABI/runtime, storage/VFS/configuration, U4–U10 integration and ELF validation |
+| Host checks | `52133139141` | Passed: Rust formatting, host tests, Clippy |
+| Quality | `52133139067` | Passed: Zig/Rust formatting and Zig host test suites |
+| ARM build and QEMU boot | `52133139131` | Passed: AArch64/ARMv7-A builds, persistent filesystem reboot sequences, 15/15 QEMU matrix cases and artifact upload |
+| Zig userspace U1 | `52133139137` | Passed: both architectures, ABI/runtime, storage/VFS/configuration, U4–U10 integration and ELF validation |
 
-The QEMU acceptance matrix passed **15/15 configurations**. Each configuration reported **48 passed, 0 failed**. Coverage includes AArch64 and ARMv7-A, multiple CPU models, 64/65-MiB and 65,540-KiB partial-memory cases, 1-GiB and 2-GiB RAM, and multi-vCPU/virtualization configurations. The kernel self-tests also reported PASS on both default architecture boots.
+The K8 QEMU acceptance matrix passed **15/15 configurations** on code commit `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`; every case reached `SELFTEST: PASS` with no `[FAIL]`, `FATAL` or `PANIC` marker. Coverage includes AArch64 and ARMv7-A, multiple CPU models, 64/65-MiB and 65,540-KiB partial-memory cases, 1-GiB and 2-GiB RAM, and multi-vCPU/virtualization configurations. Default boots on both architectures also passed the 16-cycle parent/child IPC lifecycle and frame-reclamation regression.
 
 A queued, pending, cancelled or in-progress workflow is not a pass. GICv3, SMP execution and physical-device support are not implied by these QEMU results.

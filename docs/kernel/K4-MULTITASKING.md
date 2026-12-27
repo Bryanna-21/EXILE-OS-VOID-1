@@ -30,8 +30,8 @@
 
 ## Remaining K4 integration work
 
-- Add kernel-level IPC contention, blocked-receiver cancellation, child-exit/fault wakeup and repeated process/thread lifecycle stress tests on AArch64 and ARMv7-A.
+- Add kernel-level IPC contention, blocked-receiver cancellation and child-exit/fault wakeup tests; K8 adds a 16-cycle parent/child IPC process lifecycle regression with frame-count restoration on both architectures, but broader lifecycle stress remains.
 - Unify thread object, kernel stack and synchronization cleanup under an explicit resource-lifecycle owner.
 - Complete full host formatting/tests/Clippy, both architecture builds, Zig userspace checks, and the QEMU process/runtime acceptance matrix.
 
-**Status:** Blocking IPC receive and parent/child wait are implemented on the K4 branch. K4 remains incomplete pending CI qualification and lifecycle stress coverage.
+**Status:** Blocking IPC receive and parent/child wait are implemented on both architectures. K8 now covers bounded repeated IPC process teardown and frame reclamation; K4 remains incomplete pending contention/cancellation/fault-wakeup coverage and unified lifecycle ownership.

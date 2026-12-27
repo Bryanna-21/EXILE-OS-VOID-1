@@ -8,27 +8,56 @@ fn fileTestFailure(stage: []const u8) bool {
     return false;
 }
 
-fn fileSyscallSelfTest() bool {
-    const fd = syscall.open("/k6test", abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return fileTestFailure("open-create");
-    const payload = "Nebula K6.4 file syscall roundtrip";
-    const written = syscall.writeFile(fd, payload) catch return fileTestFailure("write");
-    if (written != payload.len) return fileTestFailure("write-count");
-    const offset = syscall.seek(fd, 0) catch return fileTestFailure("seek");
-    if (offset != 0) return fileTestFailure("seek-result");
-
-    var output: [payload.len]u8 = undefined;
-    const count = syscall.read(fd, &output) catch return fileTestFailure("read");
+fn verifyFileContents(fd: usize, payload: []const u8, stage: []const u8) bool {
+    if ((syscall.seek(fd, 0) catch return fileTestFailure(stage)) != 0) {
+        return fileTestFailure("seek-result");
+    }
+    var output: [64]u8 = undefined;
+    const count = syscall.read(fd, output[0..payload.len]) catch return fileTestFailure(stage);
     if (count != payload.len) return fileTestFailure("read-count");
     for (payload, 0..) |byte, index| {
         if (output[index] != byte) return fileTestFailure("read-content");
     }
-    syscall.close(fd) catch return fileTestFailure("close-file");
+    return true;
+}
+
+fn fileSyscallSelfTest() bool {
+    const payload = "Nebula K6.4 file syscall roundtrip";
+
+    // Prefer an existing file. A successful second boot must verify the exact bytes
+    // written by the first boot rather than truncating and recreating the file.
+    if (syscall.open("/k6test", abi.O_RDONLY)) |fd| {
+        if (!verifyFileContents(fd, payload, "verify-persisted-file")) {
+            syscall.close(fd) catch {};
+            return false;
+        }
+        syscall.close(fd) catch return fileTestFailure("close-persisted-file");
+        _ = syscall.write("NEBULA-INIT: file persistence PASS\\n") catch {};
+    } else |_| {
+        const fd = syscall.open("/k6test", abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return fileTestFailure("open-create");
+        const written = syscall.writeFile(fd, payload) catch {
+            syscall.close(fd) catch {};
+            return fileTestFailure("write");
+        };
+        if (written != payload.len) {
+            syscall.close(fd) catch {};
+            return fileTestFailure("write-count");
+        }
+        if (!verifyFileContents(fd, payload, "verify-new-file")) {
+            syscall.close(fd) catch {};
+            return false;
+        }
+        syscall.close(fd) catch return fileTestFailure("close-file");
+    }
 
     const directory = syscall.open("/", abi.O_RDONLY) catch return fileTestFailure("open-root");
     var entry: abi.DirectoryEntry = undefined;
     var found = false;
     while (true) {
-        const has_entry = syscall.readDir(directory, &entry) catch return fileTestFailure("read-dir");
+        const has_entry = syscall.readDir(directory, &entry) catch {
+            syscall.close(directory) catch {};
+            return fileTestFailure("read-dir");
+        };
         if (!has_entry) break;
         if (entry.name_len == 6) {
             var matches = true;
@@ -57,8 +86,8 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: block read unavailable\\n") catch {};
     }
 
-    // The normal blank-disk boot leaves storage untouched. CI's filesystem test
-    // supplies a separately preformatted image and requires this full round trip.
+    // A blank disk is left untouched. CI supplies formatted images for the
+    // first-write and subsequent-reboot persistence acceptance tests.
     const root = syscall.open("/", abi.O_RDONLY) catch {
         _ = syscall.write("NEBULA-INIT: filesystem unavailable\\n") catch {};
         syscall.exit(0);

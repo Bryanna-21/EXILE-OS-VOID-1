@@ -2,24 +2,29 @@
 
 ## Existing ABI surface
 
-The kernel exposes ABI version 1 and fixed syscall numbers for yield, sleep, exit, ticks, UART write, process spawn/wait, bounded IPC, PID query, one-page data mapping, sector read and sector write. Architecture-specific entry paths use the existing AArch64 SVC and ARMv7 SVC conventions. The Zig userspace build and ABI consistency script remain part of hosted CI.
+The kernel exposes ABI version 1 and fixed syscall numbers for yield, sleep, exit, ticks, UART write, process spawn/wait, bounded IPC, PID query, one-page data mapping, block sector read/write, and file open/read/write/seek/close/directory-read (syscalls 16–21). Architecture-specific entry paths use the existing AArch64 SVC and ARMv7 SVC conventions. Zig userspace builds and ABI consistency checks remain part of hosted CI.
 
-The kernel's bounded process message queues and generational handle table provide existing primitives for IPC and resource authorization. Parent/child relationship checks restrict the current process-message path.
+The receive syscall blocks when the caller's bounded inbox is empty. Parent/child process wait also blocks and resumes through the saved architecture trap frame. IPC remains bounded and restricted to related processes.
 
-## New user-copy enforcement
+## User-memory enforcement
 
-Syscall buffers now pass both the existing range policy and per-page translation permission checks. The kernel performs copy-in/copy-out through bounded kernel buffers for UART writes, block sector operations and IPC messages. Cross-page ranges are checked page by page, and read-only user mappings are rejected for copy-out.
+Syscall buffers pass range checks and per-page translation permission checks. The kernel performs bounded copy-in/copy-out through kernel-owned buffers for UART writes, block-sector operations, IPC messages and file I/O. AArch64 and ARMv7-A have narrowly scoped user-copy fault fixups: recovery is accepted only from the dedicated copy routine and for the expected fault address. This is not a general exception-table mechanism for arbitrary kernel accesses.
+
+## Capability enforcement
+
+The K5 block-device policy requires process-owned read/write rights before block syscalls validate buffers or access the device. K7 extends this boundary to non-transferable process-owned file descriptors and parent/child IPC channel endpoints; file and IPC operations check their rights, and grants are revoked on process teardown.
+
+The kernel handle table supports owner checks, rights attenuation, typed objects, generation checks and revocation. These primitives are enforced internally, but userspace does not yet have a complete general-purpose handle/capability syscall family.
 
 ## Limitations
 
-- This is still a narrow ABI, not the complete process/thread/time/memory/device/capability syscall set in the mission.
-- The handle table's transfer/rights/revocation primitives are not exposed through a complete syscall family.
-- IPC is bounded and parent/child constrained; it has no blocking receive, general channel capabilities or cancellation.
-- User copies are mapping-checked but do not yet use exception-table recovery for unexpected hardware faults.
-- A complete stable Zig header/spec with structure size negotiation and comprehensive cross-architecture ABI conformance tests remains outstanding.
+- ABI v1 is still a narrow service surface, not the complete process/thread/time/memory/device API.
+- Userspace cannot generally create, duplicate, transfer, restrict or revoke arbitrary handles; channel grants are kernel-created under parent/child policy.
+- IPC has bounded queues and parent/child endpoints; arbitrary service channels, cancellation and broader message-passing policy remain incomplete.
+- A complete stable Zig ABI specification with structure-size negotiation and comprehensive cross-architecture conformance coverage remains outstanding.
 
 ## Validation
 
-The ABI version/constants check, Rust host tests, dual-architecture kernel build and QEMU Zig-init path passed in runs `51146523465`, `51146523440` and `51146523442`. Zig userspace U1 passed in run `51146523448`. Invalid pointer, permission, overflow and cross-page tests are being expanded.
+Host tests, formatting, Clippy, both architecture builds, Zig userspace U1, the QEMU filesystem reboot sequence and the QEMU acceptance matrix are tracked in K8's validation record. QEMU evidence applies only to the supported virtual platform.
 
-**Status:** Partially implemented; ABI v1 exists, but K5 is not complete.
+**Status:** Partially implemented; ABI v1, blocking parent/child IPC, file syscalls and process-owned resource checks exist, but K5 is not complete.
