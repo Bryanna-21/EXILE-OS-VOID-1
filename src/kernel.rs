@@ -3716,16 +3716,13 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 core::mem::size_of::<UserCapabilityInfo>(),
             )
         };
-        fr.set_ret(if copy_to_user(
-            slot,
-            a1,
-            bytes,
-            &writable_user_ranges(slot),
-        ) {
-            (handle_slot + 1) as u64
-        } else {
-            ERR
-        });
+        fr.set_ret(
+            if copy_to_user(slot, a1, bytes, &writable_user_ranges(slot)) {
+                (handle_slot + 1) as u64
+            } else {
+                ERR
+            },
+        );
         return f;
     }
     if n == SYS_CAP_INFO {
@@ -3758,16 +3755,13 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 core::mem::size_of::<UserCapabilityInfo>(),
             )
         };
-        fr.set_ret(if copy_to_user(
-            slot,
-            a1,
-            bytes,
-            &writable_user_ranges(slot),
-        ) {
-            0
-        } else {
-            ERR
-        });
+        fr.set_ret(
+            if copy_to_user(slot, a1, bytes, &writable_user_ranges(slot)) {
+                0
+            } else {
+                ERR
+            },
+        );
         return f;
     }
     if n == SYS_CAP_CLOSE {
@@ -3791,15 +3785,18 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 return f;
             };
             let owner_slot = local / nebula_core::fs::vfs::MAX_OPEN;
-            let fd = nebula_core::fs::vfs::FIRST_FD
-                + local % nebula_core::fs::vfs::MAX_OPEN;
+            let fd = nebula_core::fs::vfs::FIRST_FD + local % nebula_core::fs::vfs::MAX_OPEN;
             if owner_slot != slot {
                 fr.set_ret(ERR);
                 return f;
             }
             let closed = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
             revoke_file_capability(slot, fd);
-            fr.set_ret(if matches!(closed, Some(Ok(()))) { 0 } else { ERR });
+            fr.set_ret(if matches!(closed, Some(Ok(()))) {
+                0
+            } else {
+                ERR
+            });
         } else {
             let revoked = locked(|| handle_table().revoke(pid, a0));
             fr.set_ret(if revoked.is_ok() { 0 } else { ERR });
