@@ -110,6 +110,39 @@ pub fn readDir(fd: usize, output: *abi.DirectoryEntry) abi.Error!bool {
     return result == 1;
 }
 
+/// Enumerate one process-owned capability. Pass the returned cursor to the next call.
+pub fn capabilityNext(cursor: usize, output: *abi.CapabilityInfo) abi.Error!?usize {
+    const result = try abi.decode(invoke(
+        abi.SYS_CAP_ENUM,
+        @intCast(cursor),
+        @intCast(@intFromPtr(output)),
+    ));
+    return if (result == 0) null else @as(usize, @intCast(result));
+}
+
+/// Inspect a capability owned by the calling process without exposing its object ID.
+pub fn capabilityInfo(handle: u64, output: *abi.CapabilityInfo) abi.Error!void {
+    _ = try abi.decode(invoke(
+        abi.SYS_CAP_INFO,
+        handle,
+        @intCast(@intFromPtr(output)),
+    ));
+}
+
+/// Revoke a capability. Closing a file capability also closes its VFS descriptor.
+pub fn capabilityClose(handle: u64) abi.Error!void {
+    _ = try abi.decode(invoke(abi.SYS_CAP_CLOSE, handle, 0));
+}
+
+/// Move a transferable capability to a live direct parent or child, attenuating rights.
+pub fn capabilityTransfer(handle: u64, transfer: *const abi.CapabilityTransfer) abi.Error!u64 {
+    return try abi.decode(invoke(
+        abi.SYS_CAP_TRANSFER,
+        handle,
+        @intCast(@intFromPtr(transfer)),
+    ));
+}
+
 pub fn munmap() abi.Error!void {
     _ = try abi.decode(invoke(abi.SYS_MUNMAP, 0, 0));
 }
