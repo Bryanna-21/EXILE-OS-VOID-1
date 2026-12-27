@@ -60,6 +60,10 @@ pub const SYS_FILE_WRITE: u64 = 18;
 pub const SYS_FILE_SEEK: u64 = 19;
 pub const SYS_FILE_CLOSE: u64 = 20;
 pub const SYS_FILE_READ_DIR: u64 = 21;
+pub const SYS_CAP_ENUM: u64 = 22;
+pub const SYS_CAP_INFO: u64 = 23;
+pub const SYS_CAP_CLOSE: u64 = 24;
+pub const SYS_CAP_TRANSFER: u64 = 25;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
 
@@ -140,6 +144,22 @@ struct UserDirectoryEntry {
     name_len: u8,
     reserved: [u8; 3],
     size: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UserCapabilityInfo {
+    handle: u64,
+    rights: u32,
+    object_type: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UserCapabilityTransfer {
+    target_pid: u64,
+    rights: u32,
+    reserved: u32,
 }
 static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
