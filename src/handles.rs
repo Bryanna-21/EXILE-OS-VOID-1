@@ -1,7 +1,7 @@
 //! Bounded generational resource handles with explicit rights and ownership.
 //! Object storage remains owned by the kernel subsystem; this table grants revocable access.
 
-pub const MAX_HANDLES: usize = 32;
+pub const MAX_HANDLES: usize = 64;
 pub type Rights = u16;
 pub const RIGHT_READ: Rights = 1 << 0;
 pub const RIGHT_WRITE: Rights = 1 << 1;
@@ -301,6 +301,49 @@ mod tests {
         assert_eq!(table.authorize(1, old, RIGHT_READ), Err(HandleError::Stale));
         let fresh = table.insert(1, 1, ObjectType::Device, RIGHT_READ).unwrap();
         assert_ne!(old, fresh);
+    }
+
+    #[test]
+    fn ipc_channel_endpoints_are_directional_and_owner_bound() {
+        let mut table = HandleTable::new();
+        let receiver = table
+            .insert(10, 0x8000_0002, ObjectType::Channel, RIGHT_READ)
+            .unwrap();
+        let sender = table
+            .insert(11, 0x8000_0002, ObjectType::Channel, RIGHT_WRITE)
+            .unwrap();
+        assert_eq!(
+            table
+                .authorize(10, receiver, RIGHT_READ)
+                .unwrap()
+                .object_type,
+            ObjectType::Channel
+        );
+        assert_eq!(
+            table.authorize(10, receiver, RIGHT_WRITE),
+            Err(HandleError::Unauthorized)
+        );
+        assert_eq!(
+            table.authorize(11, sender, RIGHT_WRITE).unwrap().object_id,
+            0x8000_0002
+        );
+        assert_eq!(
+            table.authorize(11, sender, RIGHT_READ),
+            Err(HandleError::Unauthorized)
+        );
+        assert_eq!(
+            table.authorize(12, sender, RIGHT_WRITE),
+            Err(HandleError::WrongOwner)
+        );
+        assert_eq!(
+            table.transfer(11, 12, sender, RIGHT_WRITE),
+            Err(HandleError::NotTransferable)
+        );
+        assert_eq!(table.revoke_object(11, 0x8000_0002, ObjectType::Channel), 1);
+        assert_eq!(
+            table.authorize(11, sender, RIGHT_WRITE),
+            Err(HandleError::Stale)
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub enum DriverError {
     NoDriver,
     InvalidState,
     StaleHandle,
+    UnauthorizedResource,
 }
 
 impl From<DriverError> for KernelError {
@@ -32,6 +33,7 @@ impl From<DriverError> for KernelError {
             DriverError::NoDriver => Self::NotFound,
             DriverError::InvalidState => Self::InvalidArgument,
             DriverError::StaleHandle => Self::BadDescriptor,
+            DriverError::UnauthorizedResource => Self::PermissionDenied,
         }
     }
 }
@@ -305,6 +307,43 @@ impl DriverRegistry {
         Ok(())
     }
 
+    /// Authorize an MMIO subrange only while this device is probing or active.
+    pub fn authorize_mmio(
+        &self,
+        handle: DeviceHandle,
+        base: u64,
+        length: u64,
+    ) -> Result<(), DriverError> {
+        let (_, record) = self.record(handle)?;
+        if !matches!(record.state, DeviceState::Probing | DeviceState::Active) {
+            return Err(DriverError::InvalidState);
+        }
+        let requested_end = base
+            .checked_add(length)
+            .ok_or(DriverError::UnauthorizedResource)?;
+        let owned_end = record
+            .resources
+            .mmio_base
+            .checked_add(record.resources.mmio_size)
+            .ok_or(DriverError::InvalidResources)?;
+        if length == 0 || base < record.resources.mmio_base || requested_end > owned_end {
+            return Err(DriverError::UnauthorizedResource);
+        }
+        Ok(())
+    }
+
+    /// Authorize an interrupt only when it is part of this device's exclusive resource claim.
+    pub fn authorize_irq(&self, handle: DeviceHandle, irq: u32) -> Result<(), DriverError> {
+        let (_, record) = self.record(handle)?;
+        if !matches!(record.state, DeviceState::Probing | DeviceState::Active) {
+            return Err(DriverError::InvalidState);
+        }
+        if record.resources.irq != Some(irq) {
+            return Err(DriverError::UnauthorizedResource);
+        }
+        Ok(())
+    }
+
     pub fn snapshot(&self, handle: DeviceHandle) -> Result<DeviceSnapshot, DriverError> {
         let (_, record) = self.record(handle)?;
         let driver_name = record
@@ -476,6 +515,44 @@ mod tests {
                 }
             ),
             Err(DriverError::ResourceConflict)
+        );
+    }
+
+    #[test]
+    fn mmio_and_irq_authorization_are_bound_to_the_probing_device() {
+        let mut registry = DriverRegistry::new();
+        registry
+            .register_driver(DriverDescriptor::new("virtio-block", None, 2))
+            .unwrap();
+        let first = registry.discover(1, 2, resources(0x1000, 40)).unwrap();
+        let second = registry.discover(1, 3, resources(0x3000, 41)).unwrap();
+        assert_eq!(
+            registry.authorize_mmio(first, 0x1000, 4),
+            Err(DriverError::InvalidState)
+        );
+        registry.bind(first).unwrap();
+        registry.begin_probe(first).unwrap();
+        assert_eq!(registry.authorize_mmio(first, 0x1000, 0x200), Ok(()));
+        assert_eq!(
+            registry.authorize_mmio(first, 0x1100, 0x200),
+            Err(DriverError::UnauthorizedResource)
+        );
+        assert_eq!(
+            registry.authorize_mmio(first, 0x0fff, 4),
+            Err(DriverError::UnauthorizedResource)
+        );
+        assert_eq!(
+            registry.authorize_mmio(first, u64::MAX - 1, 8),
+            Err(DriverError::UnauthorizedResource)
+        );
+        assert_eq!(registry.authorize_irq(first, 40), Ok(()));
+        assert_eq!(
+            registry.authorize_irq(first, 41),
+            Err(DriverError::UnauthorizedResource)
+        );
+        assert_eq!(
+            registry.authorize_mmio(second, 0x1000, 4),
+            Err(DriverError::InvalidState)
         );
     }
 

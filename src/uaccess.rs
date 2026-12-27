@@ -23,6 +23,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn range_validation_never_accepts_wrapped_or_outside_ranges() {
+        let allowed = [(0x1000u64, 0x3000u64)];
+        for offset in 0..0x4000u64 {
+            for length in [1u64, 2, 127, 512, 4096, u64::MAX] {
+                let pointer = 0x1000u64.saturating_add(offset);
+                let accepted = range_ok_limit(pointer, length, &allowed, 4096);
+                if accepted {
+                    let end = pointer.checked_add(length).unwrap();
+                    assert!(pointer >= 0x1000 && end <= 0x3000 && length <= 4096);
+                }
+            }
+        }
+        assert!(!range_ok_limit(u64::MAX - 2, 8, &[(0, u64::MAX)], 16));
+        assert!(!range_ok_limit(0x2fff, 2, &allowed, 16));
+    }
+
+    #[test]
     fn explicit_limit_accepts_sector_sized_user_buffers() {
         let allowed = [(0x1000u64, 0x2000u64)];
         assert!(range_ok_limit(0x1000, 512, &allowed, 512));
