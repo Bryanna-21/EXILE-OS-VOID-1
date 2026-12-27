@@ -7,7 +7,7 @@ use crate::error::{KernelError, Result};
 
 const MBR_SIGNATURE: [u8; 2] = [0x55, 0xaa];
 const EXTENDED_TYPES: [u8; 3] = [0x05, 0x0f, 0x85];
-const MAX_PARTITIONS: usize = 128;
+const MAX_PARTITIONS: usize = 64;
 const MAX_EBR_HOPS: usize = 16;
 const GPT_SIGNATURE: &[u8; 8] = b"EFI PART";
 
@@ -100,7 +100,10 @@ impl PartitionTable {
     }
 
     fn push(&mut self, partition: Partition) -> Result<()> {
-        if self.len == MAX_PARTITIONS || partition.sector_count == 0 {
+        if self.len == MAX_PARTITIONS {
+            return Err(KernelError::NoSpace);
+        }
+        if partition.sector_count == 0 {
             return Err(KernelError::Corrupt);
         }
         let end = partition.end_lba_exclusive()?;
