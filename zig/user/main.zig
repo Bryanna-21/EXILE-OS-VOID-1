@@ -113,9 +113,9 @@ fn capabilitySelfTest() bool {
 
         var inspected: abi.CapabilityInfo = undefined;
         syscall.capabilityInfo(listed.handle, &inspected) catch return false;
-        if (inspected.handle != listed.handle
-            or inspected.rights != listed.rights
-            or inspected.object_type != listed.object_type)
+        if (inspected.handle != listed.handle or
+            inspected.rights != listed.rights or
+            inspected.object_type != listed.object_type)
         {
             return false;
         }
