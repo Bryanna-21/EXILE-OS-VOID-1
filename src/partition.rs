@@ -446,6 +446,11 @@ impl<D: BlockDevice> BlockDevice for PartitionDevice<D> {
     fn flush(&mut self) -> Result<()> {
         self.device.flush()
     }
+
+    fn absolute_sector_offset(&self) -> u64 {
+        self.first_lba
+            .saturating_add(self.device.absolute_sector_offset())
+    }
 }
 
 fn read_bytes<D: BlockDevice>(
