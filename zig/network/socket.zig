@@ -8,7 +8,7 @@ pub const MAX_PAYLOAD: usize = 1400;
 
 pub const Error = error{
     CapacityExceeded, InvalidHandle, InvalidAddress, InvalidPort, AddressInUse,
-    Truncated, InvalidLength, BadChecksum,
+    Truncated, InvalidLength, BadChecksum, OutputTooSmall,
     NotBound, AlreadyConnected, QueueFull, PayloadTooLarge, NoMatchingSocket,
 };
 
