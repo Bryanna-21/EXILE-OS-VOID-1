@@ -64,7 +64,9 @@ pub fn build(b: *std.Build) void {
     userspace.root_module.addImport("input_service", input_service_module);
     userspace.entry = .{ .symbol_name = "_start" };
     userspace.setLinkerScript(b.path(if (std.mem.eql(u8, user_arch_name, "aarch64")) "linker-user-a64.ld" else "linker-user-a32.ld"));
-    userspace.root_module.strip = false;
+    // Embedded init images must stay within the kernel's fixed first-2-MiB boot window.
+    // The ELF loader consumes program headers, not DWARF; omit debug sections from the image.
+    userspace.root_module.strip = true;
     b.step("userspace", "Build the freestanding Zig U1 userspace ELF").dependOn(&b.addInstallArtifact(userspace, .{}).step);
 
     const user_tests = b.addTest(.{ .root_source_file = b.path("zig/user/tests.zig"), .target = b.graph.host, .optimize = .Debug });
