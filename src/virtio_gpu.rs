@@ -11,6 +11,10 @@ const HEIGHT: usize = 480;
 const PIXELS: usize = WIDTH * HEIGHT;
 const FRAMEBUFFER_BYTES: usize = PIXELS * core::mem::size_of::<u32>();
 pub const FRAMEBUFFER_FRAMES: usize = FRAMEBUFFER_BYTES.div_ceil(PAGE_SIZE);
+pub const USER_WIDTH: usize = 320;
+pub const USER_HEIGHT: usize = 240;
+pub const USER_ROW_BYTES: usize = USER_WIDTH * core::mem::size_of::<u32>();
+pub const USER_FRAME_BYTES: usize = USER_ROW_BYTES * USER_HEIGHT;
 const CONTROL_BYTES: usize = 512;
 const DESC_NEXT: u16 = 1;
 const DESC_WRITE: u16 = 2;
@@ -208,6 +212,9 @@ static mut DMA_CONTROL: Option<DmaMapping> = None;
 static mut DMA_FRAMEBUFFER: Option<DmaMapping> = None;
 static mut DEVICE_BASE: usize = 0;
 static mut LAST_USED: u16 = 0;
+static mut FRAMEBUFFER_ADDRESS: usize = 0;
+static mut DISPLAY_WIDTH: usize = 0;
+static mut DISPLAY_HEIGHT: usize = 0;
 
 #[inline]
 fn mmio_read(base: usize, offset: usize) -> u32 {
@@ -388,6 +395,12 @@ pub fn initialize(
 ) -> Result<(u32, u32), GpuError> {
     let base = usize::try_from(base).map_err(|_| GpuError::BadTransport)?;
     let framebuffer = usize::try_from(framebuffer_address).map_err(|_| GpuError::DmaViolation)?;
+    // Do not expose a previous scanout if a repeated initialization attempt fails.
+    unsafe {
+        FRAMEBUFFER_ADDRESS = 0;
+        DISPLAY_WIDTH = 0;
+        DISPLAY_HEIGHT = 0;
+    }
     if framebuffer_address == 0 || framebuffer_address & (PAGE_SIZE as u64 - 1) != 0 {
         return Err(GpuError::DmaViolation);
     }
@@ -593,5 +606,99 @@ pub fn initialize(
         return Err(GpuError::InvalidResponse);
     }
 
+    unsafe {
+        FRAMEBUFFER_ADDRESS = framebuffer;
+        DISPLAY_WIDTH = width as usize;
+        DISPLAY_HEIGHT = height as usize;
+    }
     Ok((width, height))
+}
+
+/// Whether a complete kernel-owned scanout resource is initialized and DMA-authorized.
+pub fn is_initialized() -> bool {
+    unsafe {
+        FRAMEBUFFER_ADDRESS != 0
+            && DISPLAY_WIDTH != 0
+            && DISPLAY_HEIGHT != 0
+            && DEVICE_BASE != 0
+    }
+}
+
+/// Copy one 320-pixel logical row into the kernel-owned scanout, scaling to the active mode.
+/// This only updates private backing memory; the caller commits after all rows arrive.
+pub fn write_logical_row(row: usize, source: &[u32]) -> Result<(), GpuError> {
+    if row >= USER_HEIGHT || source.len() != USER_WIDTH {
+        return Err(GpuError::InvalidMode);
+    }
+    let (framebuffer, width, height) = unsafe {
+        (FRAMEBUFFER_ADDRESS, DISPLAY_WIDTH, DISPLAY_HEIGHT)
+    };
+    if framebuffer == 0 || width == 0 || height == 0 || width > WIDTH || height > HEIGHT {
+        return Err(GpuError::NoDisplay);
+    }
+    // SAFETY: the framebuffer is a kernel-owned static DMA mapping established at init.
+    if !unsafe {
+        authorized(
+            DMA_FRAMEBUFFER,
+            framebuffer as u64,
+            FRAMEBUFFER_BYTES,
+            DmaAccess::DeviceRead,
+        )
+    } {
+        return Err(GpuError::DmaViolation);
+    }
+    // SAFETY: mapping and bounds were validated above; access is serialized on one CPU.
+    let output = unsafe { core::slice::from_raw_parts_mut(framebuffer as *mut u32, PIXELS) };
+    for y in 0..height {
+        if y * USER_HEIGHT / height != row {
+            continue;
+        }
+        let output_row = &mut output[y * WIDTH..y * WIDTH + width];
+        for (x, pixel) in output_row.iter_mut().enumerate() {
+            let source_x = x * USER_WIDTH / width;
+            *pixel = source[source_x] & 0x00ff_ffff;
+        }
+    }
+    Ok(())
+}
+
+/// Transfer and flush the fully composed logical frame to scanout 0.
+pub fn present_logical_frame() -> Result<(), GpuError> {
+    let (width, height, framebuffer, base) = unsafe {
+        (DISPLAY_WIDTH, DISPLAY_HEIGHT, FRAMEBUFFER_ADDRESS, DEVICE_BASE)
+    };
+    if width == 0 || height == 0 || framebuffer == 0 || base == 0 {
+        return Err(GpuError::NoDisplay);
+    }
+    if !unsafe {
+        authorized(
+            DMA_FRAMEBUFFER,
+            framebuffer as u64,
+            FRAMEBUFFER_BYTES,
+            DmaAccess::DeviceRead,
+        )
+    } {
+        return Err(GpuError::DmaViolation);
+    }
+    let rect = Rect { x: 0, y: 0, width: width as u32, height: height as u32 };
+    let transfer = Transfer2d {
+        header: header(CMD_TRANSFER_TO_HOST_2D),
+        rect,
+        offset: 0,
+        resource_id: RESOURCE_ID,
+        padding: 0,
+    };
+    if unsafe { send(&transfer, false)? } != RESP_OK_NODATA {
+        return Err(GpuError::InvalidResponse);
+    }
+    let flush = Flush2d {
+        header: header(CMD_RESOURCE_FLUSH),
+        rect,
+        resource_id: RESOURCE_ID,
+        padding: 0,
+    };
+    if unsafe { send(&flush, false)? } != RESP_OK_NODATA {
+        return Err(GpuError::InvalidResponse);
+    }
+    Ok(())
 }
