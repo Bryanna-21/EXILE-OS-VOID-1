@@ -69,6 +69,7 @@ pub const SYS_NET_CONFIG: u64 = 26;
 pub const SYS_INPUT_READ: u64 = 27;
 pub const SYS_NET_SEND: u64 = 28;
 pub const SYS_NET_RECV: u64 = 29;
+pub const SYS_GPU_PRESENT: u64 = 31;
 const MAX_NETWORK_FRAME_BYTES: usize = crate::virtio_net::MAX_FRAME_BYTES;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
@@ -77,6 +78,7 @@ pub const SYS_SLEEP_REPORT: u64 = 15;
 const BLOCK_DEVICE_OBJECT_ID: u32 = 1;
 const NETWORK_DEVICE_OBJECT_ID: u32 = 2;
 const INPUT_DEVICE_OBJECT_ID: u32 = 3;
+const GPU_DEVICE_OBJECT_ID: u32 = 4;
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
@@ -294,6 +296,19 @@ fn process_has_input_right(slot: usize, required: nebula_core::handles::Rights) 
         let pid = PROCESS_IDS[slot];
         handle_table()
             .authorize_object(pid, INPUT_DEVICE_OBJECT_ID, ObjectType::Device, required)
+            .is_ok()
+    })
+}
+
+/// The designated init process alone receives the display submission capability.
+fn process_has_gpu_right(slot: usize, required: nebula_core::handles::Rights) -> bool {
+    if slot == 0 || slot >= MAX_THREADS {
+        return false;
+    }
+    locked(|| unsafe {
+        let pid = PROCESS_IDS[slot];
+        handle_table()
+            .authorize_object(pid, GPU_DEVICE_OBJECT_ID, ObjectType::Device, required)
             .is_ok()
     })
 }
@@ -3132,6 +3147,16 @@ pub fn spawn_embedded_init() -> Option<u64> {
             fatal("could not grant embedded init its input-event capability");
         }
     }
+    // Only the designated odd-PID init instance may submit compositor frames.
+    // Child processes never inherit device authority implicitly.
+    if (pid & 1) == 1 && crate::virtio_gpu::is_initialized() {
+        let gpu_grant = locked(|| {
+            handle_table().insert(pid, GPU_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_WRITE)
+        });
+        if gpu_grant.is_err() {
+            fatal("could not grant designated init its GPU presentation capability");
+        }
+    }
     kprintln!(
         "capability: granted block read/write, network packet/configuration read-write and available input-event read to init pid={:#x}",
         pid
@@ -3909,6 +3934,49 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             Ok(None) => fr.set_ret(0),
             Err(_) => fr.set_ret(ERR),
         }
+        return f;
+    }
+
+    if n == SYS_GPU_PRESENT {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let frame_bytes = crate::virtio_gpu::USER_FRAME_BYTES as u64;
+        if !process_has_gpu_right(slot, RIGHT_WRITE) || a1 != frame_bytes {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let readable = readable_user_ranges(slot);
+        if !user_buffer_valid(slot, a0, frame_bytes, false, &readable) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        // One bounded row fits on the 16 KiB kernel stack. The complete frame is
+        // copied before the single GPU transfer/flush makes it visible.
+        let mut row = [0u32; crate::virtio_gpu::USER_WIDTH];
+        for y in 0..crate::virtio_gpu::USER_HEIGHT {
+            let offset = (y * crate::virtio_gpu::USER_ROW_BYTES) as u64;
+            let Some(address) = a0.checked_add(offset) else {
+                fr.set_ret(ERR);
+                return f;
+            };
+            let row_bytes = unsafe {
+                core::slice::from_raw_parts_mut(
+                    row.as_mut_ptr().cast::<u8>(),
+                    crate::virtio_gpu::USER_ROW_BYTES,
+                )
+            };
+            if !copy_from_user(slot, address, row_bytes, &readable)
+                || locked(|| crate::virtio_gpu::write_logical_row(y, &row)).is_err()
+            {
+                fr.set_ret(ERR);
+                return f;
+            }
+        }
+        let presented = locked(crate::virtio_gpu::present_logical_frame);
+        fr.set_ret(if presented.is_ok() { frame_bytes } else { ERR });
         return f;
     }
 
