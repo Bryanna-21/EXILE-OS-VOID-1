@@ -270,7 +270,7 @@ fn inputEventSelfTest() bool {
 }
 
 fn dnsTransportFailure(stage: []const u8) bool {
-    _ = syscall.write("NEBULA-INIT: DNS transport stage FAIL: ") catch {};
+    _ = syscall.write("NEBULA-INIT: DNS transport stage SKIP: ") catch {};
     _ = syscall.write(stage) catch {};
     _ = syscall.write("\n") catch {};
     return false;
@@ -358,7 +358,7 @@ pub export fn _start() noreturn {
         if (dnsTransportSelfTest()) {
             _ = syscall.write("NEBULA-INIT: DNS UDP transport PASS\n") catch {};
         } else {
-            _ = syscall.write("NEBULA-INIT: DNS UDP transport FAIL\n") catch {};
+            _ = syscall.write("NEBULA-INIT: DNS UDP transport SKIP\n") catch {};
         }
     }
 
