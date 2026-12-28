@@ -3081,7 +3081,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
         }
     }
     kprintln!(
-        "capability: granted block read/write, network-config read and available input-event read to init pid={:#x}",
+        "capability: granted block read/write, network packet/configuration read-write and available input-event read to init pid={:#x}",
         pid
     );
     Some(pid)
