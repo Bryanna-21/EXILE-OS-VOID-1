@@ -1,4 +1,4 @@
-const types = @import("types.zig");
+const types = @import("types");
 pub const capacity: usize = 32;
 pub const Error = error{ InvalidAddress, CapacityExceeded, MalformedPacket };
 const Entry = struct { address: types.IPv4, mac: types.MacAddress, valid: bool = false, updated_at: u64 = 0 };
