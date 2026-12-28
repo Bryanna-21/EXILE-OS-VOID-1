@@ -30,6 +30,14 @@ The QEMU VirtIO-MMIO GPU is now bound through the driver registry. The kernel ne
 
 This is hardware-backed QEMU scanout qualification, not yet a userspace display API or a window compositor. The framebuffer remains kernel-owned; userspace cannot submit pixels or control modes. Physical display panels, hotplug, cursor plane, accelerated 3D, multiple displays, power management and recovery remain unqualified.
 
+## VirtIO input event delivery qualification
+
+The QEMU VirtIO-MMIO v1 keyboard and pointer devices (device ID 18) are now bound through the driver registry. Each device receives a bounded eight-entry event queue backed only by kernel-owned, direction-checked DMA memory. The polling driver validates used-ring IDs and event lengths, recycles descriptors, and exposes validated Linux input events through additive ABI v1 syscall 27. Only embedded init receives the kernel-issued read-only input-device capability; user pointers are range-checked before event copy-out.
+
+The Zig init self-test reads a real QEMU keyboard KEY_A press, submits it through the existing Zig input-service queue, and requires the `NEBULA-INIT: VirtIO input event PASS` marker. `run.sh` injects the deterministic key press through a private QEMU monitor socket, so both AArch64 and ARMv7-A boot checks exercise hardware-backed event delivery rather than discovery alone.
+
+This is a bounded polling event path, not a complete input stack. It does not yet implement interrupt-driven queues, multitouch calibration/gesture recognition, hotplug/recovery, keyboard layout processing, pointer acceleration, focus/window compositor integration, physical touchscreen or handset button drivers, or broad input fuzzing. The software DMA domain is not an IOMMU.
+
 ## Runtime stress
 
 The kernel self-test now repeats 16 parent/child IPC process lifecycles and checks that the free-frame count returns to its pre-test value. Existing 100-thread churn, user-copy fault containment, process isolation and QEMU acceptance checks remain enabled.
@@ -37,14 +45,14 @@ The kernel self-test now repeats 16 parent/child IPC process lifecycles and chec
 ## Remaining K8 qualification gaps
 
 - VirtIO-MMIO v1 has bounded polling RX/TX queues, direction-checked kernel DMA buffers, and a QEMU DHCPDISCOVER/OFFER round trip on AArch64 and ARMv7-A. The validated lease reaches the Zig network interface registry through a read-only capability, but packet send/receive, sockets and TCP/UDP integration remain outstanding.
-- VirtIO GPU 2D presentation now runs through a live QEMU kernel driver with a DMA-authorized framebuffer and required boot marker. A userspace display submission API, compositor/window service integration and physical display qualification remain outstanding. VirtIO input event delivery is still discovery-only; Zig input service tests do not prove hardware-backed delivery.
+- VirtIO GPU 2D presentation now runs through a live QEMU kernel driver with a DMA-authorized framebuffer and required boot marker. A userspace display submission API, compositor/window service integration and physical display qualification remain outstanding. VirtIO keyboard/pointer queues now deliver a QEMU KEY_A event through ABI v1 syscall 27 and the Zig input-service queue; interrupt-driven input, touch calibration, recovery and physical input devices remain outstanding.
 - The Zig service manager is a bounded dependency/restart state machine, not yet a kernel-backed process supervisor with service launch, monitoring and restart.
 - The ABI has working process, IPC, block and file operations plus capability enumeration, inspection, close and restricted parent/child transfer. Kernel-controlled object creation/grant remains intentional; arbitrary userspace object creation and unrestricted service-channel creation are not exposed.
 - The 16-cycle IPC stress is a bounded regression, not a comprehensive long-duration, multi-process or adversarial stress campaign. Device reset/recovery and systematic fault injection remain incomplete.
 - Physical-device/SoC qualification, power management, real radios, display/input hardware, and independent security review remain outside the QEMU evidence.
 - K7's software DMA guard is not an IOMMU; drivers remain trusted kernel code. SMP remains disabled.
 
-**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests, VirtIO network DHCP TX/RX plus userspace lease configuration, and kernel-owned VirtIO GPU 2D presentation are now covered by repeatable QEMU qualification. GPU presentation, input delivery, kernel-backed service supervision, broader stress/fault injection, recovery and physical-device qualification remain outstanding. No production-ready claim is made.
+**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests, VirtIO network DHCP TX/RX plus userspace lease configuration, and kernel-owned VirtIO GPU 2D presentation are now covered by repeatable QEMU qualification. GPU presentation and QEMU keyboard input delivery are now exercised; a userspace display API/compositor, complete input stack, kernel-backed service supervision, broader stress/fault injection, recovery and physical-device qualification remain outstanding. No production-ready claim is made.
 
 ## CI evidence
 

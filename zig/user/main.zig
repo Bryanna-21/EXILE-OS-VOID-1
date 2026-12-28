@@ -1,6 +1,7 @@
 const syscall = @import("syscall.zig");
 const abi = @import("abi.zig");
 const network_service = @import("network_service");
+const input_service = @import("input_service");
 
 fn isZeroAddress(address: [4]u8) bool {
     for (address) |octet| {
@@ -60,7 +61,7 @@ fn networkConfigSelfTest() bool {
 fn fileTestFailure(stage: []const u8) bool {
     _ = syscall.write("NEBULA-INIT: file test failed at ") catch {};
     _ = syscall.write(stage) catch {};
-    _ = syscall.write("\\n") catch {};
+    _ = syscall.write("\n") catch {};
     return false;
 }
 
@@ -88,7 +89,7 @@ fn fileSyscallSelfTest() bool {
             return false;
         }
         syscall.close(fd) catch return fileTestFailure("close-persisted-file");
-        _ = syscall.write("NEBULA-INIT: file persistence PASS\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: file persistence PASS\n") catch {};
     } else |_| {
         const fd = syscall.open("/k6test", abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return fileTestFailure("open-create");
         const written = syscall.writeFile(fd, payload) catch {
@@ -160,7 +161,7 @@ fn fileSyscallSelfTest() bool {
 fn capabilitySelfTest() bool {
     var cursor: usize = 0;
     var block_device_seen = false;
-    var network_config_seen = false;
+    var read_only_device_count: usize = 0;
     while (true) {
         var listed: abi.CapabilityInfo = undefined;
         const next = syscall.capabilityNext(cursor, &listed) catch return false;
@@ -183,16 +184,46 @@ fn capabilitySelfTest() bool {
             } else if ((listed.rights & abi.CAP_RIGHT_READ) != 0 and
                 (listed.rights & abi.CAP_RIGHT_WRITE) == 0)
             {
-                network_config_seen = true;
+                read_only_device_count += 1;
             }
         }
     }
-    return block_device_seen and network_config_seen;
+    // Network configuration and input events are separate read-only device grants.
+    return block_device_seen and read_only_device_count >= 2;
+}
+
+fn inputEventSelfTest() bool {
+    var service = input_service.Service{};
+    service.registerDevice(.{ .id = 1, .kind = .keyboard }) catch return false;
+    service.registerDevice(.{ .id = 2, .kind = .pointer }) catch return false;
+
+    var attempt: usize = 0;
+    while (attempt < 800) : (attempt += 1) {
+        var event: abi.InputEvent = undefined;
+        const available = syscall.inputEvent(&event) catch return false;
+        if (available and event.device_id != 0 and event.event_type == 1 and
+            event.code == 30 and event.value == 1)
+        {
+            // Pass the real kernel event through the userspace input service queue.
+            service.submit(.{
+                .device_id = event.device_id,
+                .timestamp = syscall.ticks(),
+                .payload = .{ .key_down = .{ .key = event.code } },
+            }) catch return false;
+            const delivered = service.queue.pop() orelse return false;
+            return delivered.device_id == event.device_id and switch (delivered.payload) {
+                .key_down => |key| key.key == 30,
+                else => false,
+            };
+        }
+        syscall.sleep(1);
+    }
+    return false;
 }
 
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
 pub export fn _start() noreturn {
-    _ = syscall.write("NEBULA-INIT: Zig userspace entered\\n") catch {};
+    _ = syscall.write("NEBULA-INIT: Zig userspace entered\n") catch {};
 
     if (capabilitySelfTest()) {
         _ = syscall.write("NEBULA-INIT: capability API PASS\n") catch {};
@@ -205,25 +236,31 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: network config FAIL\n") catch {};
     }
 
+    if (inputEventSelfTest()) {
+        _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\n") catch {};
+    }
+
     // Exercise the block boundary without assuming a marker or modifying the disk.
     var sector: [512]u8 = undefined;
     if (syscall.readBlockSector(0, &sector)) |_| {
-        _ = syscall.write("NEBULA-INIT: validated block read\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: validated block read\n") catch {};
     } else |_| {
-        _ = syscall.write("NEBULA-INIT: block read unavailable\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: block read unavailable\n") catch {};
     }
 
     // A blank disk is left untouched. CI supplies formatted images for the
     // first-write and subsequent-reboot persistence acceptance tests.
     const root = syscall.open("/", abi.O_RDONLY) catch {
-        _ = syscall.write("NEBULA-INIT: filesystem unavailable\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: filesystem unavailable\n") catch {};
         syscall.exit(0);
     };
     syscall.close(root) catch {};
     if (fileSyscallSelfTest()) {
-        _ = syscall.write("NEBULA-INIT: file syscalls PASS\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: file syscalls PASS\n") catch {};
     } else {
-        _ = syscall.write("NEBULA-INIT: file syscalls FAIL\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
     }
     syscall.exit(0);
 }

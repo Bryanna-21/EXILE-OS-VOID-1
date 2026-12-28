@@ -43,6 +43,14 @@ pub fn abiVersion() u64 {
     return invoke(abi.SYS_ABI_VERSION, 0, 0);
 }
 
+/// Read one kernel-validated VirtIO input event. Returns false when no event is queued.
+pub fn inputEvent(output: *abi.InputEvent) abi.Error!bool {
+    const result = try abi.decode(invoke(abi.SYS_INPUT_READ, @intCast(@intFromPtr(output)), 0));
+    if (result == 0) return false;
+    if (result != @as(u64, @intCast(@sizeOf(abi.InputEvent)))) return error.KernelRejected;
+    return true;
+}
+
 /// Read the validated DHCP lease through the process-owned network-config capability.
 pub fn networkConfig(output: *abi.NetworkConfig) abi.Error!void {
     const result = try abi.decode(invoke(abi.SYS_NET_CONFIG, @intCast(@intFromPtr(output)), 0));
