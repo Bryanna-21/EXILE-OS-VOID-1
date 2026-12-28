@@ -4,7 +4,7 @@ const network_service = @import("network_service");
 const input_service = @import("input_service");
 const ipv4 = @import("ipv4");
 const udp = @import("udp");
-const dns = @import("dns");
+const dns_protocol = @import("dns");
 
 fn isZeroAddress(address: [4]u8) bool {
     for (address) |octet| {
@@ -316,7 +316,7 @@ fn dnsTransportSelfTest() bool {
     const peer_mac = server_mac orelse return false;
 
     var query_buffer: [128]u8 = undefined;
-    const query = dns.buildAQuery(0x4e42, "example.com", &query_buffer) catch return false;
+    const query = dns_protocol.buildAQuery(0x4e42, "example.com", &query_buffer) catch return false;
     var udp_buffer: [256]u8 = undefined;
     const datagram = udp.encode(53000, 53, query, config.address, config.dns, &udp_buffer) catch return false;
     var ip_buffer: [512]u8 = undefined;
@@ -337,7 +337,7 @@ fn dnsTransportSelfTest() bool {
         if (ip.protocol != 17 or !types.IPv4.eql(ip.source, server_ip) or !types.IPv4.eql(ip.destination, local_ip)) continue;
         const response = udp.parse(ip.payload, ip.source.octets, ip.destination.octets) catch continue;
         if (response.source_port != 53 or response.destination_port != 53000) continue;
-        const parsed = dns.parseAResponse(response.payload, 0x4e42) catch continue;
+        const parsed = dns_protocol.parseAResponse(response.payload, 0x4e42) catch continue;
         return parsed.answer_count != 0;
     }
     return false;
