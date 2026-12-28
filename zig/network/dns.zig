@@ -1,3 +1,4 @@
+const std = @import("std");
 pub const Error = error{ Truncated, InvalidHeader, InvalidName, CompressionLoop, UnsupportedRecord, CapacityExceeded, OutputTooSmall, InvalidLabel };
 pub const max_answers: usize = 16;
 pub const Answer = struct { name: []const u8, address: [4]u8, ttl: u32 };
