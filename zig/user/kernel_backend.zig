@@ -3,6 +3,8 @@ const syscall = @import("syscall.zig");
 const supervisor = @import("supervisor.zig");
 
 var backend_context: u8 = 0;
+const process_exited: u64 = 1 << 32;
+const process_faulted: u64 = 2 << 32;
 
 /// Production adapter: services are direct children of the current supervisor process.
 fn spawnChild(_: *anyopaque, entry: usize, argument: usize) anyerror!u64 {
@@ -14,8 +16,11 @@ fn spawnChild(_: *anyopaque, entry: usize, argument: usize) anyerror!u64 {
 
 fn waitChild(_: *anyopaque, pid: u64) anyerror!u64 {
     if (comptime builtin.cpu.arch == .aarch64 or builtin.cpu.arch == .arm) {
-        const status = syscall.wait(pid) catch return error.WaitFailed;
-        return status orelse error.ChildNotReady;
+        const outcome = (syscall.wait(pid) catch return error.WaitFailed) orelse return error.ChildNotReady;
+        const kind = outcome & 0xffff_ffff_0000_0000;
+        if (kind == process_exited) return outcome & 0xffff_ffff;
+        if (kind == process_faulted) return error.ChildFault;
+        return error.InvalidChildOutcome;
     }
     return error.UnsupportedHost;
 }
