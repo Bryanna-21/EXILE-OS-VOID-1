@@ -18,13 +18,13 @@ All registries have fixed capacities and do not allocate. Callers own packet buf
 
 ## Device boundary
 
-The Rust kernel discovers VirtIO-MMIO devices through the validated FDT path and now binds a polling VirtIO-MMIO v1 network transport on QEMU virt. It provisions bounded RX/TX queues with kernel-owned, direction-checked software DMA mappings and qualifies packet transmission/reception with a DHCPDISCOVER/OFFER exchange. The Zig interface registry and protocol modules remain separate host-testable components; they are not yet wired to the kernel device backend. No general socket syscall, user packet-buffer mapping, or network-service IPC ABI exists.
+The Rust kernel discovers VirtIO-MMIO devices through the validated FDT path and now binds a polling VirtIO-MMIO v1 network transport on QEMU virt. It provisions bounded RX/TX queues with kernel-owned, direction-checked software DMA mappings and qualifies packet transmission/reception with a DHCPDISCOVER/OFFER exchange. The boot-time DHCP OFFER is now parsed into an address, prefix, gateway, DNS server and MAC address. A capability-checked ABI v1 syscall exposes this fixed-layout lease only to the embedded init process, which registers `eth0` and applies the lease to the Zig interface registry and default route. This bridges configuration state, not packet I/O: no general socket syscall, user packet-buffer mapping, or network-service IPC ABI exists.
 
-The Zig-side backend callback remains an integration seam: the Rust VirtIO transport is currently exercised by the kernel's DHCP smoke test, but it does not yet export packet buffers or interface registration to Zig. Zig network-service operations therefore cannot transmit through this transport and remain unavailable until that userspace integration is implemented.
+The Zig-side packet backend callback remains an integration seam. The lease/configuration path is integrated, but Rust does not yet export packet buffers or a send/receive API to Zig. The userspace network service can register and configure the interface but cannot transmit arbitrary frames through it.
 
 ## Routing and configuration
 
-The route table performs longest-prefix selection and uses the lower metric to break equal-prefix ties. Static IPv4 configuration is accepted only for a registered interface. The current code does not implement DHCP, route discovery, address conflict detection, or kernel-enforced network permissions.
+The route table performs longest-prefix selection and uses the lower metric to break equal-prefix ties. Static and DHCP configuration are accepted only for registered interfaces; the DHCP lease installs the default route and DNS server when provided. Lease renewal, route discovery, address conflict detection, DNS query transport, and kernel-enforced per-socket network permissions are not implemented.
 
 ## Verification boundary
 
