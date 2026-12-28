@@ -2,7 +2,7 @@ const surface_mod = @import("surface.zig");
 const display_mod = @import("display.zig");
 const window_mod = @import("window.zig");
 
-pub const Error = error{ PresentationFailed };
+pub const Error = error{PresentationFailed};
 
 /// Bounded software compositor joining window surfaces to the display backend.
 pub const Compositor = struct {
@@ -11,8 +11,16 @@ pub const Compositor = struct {
     display: *display_mod.Display,
     background: u32 = 0,
 
-    pub fn init(target: *surface_mod.Surface, display: *display_mod.Display, background: u32) Compositor {
-        return .{ .target = target, .display = display, .background = background };
+    pub fn init(
+        target: *surface_mod.Surface,
+        display: *display_mod.Display,
+        background: u32,
+    ) Compositor {
+        return .{
+            .target = target,
+            .display = display,
+            .background = background,
+        };
     }
 
     pub fn present(self: *Compositor) Error!void {
@@ -29,7 +37,8 @@ pub const Compositor = struct {
             if (!candidate.visible) continue;
             const right = @as(i64, candidate.x) + @as(i64, candidate.width);
             const bottom = @as(i64, candidate.y) + @as(i64, candidate.height);
-            if (@as(i64, x) < @as(i64, candidate.x) or @as(i64, y) < @as(i64, candidate.y) or
+            if (@as(i64, x) < @as(i64, candidate.x) or
+                @as(i64, y) < @as(i64, candidate.y) or
                 @as(i64, x) >= right or @as(i64, y) >= bottom)
             {
                 continue;
@@ -46,6 +55,7 @@ test "compositor composes windows and presents the completed framebuffer" {
     const Fixture = struct {
         calls: usize = 0,
         first_pixel: u32 = 0,
+
         fn present(ctx: *anyopaque, pixels: []const u32, _: display_mod.Mode) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(ctx));
             self.calls += 1;
@@ -55,7 +65,12 @@ test "compositor composes windows and presents the completed framebuffer" {
     var fixture = Fixture{};
     var backend = display_mod.Display{
         .context = &fixture,
-        .mode = .{ .width = 4, .height = 4, .stride = 4, .format = .xrgb8888 },
+        .mode = .{
+            .width = 4,
+            .height = 4,
+            .stride = 4,
+            .format = .xrgb8888,
+        },
         .present_fn = Fixture.present,
     };
     try backend.init(16);
@@ -81,7 +96,12 @@ test "pointer focus selects the topmost visible window and ignores hidden window
     var fixture: u8 = 0;
     var backend = display_mod.Display{
         .context = &fixture,
-        .mode = .{ .width = 4, .height = 4, .stride = 4, .format = .xrgb8888 },
+        .mode = .{
+            .width = 4,
+            .height = 4,
+            .stride = 4,
+            .format = .xrgb8888,
+        },
         .present_fn = Fixture.present,
     };
     try backend.init(16);
