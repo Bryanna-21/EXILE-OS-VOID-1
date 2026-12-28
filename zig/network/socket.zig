@@ -1,6 +1,6 @@
 //! Fixed-capacity UDP endpoint demultiplexer for the Zig userspace network service.
 //! Callers pass bounded IPv4/UDP payloads; this module never owns device DMA buffers.
-const udp = @import("udp.zig");
+const udp = @import("udp");
 
 pub const MAX_SOCKETS: usize = 8;
 pub const QUEUE_DEPTH: usize = 4;
