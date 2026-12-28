@@ -10,6 +10,7 @@ const QUEUE_SIZE: usize = 8;
 const RX_BUFFER_SIZE: usize = 2048;
 const TX_BUFFER_SIZE: usize = 2048;
 const VNET_HEADER_SIZE: usize = 10;
+pub const MAX_FRAME_BYTES: usize = 1518;
 const DESC_WRITE: u16 = 2;
 const AVAIL_NO_INTERRUPT: u16 = 1;
 const STATUS_ACKNOWLEDGE: u32 = 1;
@@ -335,7 +336,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
 
 /// Transmit one bounded Ethernet frame through queue 1.
 fn transmit(frame: &[u8]) -> Result<(), NetError> {
-    if frame.is_empty() || frame.len() + VNET_HEADER_SIZE > TX_BUFFER_SIZE {
+    if frame.len() < 14 || frame.len() > MAX_FRAME_BYTES || frame.len() + VNET_HEADER_SIZE > TX_BUFFER_SIZE {
         return Err(NetError::PacketTooLarge);
     }
     // SAFETY: called during single-core boot; the single TX queue is not shared.
@@ -465,6 +466,79 @@ fn receive_dhcp_offer(
         }
     }
     Err(NetError::RxTimeout)
+}
+
+
+/// Transmit one validated Ethernet-II frame through the kernel-owned TX queue.
+pub fn send_frame(frame: &[u8]) -> Result<(), NetError> {
+    transmit(frame)
+}
+
+/// Poll one completed RX descriptor and copy its Ethernet frame to a kernel buffer.
+/// Returns None immediately when no packet is queued; descriptors are always recycled.
+pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
+    // SAFETY: this API is serialized by the kernel syscall critical section on one CPU.
+    unsafe {
+        if DEVICE_BASE == 0 {
+            return Err(NetError::BadTransport);
+        }
+        let queue = addr_of_mut!(RX_QUEUE);
+        let buffers = addr_of_mut!(RX_BUFFERS);
+        let used = read_volatile(addr_of!((*queue).used.index));
+        if used == RX_LAST_USED {
+            return Ok(None);
+        }
+        let ring_slot = (RX_LAST_USED as usize) & (QUEUE_SIZE - 1);
+        let completion = read_volatile(addr_of!((*queue).used.ring[ring_slot]));
+        RX_LAST_USED = RX_LAST_USED.wrapping_add(1);
+        if completion.id >= QUEUE_SIZE as u32 {
+            return Err(NetError::InvalidCompletion);
+        }
+        let id = completion.id as usize;
+        let length = completion.length as usize;
+        let valid_dma = dma_authorized(
+            DMA_RX_QUEUE,
+            queue as u64,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceRead,
+        ) && dma_authorized(
+            DMA_RX_QUEUE,
+            queue as u64,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceWrite,
+        ) && dma_authorized(
+            DMA_RX_BUFFERS,
+            addr_of!((*buffers)[id].0) as u64,
+            RX_BUFFER_SIZE,
+            DmaAccess::DeviceWrite,
+        );
+        if !valid_dma {
+            return Err(NetError::DmaViolation);
+        }
+        let frame_len = length.checked_sub(VNET_HEADER_SIZE).ok_or(NetError::InvalidCompletion)?;
+        let valid_length = length <= RX_BUFFER_SIZE && frame_len >= 14 && frame_len <= MAX_FRAME_BYTES;
+        let copied = if valid_length && frame_len <= output.len() {
+            output[..frame_len].copy_from_slice(
+                &(*buffers)[id].0[VNET_HEADER_SIZE..VNET_HEADER_SIZE + frame_len],
+            );
+            Some(frame_len)
+        } else {
+            None
+        };
+        // Recycle the exact descriptor only after all packet bytes have been copied.
+        let available = read_volatile(addr_of!((*queue).available.index));
+        let available_slot = (available as usize) & (QUEUE_SIZE - 1);
+        write_volatile(addr_of_mut!((*queue).available.ring[available_slot]), id as u16);
+        write_volatile(addr_of_mut!((*queue).available.index), available.wrapping_add(1));
+        fence(Ordering::SeqCst);
+        if !valid_length {
+            return Err(NetError::InvalidCompletion);
+        }
+        if frame_len > output.len() {
+            return Err(NetError::PacketTooLarge);
+        }
+        return Ok(copied);
+    }
 }
 
 /// Send DHCPDISCOVER and require a matching DHCP OFFER from the QEMU user network.
