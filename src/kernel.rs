@@ -50,6 +50,7 @@ pub const SYS_WAIT: u64 = 7;
 pub const SYS_SEND: u64 = 8;
 pub const SYS_RECV: u64 = 9;
 pub const SYS_GETPID: u64 = 10;
+pub const SYS_GETPPID: u64 = 30;
 pub const SYS_MMAP: u64 = 11;
 pub const SYS_MUNMAP: u64 = 12;
 pub const SYS_BLOCK_READ_SECTOR: u64 = 13;
@@ -3669,6 +3670,15 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
     if n == SYS_GETPID {
         if from_user {
             fr.set_ret(process_id(sched().current));
+        } else {
+            fr.set_ret(ERR);
+        }
+        return f;
+    }
+    if n == SYS_GETPPID {
+        if from_user {
+            let slot = sched().current;
+            fr.set_ret(locked(|| unsafe { PARENT_IDS[slot] }));
         } else {
             fr.set_ret(ERR);
         }
