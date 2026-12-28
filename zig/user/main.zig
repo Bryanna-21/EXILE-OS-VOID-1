@@ -9,9 +9,9 @@ const dns_protocol = @import("dns");
 const arp = @import("arp");
 const ethernet = @import("ethernet");
 const types = @import("network_types");
-const compositor_mod = @import("../graphics/compositor.zig");
-const surface_mod = @import("../graphics/surface.zig");
-const kernel_display = @import("../graphics/kernel_display.zig");
+const compositor_mod = @import("graphics_compositor");
+const surface_mod = @import("graphics_surface");
+const kernel_display = @import("graphics_kernel_display");
 
 var compositor_output_pixels = [_]u32{0} ** kernel_display.PIXELS;
 var compositor_window_pixels = [_]u32{0} ** (96 * 64);
