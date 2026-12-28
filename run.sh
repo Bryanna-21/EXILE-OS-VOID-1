@@ -76,6 +76,7 @@ grep -q "virtio-mmio: Gpu" "$log"
 grep -q "virtio-mmio: Input" "$log"
 grep -q "virtio-net: DHCP discover/offer PASS" "$log"
 grep -q "NEBULA-INIT: network config PASS" "$log"
+grep -q "virtio-gpu: 2D presentation PASS" "$log"
 if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
   grep -q "nebula-fs: existing volume mounted" "$log"
 else
