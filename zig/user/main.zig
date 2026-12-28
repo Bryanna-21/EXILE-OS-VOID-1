@@ -9,6 +9,12 @@ const dns_protocol = @import("dns");
 const arp = @import("arp");
 const ethernet = @import("ethernet");
 const types = @import("network_types");
+const compositor_mod = @import("../graphics/compositor.zig");
+const surface_mod = @import("../graphics/surface.zig");
+const kernel_display = @import("../graphics/kernel_display.zig");
+
+var compositor_output_pixels = [_]u32{0} ** kernel_display.PIXELS;
+var compositor_window_pixels = [_]u32{0} ** (96 * 64);
 
 fn isZeroAddress(address: [4]u8) bool {
     for (address) |octet| {
@@ -343,6 +349,30 @@ fn dnsTransportSelfTest() bool {
     return dnsTransportFailure("response-timeout-dns-parse");
 }
 
+/// Compose a bounded window into a logical framebuffer and present it through VirtIO-GPU.
+fn compositorGpuSelfTest() bool {
+    @memset(&compositor_output_pixels, 0);
+    var window = surface_mod.Surface.init(&compositor_window_pixels, 96, 64, 96, .xrgb8888) catch return false;
+    window.clear(0x00101828);
+    window.rect(8, 8, 80, 48, 0x00306090);
+    window.rect(12, 12, 72, 40, 0x00e0e8f0);
+
+    var target = surface_mod.Surface.init(
+        &compositor_output_pixels,
+        kernel_display.WIDTH,
+        kernel_display.HEIGHT,
+        kernel_display.WIDTH,
+        .xrgb8888,
+    ) catch return false;
+    var context: u8 = 0;
+    var display = kernel_display.create(&context);
+    display.init(kernel_display.PIXELS) catch return false;
+    var compositor = compositor_mod.Compositor.init(&target, &display, 0x00081018);
+    _ = compositor.windows.create(32, 40, &window) catch return false;
+    compositor.present() catch return false;
+    return true;
+}
+
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
 pub export fn _start() noreturn {
     _ = syscall.write("NEBULA-INIT: Zig userspace entered\n") catch {};
@@ -362,6 +392,16 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: network packet TX/RX PASS\n") catch {};
     } else {
         _ = syscall.write("NEBULA-INIT: network packet TX/RX FAIL\n") catch {};
+    }
+
+    // The odd-PID init owns the process-scoped GPU write capability and is the
+    // only instance that submits a composed frame to the shared scanout.
+    if ((syscall.currentPid() & 1) == 1) {
+        if (compositorGpuSelfTest()) {
+            _ = syscall.write("NEBULA-INIT: compositor GPU presentation PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: compositor GPU presentation FAIL\n") catch {};
+        }
     }
 
     // Two identical init ELFs run for isolation tests. Designate one odd-PID instance
