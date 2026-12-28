@@ -105,6 +105,8 @@ static mut DMA_TX_QUEUE: Option<DmaMapping> = None;
 static mut DMA_RX_BUFFERS: Option<DmaMapping> = None;
 static mut DMA_TX_BUFFER: Option<DmaMapping> = None;
 static mut DEVICE_BASE: usize = 0;
+static mut DEVICE_MMIO_BASE: usize = 0;
+static mut DEVICE_WINDOW_SIZE: u64 = 0;
 static mut MAC_ADDRESS: [u8; 6] = [0; 6];
 static mut NETWORK_CONFIG: Option<nebula_core::net::DhcpConfiguration> = None;
 static mut RX_LAST_USED: u16 = 0;
@@ -191,6 +193,13 @@ pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
         return Err(NetError::UnsupportedVersion);
     }
 
+    // Retain the discovered aperture separately from the active queue state so a
+    // failed reset can be retried without exposing stale queue mappings to callers.
+    unsafe {
+        DEVICE_MMIO_BASE = base;
+        DEVICE_WINDOW_SIZE = window_size;
+        DEVICE_BASE = 0;
+    }
     crate::virtio::reset_transport(base as u64, window_size, 1)
         .map_err(|_| NetError::BadTransport)?;
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
@@ -470,6 +479,17 @@ fn receive_dhcp_offer(
         }
     }
     Err(NetError::RxTimeout)
+}
+
+/// Reinitialize the previously discovered network device after its transport has
+/// stopped responding. The reset handshake must complete before old DMA mappings
+/// are revoked and the RX/TX queues are rebuilt. The caller must serialize this API.
+pub fn recover() -> Result<(), NetError> {
+    let (base, size) = unsafe { (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE) };
+    if base == 0 || size == 0 {
+        return Err(NetError::BadTransport);
+    }
+    initialize(base as u64, size).map(|_| ())
 }
 
 /// Transmit one validated Ethernet-II frame through the kernel-owned TX queue.
