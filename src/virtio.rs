@@ -65,7 +65,6 @@ pub fn probe(base: u64, size: u64) -> Result<DeviceInfo, ProbeError> {
     })
 }
 
-
 /// Bounded failure-aware reset handshake for a discovered legacy VirtIO-MMIO device.
 /// A successful return guarantees the device reported status zero before a driver
 /// rebuilds queues or republishes DMA mappings.
@@ -87,11 +86,7 @@ fn write32(base: usize, offset: usize, value: u32) {
 }
 
 /// Reset one legacy MMIO v1 device and wait for the device's status register to clear.
-pub fn reset_transport(
-    base: u64,
-    size: u64,
-    expected_device_id: u32,
-) -> Result<(), ResetError> {
+pub fn reset_transport(base: u64, size: u64, expected_device_id: u32) -> Result<(), ResetError> {
     if base >= (1 << 30) || base & 3 != 0 || size < 0x074 {
         return Err(ResetError::InvalidRange);
     }
