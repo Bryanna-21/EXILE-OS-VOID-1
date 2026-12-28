@@ -2,7 +2,7 @@
 //! The driver owns bounded RX/TX queues and kernel buffers; it exposes no user DMA mapping.
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{Ordering, fence};
 use nebula_core::dma::{DmaAccess, DmaDirection, DmaDomain, DmaMapping};
 
 const PAGE_SIZE: usize = 4096;
@@ -110,7 +110,12 @@ static mut TX_LAST_USED: u16 = 0;
 
 const fn empty_queue() -> LegacyQueue {
     LegacyQueue {
-        descriptors: [Descriptor { address: 0, length: 0, flags: 0, next: 0 }; QUEUE_SIZE],
+        descriptors: [Descriptor {
+            address: 0,
+            length: 0,
+            flags: 0,
+            next: 0,
+        }; QUEUE_SIZE],
         available: AvailableRing {
             flags: AVAIL_NO_INTERRUPT,
             index: 0,
@@ -358,11 +363,7 @@ fn transmit(frame: &[u8]) -> Result<(), NetError> {
             return Err(NetError::DmaViolation);
         }
         core::ptr::write_bytes(buffer, 0, VNET_HEADER_SIZE);
-        core::ptr::copy_nonoverlapping(
-            frame.as_ptr(),
-            buffer.add(VNET_HEADER_SIZE),
-            frame.len(),
-        );
+        core::ptr::copy_nonoverlapping(frame.as_ptr(), buffer.add(VNET_HEADER_SIZE), frame.len());
         (*queue).descriptors[0] = Descriptor {
             address: buffer as u64,
             length: (frame.len() + VNET_HEADER_SIZE) as u32,
@@ -440,10 +441,7 @@ fn receive_dhcp_offer(transaction_id: u32) -> Result<(), NetError> {
             }
             let accepted = if length >= VNET_HEADER_SIZE && length <= RX_BUFFER_SIZE {
                 let bytes = &(*buffers)[id].0;
-                nebula_core::net::is_dhcp_offer(
-                    &bytes[VNET_HEADER_SIZE..length],
-                    transaction_id,
-                )
+                nebula_core::net::is_dhcp_offer(&bytes[VNET_HEADER_SIZE..length], transaction_id)
             } else {
                 false
             };
