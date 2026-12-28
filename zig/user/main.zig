@@ -373,10 +373,14 @@ pub export fn _start() noreturn {
         }
     }
 
-    if (inputEventSelfTest()) {
-        _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\n") catch {};
-    } else {
-        _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\n") catch {};
+    // The QEMU harness injects one key event. Assign its single-consumer test to
+    // the even-PID init instance; the odd-PID instance owns the DNS RX transaction.
+    if ((syscall.currentPid() & 1) == 0) {
+        if (inputEventSelfTest()) {
+            _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\n") catch {};
+        }
     }
 
     // Exercise the block boundary without assuming a marker or modifying the disk.
