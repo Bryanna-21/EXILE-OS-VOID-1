@@ -1119,6 +1119,12 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             fatal("could not register the VirtIO block driver");
         });
     driver_registry()
+        .register_driver(DriverDescriptor::new("virtio-mmio-gpu", None, 16))
+        .unwrap_or_else(|error| {
+            kprintln!("driver registry: GPU driver registration failed: {:?}", error);
+            fatal("could not register the VirtIO GPU driver");
+        });
+    driver_registry()
         .register_driver(DriverDescriptor::new("virtio-mmio-net", None, 1))
         .unwrap_or_else(|error| {
             kprintln!(
@@ -1263,6 +1269,44 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                 fatal("VirtIO block driver failure transition rejected");
                             }
                             kprintln!("virtio-blk: initialization failed: {:?}", error)
+                        }
+                    }
+                } else if let crate::virtio::DeviceKind::Gpu = found.kind {
+                    let driver = driver_registry().bind(handle).unwrap_or_else(|error| {
+                        kprintln!("driver registry: GPU device match failed: {:?}", error);
+                        fatal("no driver matched the VirtIO GPU device");
+                    });
+                    if driver_registry().begin_probe(handle).is_err() {
+                        fatal("invalid VirtIO GPU driver probe transition");
+                    }
+                    if driver_registry()
+                        .authorize_mmio(handle, found.base, device.size)
+                        .is_err()
+                    {
+                        let _ = driver_registry().fail_probe(handle);
+                        fatal("VirtIO GPU driver MMIO authorization failed");
+                    }
+                    match crate::virtio_gpu::initialize(found.base, device.size) {
+                        Ok((width, height)) => {
+                            if driver_registry().activate(handle).is_err()
+                                || driver_registry().snapshot(handle).map(|d| d.state)
+                                    != Ok(DeviceState::Active)
+                            {
+                                fatal("VirtIO GPU driver activation transition failed");
+                            }
+                            kprintln!(
+                                "driver: {} active; scanout {}x{}; 2D resource attach/set-scanout/transfer/flush PASS",
+                                driver,
+                                width,
+                                height
+                            );
+                            kprintln!("virtio-gpu: 2D presentation PASS");
+                        }
+                        Err(error) => {
+                            if driver_registry().fail_probe(handle).is_err() {
+                                fatal("VirtIO GPU driver failure transition rejected");
+                            }
+                            kprintln!("virtio-gpu: initialization/presentation failed: {:?}", error);
                         }
                     }
                 } else {
