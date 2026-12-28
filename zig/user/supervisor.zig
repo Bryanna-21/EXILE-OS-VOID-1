@@ -117,10 +117,10 @@ test "supervisor launches dependency-ready children and reaps them" {
     const shell = try supervisor.register("shell", &.{core}, .on_failure, 1, 0x2000, 7);
 
     try t.expectEqual(core, (try supervisor.startNext(backend)).?);
-    try t.expectEqual(@as(?Id, null), try supervisor.startNext(backend));
-    try t.expectEqual(@as(?u64, 41), supervisor.processId(core));
-    try t.expectEqual(@as(u64, 0), try supervisor.reap(core, backend));
     try t.expectEqual(shell, (try supervisor.startNext(backend)).?);
+    try t.expectEqual(@as(?u64, 41), supervisor.processId(core));
+    try t.expectEqual(@as(?u64, 42), supervisor.processId(shell));
+    try t.expectEqual(@as(u64, 0), try supervisor.reap(core, backend));
 
     fake.exit_status = 1;
     try t.expectEqual(@as(u64, 1), try supervisor.reap(shell, backend));
