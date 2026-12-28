@@ -416,7 +416,7 @@ pub fn initialize(
     }
     // SAFETY: the queue, control buffer and framebuffer are static identity-mapped kernel RAM.
     unsafe {
-        mmio_write(base, REG_STATUS, 0);
+        crate::virtio::reset_transport(base as u64, window_size, 16)\n            .map_err(|_| GpuError::BadTransport)?;
         mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
         mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
         mmio_write(base, REG_DEVICE_FEATURES_SEL, 0);
