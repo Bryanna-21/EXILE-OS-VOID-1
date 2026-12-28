@@ -3776,7 +3776,6 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         return f;
     }
 
-
     if n == SYS_NET_SEND {
         if !from_user {
             fr.set_ret(ERR);
