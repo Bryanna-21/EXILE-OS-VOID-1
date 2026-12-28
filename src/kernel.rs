@@ -1121,7 +1121,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     driver_registry()
         .register_driver(DriverDescriptor::new("virtio-mmio-gpu", None, 16))
         .unwrap_or_else(|error| {
-            kprintln!("driver registry: GPU driver registration failed: {:?}", error);
+            kprintln!(
+                "driver registry: GPU driver registration failed: {:?}",
+                error
+            );
             fatal("could not register the VirtIO GPU driver");
         });
     driver_registry()
@@ -1306,7 +1309,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                             if driver_registry().fail_probe(handle).is_err() {
                                 fatal("VirtIO GPU driver failure transition rejected");
                             }
-                            kprintln!("virtio-gpu: initialization/presentation failed: {:?}", error);
+                            kprintln!(
+                                "virtio-gpu: initialization/presentation failed: {:?}",
+                                error
+                            );
                         }
                     }
                 } else {
