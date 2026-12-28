@@ -180,7 +180,11 @@ fn configure_queue(base: usize, index: u32, queue_address: u64) -> Result<(), Ne
 }
 
 /// Negotiate the legacy transport, provision RX/TX queues and return the device MAC.
-pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
+fn initialize_inner(
+    base: u64,
+    window_size: u64,
+    reset_transport: bool,
+) -> Result<[u8; 6], NetError> {
     let base = usize::try_from(base).map_err(|_| NetError::BadTransport)?;
     if base >= (1 << 30)
         || window_size < 0x200
@@ -200,8 +204,10 @@ pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
         DEVICE_WINDOW_SIZE = window_size;
         DEVICE_BASE = 0;
     }
-    crate::virtio::reset_transport(base as u64, window_size, 1)
-        .map_err(|_| NetError::BadTransport)?;
+    if reset_transport {
+        crate::virtio::reset_transport(base as u64, window_size, 1)
+            .map_err(|_| NetError::BadTransport)?;
+    }
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     mmio_write(base, REG_DEVICE_FEATURES_SEL, 0);
@@ -344,6 +350,11 @@ pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
     Ok(unsafe { MAC_ADDRESS })
 }
 
+/// Initialize a discovered network transport during boot.
+pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
+    initialize_inner(base, window_size, true)
+}
+
 /// Transmit one bounded Ethernet frame through queue 1.
 fn transmit(frame: &[u8]) -> Result<(), NetError> {
     if frame.len() < 14
@@ -481,15 +492,38 @@ fn receive_dhcp_offer(
     Err(NetError::RxTimeout)
 }
 
-/// Reinitialize the previously discovered network device after its transport has
-/// stopped responding. The reset handshake must complete before old DMA mappings
-/// are revoked and the RX/TX queues are rebuilt. The caller must serialize this API.
-pub fn recover() -> Result<(), NetError> {
+/// Reset the transport and revoke its DMA grants before the recovery controller
+/// advances from Quiescing to ResetPending. A failed reset leaves old mappings
+/// intact but keeps the device unavailable to all driver entry points.
+pub fn quiesce_for_recovery() -> Result<(), NetError> {
     let (base, size) = unsafe { (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE) };
     if base == 0 || size == 0 {
         return Err(NetError::BadTransport);
     }
-    initialize(base as u64, size).map(|_| ())
+    unsafe { DEVICE_BASE = 0; }
+    crate::virtio::reset_transport(base as u64, size, 1)
+        .map_err(|_| NetError::BadTransport)?;
+    // The transport has acknowledged status zero, so it can no longer own these
+    // queue or packet buffers. Revoke only after that acknowledgement.
+    unsafe {
+        let domain = addr_of_mut!(DMA_DOMAIN);
+        (*domain).revoke_device(DMA_DEVICE_ID);
+        DMA_RX_QUEUE = None;
+        DMA_TX_QUEUE = None;
+        DMA_RX_BUFFERS = None;
+        DMA_TX_BUFFER = None;
+    }
+    Ok(())
+}
+
+/// Rebuild the network queues after the recovery controller has observed quiescence.
+/// The reset is performed by quiesce_for_recovery before this function is called.
+pub fn reinitialize_after_recovery() -> Result<(), NetError> {
+    let (base, size) = unsafe { (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE) };
+    if base == 0 || size == 0 {
+        return Err(NetError::BadTransport);
+    }
+    initialize_inner(base as u64, size, false).map(|_| ())
 }
 
 /// Transmit one validated Ethernet-II frame through the kernel-owned TX queue.
