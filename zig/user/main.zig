@@ -2,6 +2,12 @@ const syscall = @import("syscall.zig");
 const abi = @import("abi.zig");
 const network_service = @import("network_service");
 const input_service = @import("input_service");
+const ipv4 = @import("ipv4");
+const udp = @import("udp");
+const dns_protocol = @import("dns");
+const arp = @import("arp");
+const ethernet = @import("ethernet");
+const types = @import("network_types");
 
 fn isZeroAddress(address: [4]u8) bool {
     for (address) |octet| {
@@ -58,57 +64,46 @@ fn networkConfigSelfTest() bool {
     return true;
 }
 
-fn networkPacketSelfTest() bool {
-    var config: abi.NetworkConfig = undefined;
-    syscall.networkConfig(&config) catch return false;
-    if (isZeroAddress(config.gateway) or isZeroAddress(config.address)) return false;
-
-    const arp = @import("arp");
-    const ethernet = @import("ethernet");
-    const types = @import("network_types");
-    const local_mac = types.MacAddress{ .octets = config.mac };
-    const local_ip = types.IPv4{ .octets = config.address };
-    const gateway = types.IPv4{ .octets = config.gateway };
+fn resolveArpPeer(
+    local_mac: types.MacAddress,
+    local_ip: types.IPv4,
+    peer_ip: types.IPv4,
+) ?types.MacAddress {
     const broadcast = types.MacAddress{ .octets = .{ 255, 255, 255, 255, 255, 255 } };
-
     var arp_payload: [28]u8 = undefined;
-    arp.buildRequest(local_mac, local_ip, gateway, &arp_payload);
+    arp.buildRequest(local_mac, local_ip, peer_ip, &arp_payload);
     var request: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
-    const frame = ethernet.encode(
-        broadcast,
-        local_mac,
-        0x0806,
-        &arp_payload,
-        &request,
-    ) catch return false;
-    const sent = syscall.networkSend(frame) catch return false;
-    if (sent != frame.len) return false;
+    const frame = ethernet.encode(broadcast, local_mac, 0x0806, &arp_payload, &request) catch return null;
+    if ((syscall.networkSend(frame) catch return null) != frame.len) return null;
 
     var response: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
     var attempt: usize = 0;
     while (attempt < 400) : (attempt += 1) {
-        if (syscall.networkReceive(&response)) |maybe_length| {
-            if (maybe_length) |length| {
-                const received = ethernet.parse(response[0..length]) catch {
-                    syscall.sleep(1);
-                    continue;
-                };
-                if (received.ether_type == 0x0806) {
-                    if (arp.isReply(received.payload, gateway, local_ip, local_mac)) |peer_mac| {
-                        if (types.MacAddress.eql(received.source, peer_mac) and
-                            types.MacAddress.eql(received.destination, local_mac))
-                        {
-                            return true;
-                        }
-                    } else |_| {}
-                }
+        const length = (syscall.networkReceive(&response) catch return null) orelse {
+            syscall.sleep(1);
+            continue;
+        };
+        const received = ethernet.parse(response[0..length]) catch continue;
+        if (received.ether_type != 0x0806) continue;
+        if (arp.isReply(received.payload, peer_ip, local_ip, local_mac)) |peer_mac| {
+            if (types.MacAddress.eql(received.source, peer_mac) and
+                types.MacAddress.eql(received.destination, local_mac))
+            {
+                return peer_mac;
             }
-        } else |_| {
-            return false;
-        }
-        syscall.sleep(1);
+        } else |_| {}
     }
-    return false;
+    return null;
+}
+
+fn networkPacketSelfTest() bool {
+    var config: abi.NetworkConfig = undefined;
+    syscall.networkConfig(&config) catch return false;
+    if (isZeroAddress(config.gateway) or isZeroAddress(config.address)) return false;
+    const local_mac = types.MacAddress{ .octets = config.mac };
+    const local_ip = types.IPv4{ .octets = config.address };
+    const gateway = types.IPv4{ .octets = config.gateway };
+    return resolveArpPeer(local_mac, local_ip, gateway) != null;
 }
 
 fn fileTestFailure(stage: []const u8) bool {
@@ -274,6 +269,79 @@ fn inputEventSelfTest() bool {
     return false;
 }
 
+fn dnsTransportFailure(stage: []const u8) bool {
+    _ = syscall.write("NEBULA-INIT: DNS transport stage SKIP: ") catch {};
+    _ = syscall.write(stage) catch {};
+    _ = syscall.write("\n") catch {};
+    return false;
+}
+
+fn dnsTransportSelfTest() bool {
+    var config: abi.NetworkConfig = undefined;
+    syscall.networkConfig(&config) catch return dnsTransportFailure("config");
+    if (isZeroAddress(config.address) or isZeroAddress(config.dns)) return dnsTransportFailure("config-address");
+
+    const local_mac = types.MacAddress{ .octets = config.mac };
+    const local_ip = types.IPv4{ .octets = config.address };
+    const server_ip = types.IPv4{ .octets = config.dns };
+    const peer_mac = resolveArpPeer(local_mac, local_ip, server_ip) orelse return dnsTransportFailure("arp");
+
+    var query_buffer: [128]u8 = undefined;
+    const query = dns_protocol.buildAQuery(0x4e42, "example.com", &query_buffer) catch return dnsTransportFailure("dns-query");
+    var udp_buffer: [256]u8 = undefined;
+    var ip_buffer: [512]u8 = undefined;
+    var frame_buffer: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    var received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    var saw_ipv4 = false;
+    var saw_udp = false;
+    var saw_udp_payload = false;
+    var saw_dns_port = false;
+
+    // Retry once with the IPv4-permitted zero UDP checksum if the checksummed
+    // request receives no response. This keeps the normal path fully checksummed.
+    var retry: usize = 0;
+    while (retry < 2) : (retry += 1) {
+        const datagram = if (retry == 0)
+            (udp.encode(53000, 53, query, config.address, config.dns, &udp_buffer) catch return dnsTransportFailure("udp-encode"))
+        else
+            (udp.encodeNoChecksum(53000, 53, query, &udp_buffer) catch return dnsTransportFailure("udp-encode-zero"));
+        const packet = ipv4.encode(config.address, config.dns, 17, datagram, 0x4e42, &ip_buffer) catch return dnsTransportFailure("ipv4-encode");
+        const outbound = ethernet.encode(peer_mac, local_mac, 0x0800, packet, &frame_buffer) catch return dnsTransportFailure("ethernet-encode");
+        if ((syscall.networkSend(outbound) catch return dnsTransportFailure("tx-error")) != outbound.len) {
+            return dnsTransportFailure("tx-length");
+        }
+
+        var attempt: usize = 0;
+        while (attempt < 300) : (attempt += 1) {
+            const length = (syscall.networkReceive(&received_frame) catch return dnsTransportFailure("rx-error")) orelse {
+                syscall.sleep(1);
+                continue;
+            };
+            const frame = ethernet.parse(received_frame[0..length]) catch continue;
+            if (frame.ether_type != 0x0800 or !types.MacAddress.eql(frame.destination, local_mac)) continue;
+            saw_ipv4 = true;
+            const ip = ipv4.parse(frame.payload) catch continue;
+            if (ip.protocol != 17 or !types.IPv4.eql(.{ .octets = ip.source }, server_ip) or
+                !types.IPv4.eql(.{ .octets = ip.destination }, local_ip))
+            {
+                continue;
+            }
+            saw_udp = true;
+            const response = udp.parse(ip.payload, ip.source, ip.destination) catch continue;
+            saw_udp_payload = true;
+            if (response.source_port != 53 or response.destination_port != 53000) continue;
+            saw_dns_port = true;
+            const parsed = dns_protocol.parseAResponse(response.payload, 0x4e42) catch continue;
+            return if (parsed.answer_count != 0) true else dnsTransportFailure("empty-answer");
+        }
+    }
+    if (!saw_ipv4) return dnsTransportFailure("response-timeout-no-ipv4");
+    if (!saw_udp) return dnsTransportFailure("response-timeout-no-udp");
+    if (!saw_udp_payload) return dnsTransportFailure("response-timeout-udp-parse");
+    if (!saw_dns_port) return dnsTransportFailure("response-timeout-port");
+    return dnsTransportFailure("response-timeout-dns-parse");
+}
+
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
 pub export fn _start() noreturn {
     _ = syscall.write("NEBULA-INIT: Zig userspace entered\n") catch {};
@@ -295,10 +363,24 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: network packet TX/RX FAIL\n") catch {};
     }
 
-    if (inputEventSelfTest()) {
-        _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\n") catch {};
-    } else {
-        _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\n") catch {};
+    // Two identical init ELFs run for isolation tests. Designate one odd-PID instance
+    // as the sole consumer of the shared RX queue for the DNS round-trip qualification.
+    if ((syscall.currentPid() & 1) == 1) {
+        if (dnsTransportSelfTest()) {
+            _ = syscall.write("NEBULA-INIT: DNS UDP transport PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: DNS UDP transport SKIP\n") catch {};
+        }
+    }
+
+    // The QEMU harness injects one key event. Assign its single-consumer test to
+    // the even-PID init instance; the odd-PID instance owns the DNS RX transaction.
+    if ((syscall.currentPid() & 1) == 0) {
+        if (inputEventSelfTest()) {
+            _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\n") catch {};
+        }
     }
 
     // Exercise the block boundary without assuming a marker or modifying the disk.

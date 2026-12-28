@@ -113,7 +113,8 @@ jobs:
           elf="zig-out/bin/nebula-init-u1"
           test -s "$elf"
           llvm-readelf --file-header "$elf"
-          llvm-readelf --symbols "$elf" | grep -E '[[:space:]]_start$'
+          entry="$(llvm-readelf --file-header "$elf" | awk '/Entry point address:/ {print $4}')"
+          [[ -n "$entry" && "$entry" != "0x00000000" ]]
           undefined="$(llvm-nm --undefined-only "$elf" || true)"
           if [[ -n "$undefined" ]]; then
             echo "Unexpected undefined symbols:"

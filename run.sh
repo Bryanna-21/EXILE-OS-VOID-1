@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the Rust kernel on QEMU virt with FDT-described virtio block, network, GPU and input devices.
-# The block path preserves unknown media; VirtIO network TX/RX is qualified with DHCP and a userspace ARP round trip.
+# The block path preserves unknown media; VirtIO network TX/RX is qualified with DHCP, ARP and a userspace UDP/DNS query.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -118,6 +118,9 @@ if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-INIT: Zig userspace entered" "$log"
   grep -q "NEBULA-INIT: validated block read" "$log"
   grep -q "NEBULA-INIT: network packet TX/RX PASS" "$log"
+  if [[ "${DNS_TRANSPORT_TEST:-0}" == "1" ]]; then
+    grep -q "NEBULA-INIT: DNS UDP transport PASS" "$log"
+  fi
   grep -q "NEBULA-INIT: VirtIO input event PASS" "$log"
   if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: file syscalls PASS" "$log"

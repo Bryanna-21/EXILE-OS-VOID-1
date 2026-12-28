@@ -66,9 +66,13 @@ jobs:
           python3 scripts/mk-system-image.py verify --image dist/armv7/nebula-mobile.nbi
 
       - name: Boot AArch64 and require self-test PASS
+        env:
+          DNS_TRANSPORT_TEST: "1"
         run: ./run.sh aarch64
 
       - name: Boot ARMv7-A and require self-test PASS
+        env:
+          DNS_TRANSPORT_TEST: "1"
         run: ./run.sh armv7
 
       - name: Qualify NebulaFS writes across reboot and architecture handoff

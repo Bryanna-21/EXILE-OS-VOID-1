@@ -1,12 +1,79 @@
-pub const Error = error{ Truncated, InvalidHeader, InvalidName, CompressionLoop, UnsupportedRecord, CapacityExceeded };
+const std = @import("std");
+
+pub const Error = error{
+    Truncated,
+    InvalidHeader,
+    InvalidName,
+    CompressionLoop,
+    UnsupportedRecord,
+    CapacityExceeded,
+    OutputTooSmall,
+    InvalidLabel,
+};
+
 pub const max_answers: usize = 16;
-pub const Answer = struct { name: []const u8, address: [4]u8, ttl: u32 };
-pub const Response = struct { id: u16, flags: u16, answers: [max_answers]Answer, answer_count: usize };
-fn read16(b: []const u8, i: usize) u16 {
-    return (@as(u16, b[i]) << 8) | b[i + 1];
+
+pub const Answer = struct {
+    name: []const u8,
+    address: [4]u8,
+    ttl: u32,
+};
+
+pub const Response = struct {
+    id: u16,
+    flags: u16,
+    answers: [max_answers]Answer,
+    answer_count: usize,
+};
+
+fn read16(bytes: []const u8, index: usize) u16 {
+    return (@as(u16, bytes[index]) << 8) | bytes[index + 1];
 }
-fn read32(b: []const u8, i: usize) u32 {
-    return (@as(u32, b[i]) << 24) | (@as(u32, b[i + 1]) << 16) | (@as(u32, b[i + 2]) << 8) | b[i + 3];
+
+fn read32(bytes: []const u8, index: usize) u32 {
+    return (@as(u32, bytes[index]) << 24) |
+        (@as(u32, bytes[index + 1]) << 16) |
+        (@as(u32, bytes[index + 2]) << 8) |
+        bytes[index + 3];
+}
+
+fn write16(bytes: []u8, index: usize, value: u16) void {
+    bytes[index] = @truncate(value >> 8);
+    bytes[index + 1] = @truncate(value);
+}
+
+pub fn buildAQuery(id: u16, hostname: []const u8, output: []u8) Error![]const u8 {
+    if (output.len < 17) return error.OutputTooSmall;
+    write16(output, 0, id);
+    write16(output, 2, 0x0100);
+    write16(output, 4, 1);
+    write16(output, 6, 0);
+    write16(output, 8, 0);
+    write16(output, 10, 0);
+
+    var pos: usize = 12;
+    var start: usize = 0;
+    while (start < hostname.len) {
+        const end = std.mem.indexOfScalarPos(u8, hostname, start, '.') orelse hostname.len;
+        const length = end - start;
+        if (length == 0 or length > 63 or pos + length + 1 > output.len) {
+            return error.InvalidLabel;
+        }
+        output[pos] = @intCast(length);
+        pos += 1;
+        @memcpy(output[pos .. pos + length], hostname[start..end]);
+        pos += length;
+        start = end + 1;
+    }
+    if (hostname.len == 0 or hostname[hostname.len - 1] == '.') return error.InvalidName;
+    if (pos + 5 > output.len) return error.OutputTooSmall;
+    output[pos] = 0;
+    pos += 1;
+    write16(output, pos, 1);
+    pos += 2;
+    write16(output, pos, 1);
+    pos += 2;
+    return output[0..pos];
 }
 
 fn skipName(packet: []const u8, start: usize) Error!usize {
@@ -37,11 +104,21 @@ pub fn parseAResponse(packet: []const u8, expected_id: u16) Error!Response {
     const flags = read16(packet, 2);
     const questions = read16(packet, 4);
     const answers_count = read16(packet, 6);
-    if (id != expected_id or (flags & 0x8000) == 0 or (flags & 0x0200) != 0 or questions != 1) return error.InvalidHeader;
+    if (id != expected_id or (flags & 0x8000) == 0 or (flags & 0x0200) != 0 or
+        (flags & 0x7800) != 0 or (flags & 0x000f) != 0 or questions != 1)
+    {
+        return error.InvalidHeader;
+    }
+
     var pos = try skipName(packet, 12);
     if (pos + 4 > packet.len) return error.Truncated;
     pos += 4;
-    var response = Response{ .id = id, .flags = flags, .answers = undefined, .answer_count = 0 };
+    var response = Response{
+        .id = id,
+        .flags = flags,
+        .answers = undefined,
+        .answer_count = 0,
+    };
     var i: usize = 0;
     while (i < answers_count) : (i += 1) {
         pos = try skipName(packet, pos);
@@ -56,12 +133,27 @@ pub fn parseAResponse(packet: []const u8, expected_id: u16) Error!Response {
             if (response.answer_count == max_answers) return error.CapacityExceeded;
             var address: [4]u8 = undefined;
             @memcpy(&address, packet[pos .. pos + 4]);
-            response.answers[response.answer_count] = .{ .name = "", .address = address, .ttl = ttl };
+            response.answers[response.answer_count] = .{
+                .name = "",
+                .address = address,
+                .ttl = ttl,
+            };
             response.answer_count += 1;
         }
         pos += length;
     }
     return response;
+}
+
+test "DNS query builder encodes one A question" {
+    const t = @import("std").testing;
+    var bytes: [128]u8 = undefined;
+    const query = try buildAQuery(0x1234, "example.com", &bytes);
+    try t.expectEqual(@as(u16, 0x1234), read16(query, 0));
+    try t.expectEqual(@as(u16, 1), read16(query, 4));
+    const expected = [_]u8{ 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1 };
+    try t.expectEqualSlices(u8, &expected, query[12..]);
+    try t.expectError(error.InvalidLabel, buildAQuery(1, "bad..name", &bytes));
 }
 
 test "DNS parser accepts bounded A answers and rejects mismatched IDs" {
