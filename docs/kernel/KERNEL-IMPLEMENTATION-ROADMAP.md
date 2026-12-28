@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-**Verified K7-integrated main base:** `276272860892f47d56ee8f4d87fc093543437a49`  
-**Current K8 qualification branch:** `kernel/k8-virtio-gpu-presentation`
+**Verified K8-integrated main base:** `f64b008b38ad97d4c1a1c0cd4072d190293360d2`  
+**Current K8 continuation branch:** `kernel/k8-network-packet-io-2026-12-28`
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -61,12 +61,13 @@ See K7-SECURITY-AND-ISOLATION.md.
 
 ## K8 — Integration and qualification (partially implemented)
 
-K8 now exercises real user-mode file syscalls on retained NebulaFS v1 and FAT32 disk images. Each format is tested through an AArch64 first boot, AArch64 reboot, ARMv7-A cross-architecture mount, and ARMv7-A reboot; every later boot verifies the exact file payload rather than rewriting it. QEMU disk images and per-boot serial logs are retained as CI artifacts. The kernel self-test also repeats 16 parent/child IPC process lifecycles and checks frame reclamation. The existing 15-configuration QEMU acceptance matrix remains required.
+K8 validates user-mode file syscalls on retained NebulaFS v1 and FAT32 disk images through AArch64 first boot, AArch64 reboot, ARMv7-A cross-architecture mount, and ARMv7-A reboot. QEMU artifacts retain test volumes and per-boot serial logs. Kernel self-test repeats 16 parent/child IPC process lifecycles and checks frame reclamation; the 15-configuration QEMU acceptance matrix remains required.
 
-General-purpose network packet send/receive APIs and sockets, TCP/UDP service integration, GPU presentation and QEMU keyboard input delivery are now hardware-backed. A software window compositor and spawn/wait-backed supervisor component are now host-tested, and a generation-safe recovery policy is host-tested. The compositor is not wired to the kernel GPU framebuffer; the supervisor is not boot-integrated with a production service table; concrete device reset/queue recovery is not connected. General network sockets/TCP/UDP, a complete input stack, comprehensive stress/fault-injection, physical-device qualification and release qualification remain outstanding. K8 now passes a QEMU DHCP TX/RX exchange with capability-checked lease handoff into the Zig interface registry, plus kernel-owned VirtIO GPU 2D presentation. Input delivery is QEMU-tested; a software compositor and spawn/wait-backed supervisor component are now host-tested, and the recovery policy is host-tested. GPU framebuffer submission, boot-time service registration, general packet sockets/TCP/UDP, concrete driver reset integration, broader stress/fault-injection, physical-device qualification and release qualification remain outstanding. K8 is not complete and no production-readiness claim is made.
+The QEMU VirtIO network path now performs DHCP discovery and hands a validated lease to Zig init. This continuation adds process-capability-checked ABI v1 Ethernet frame send/receive (syscalls 28/29), bounded kernel copy-in/copy-out and RX descriptor recycling. Zig init sends an ARP request for the configured gateway and validates the reply against its local MAC/IP. Both AArch64 and ARMv7-A boots must emit an explicit packet TX/RX PASS marker. This is raw packet I/O, not sockets or a complete TCP/IP stack.
+
+VirtIO GPU 2D scanout and input event delivery are QEMU-tested. The software compositor remains disconnected from the kernel GPU framebuffer and there is no user display syscall. The service supervisor component is host-tested but not registered as the boot-time service manager. The generation-safe recovery policy is host-tested but concrete VirtIO transport reset and queue rebuild are not wired. General sockets/TCP/UDP, DNS query transport, complete input handling, broader stress/fault-injection, physical-device qualification and release qualification remain outstanding. K8 remains partial; no production-readiness claim is made.
 
 See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
-
 ## CI and branch policy
 
 K8 code validation on `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`: Host checks **52133139141**, Quality **52133139067**, ARM build/QEMU **52133139131**, and Zig userspace U1 **52133139137** all passed. The ARM/QEMU run passed the persistent NebulaFS/FAT32 reboot and cross-architecture sequences, the 15-configuration acceptance matrix and artifact upload. Every subsequent code milestone must also pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
