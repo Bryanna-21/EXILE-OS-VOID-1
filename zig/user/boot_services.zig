@@ -27,8 +27,8 @@ fn receiveCommand(command: u8, service_id: u8) bool {
 
 /// Child service entrypoints are loaded from the same validated embedded ELF.
 /// Each child has a private image/stack and only its kernel-created IPC grants.
-fn serviceWorker(parent_pid: usize, service_id: u8) noreturn {
-    const parent: u64 = @intCast(parent_pid);
+fn serviceWorker(_: usize, service_id: u8) noreturn {
+    const parent = syscall.parentPid();
     if (!receiveCommand('S', service_id)) syscall.exit(31);
 
     var ready = abi.IpcMessage{
@@ -59,8 +59,6 @@ pub export fn systemUiServiceEntry(parent_pid: usize) noreturn {
 /// These are bounded lifecycle workers, not yet the persistent production service set.
 pub fn run() bool {
     var supervisor = supervisor_mod.Supervisor{};
-    const parent_pid = syscall.currentPid();
-    const parent_argument: usize = @intCast(parent_pid);
 
     const runtime = supervisor.register(
         "runtime",
@@ -68,7 +66,7 @@ pub fn run() bool {
         .never,
         0,
         @intFromPtr(&runtimeServiceEntry),
-        parent_argument,
+        0,
     ) catch return false;
     const input = supervisor.register(
         "input-broker",
