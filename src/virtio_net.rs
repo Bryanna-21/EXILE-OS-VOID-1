@@ -318,6 +318,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
         DEVICE_BASE = base;
     }
 
+    fence(Ordering::SeqCst);
     mmio_write(
         base,
         REG_STATUS,
