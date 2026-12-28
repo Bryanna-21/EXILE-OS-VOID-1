@@ -276,7 +276,9 @@ mod tests {
     fn reset_retry_budget_counts_each_failed_reinitialization() {
         let mut recovery = RecoveryController::<1>::new();
         recovery.register(DEVICE, 2).unwrap();
-        recovery.begin_fault(DEVICE, FaultClass::Timeout, 0, 0).unwrap();
+        recovery
+            .begin_fault(DEVICE, FaultClass::Timeout, 0, 0)
+            .unwrap();
         recovery.mark_quiesced(DEVICE).unwrap();
 
         recovery.begin_reset(DEVICE, 0).unwrap();
