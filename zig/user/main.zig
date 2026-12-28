@@ -63,9 +63,9 @@ fn networkPacketSelfTest() bool {
     syscall.networkConfig(&config) catch return false;
     if (isZeroAddress(config.gateway) or isZeroAddress(config.address)) return false;
 
-    const arp = @import("../network/arp.zig");
-    const ethernet = @import("../network/ethernet.zig");
-    const types = @import("../network/types.zig");
+    const arp = @import("arp");
+    const ethernet = @import("ethernet");
+    const types = @import("network_types");
     const local_mac = types.MacAddress{ .octets = config.mac };
     const local_ip = types.IPv4{ .octets = config.address };
     const gateway = types.IPv4{ .octets = config.gateway };
