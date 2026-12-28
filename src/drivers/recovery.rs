@@ -156,8 +156,16 @@ impl<const N: usize> RecoveryController<N> {
         } else if slot.attempts >= slot.max_attempts {
             slot.state = RecoveryState::Failed;
         } else {
-            slot.retry_at = now.saturating_add(backoff);
-            slot.state = RecoveryState::ResetPending;
+            // Count each failed reset attempt, not only the original fault event.
+            // This guarantees a finite retry budget when one fault triggers several
+            // reset/reinitialization attempts.
+            slot.attempts = slot.attempts.saturating_add(1);
+            if slot.attempts >= slot.max_attempts {
+                slot.state = RecoveryState::Failed;
+            } else {
+                slot.retry_at = now.saturating_add(backoff);
+                slot.state = RecoveryState::ResetPending;
+            }
         }
         Ok(slot.state)
     }
@@ -256,6 +264,28 @@ mod tests {
             recovery.begin_fault(DEVICE, FaultClass::Timeout, 2, 0),
             Err(RecoveryError::InvalidState)
         );
+    }
+
+    #[test]
+    fn reset_retry_budget_counts_each_failed_reinitialization() {
+        let mut recovery = RecoveryController::<1>::new();
+        recovery.register(DEVICE, 2).unwrap();
+        recovery.begin_fault(DEVICE, FaultClass::Timeout, 0, 0).unwrap();
+        recovery.mark_quiesced(DEVICE).unwrap();
+
+        recovery.begin_reset(DEVICE, 0).unwrap();
+        assert_eq!(
+            recovery.finish_reset(DEVICE, false, 1, 0),
+            Ok(RecoveryState::ResetPending)
+        );
+        assert_eq!(recovery.attempts(DEVICE), Ok(2));
+
+        recovery.begin_reset(DEVICE, 1).unwrap();
+        assert_eq!(
+            recovery.finish_reset(DEVICE, false, 2, 0),
+            Ok(RecoveryState::Failed)
+        );
+        assert_eq!(recovery.attempts(DEVICE), Ok(2));
     }
 
     #[test]
