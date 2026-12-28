@@ -1,7 +1,7 @@
 //! Bounded VirtIO-MMIO v1 GPU 2D presentation for QEMU virt.
 //! The driver owns the control queue and framebuffer; userspace never receives DMA addresses.
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{Ordering, fence};
 use nebula_core::dma::{DmaAccess, DmaDirection, DmaDomain, DmaMapping};
 
 const PAGE_SIZE: usize = 4096;
@@ -95,10 +95,25 @@ struct LegacyQueue {
 }
 const fn empty_queue() -> LegacyQueue {
     LegacyQueue {
-        descriptors: [Descriptor { address: 0, length: 0, flags: 0, next: 0 }; QUEUE_SIZE],
-        available: AvailableRing { flags: 0, index: 0, ring: [0; QUEUE_SIZE], used_event: 0 },
+        descriptors: [Descriptor {
+            address: 0,
+            length: 0,
+            flags: 0,
+            next: 0,
+        }; QUEUE_SIZE],
+        available: AvailableRing {
+            flags: 0,
+            index: 0,
+            ring: [0; QUEUE_SIZE],
+            used_event: 0,
+        },
         _padding: [0; PAGE_SIZE - QUEUE_SIZE * 16 - (6 + QUEUE_SIZE * 2)],
-        used: UsedRing { flags: 0, index: 0, ring: [UsedElement { id: 0, length: 0 }; QUEUE_SIZE], available_event: 0 },
+        used: UsedRing {
+            flags: 0,
+            index: 0,
+            ring: [UsedElement { id: 0, length: 0 }; QUEUE_SIZE],
+            available_event: 0,
+        },
     }
 }
 #[repr(C, align(16))]
@@ -206,10 +221,19 @@ fn mmio_write(base: usize, offset: usize, value: u32) {
     // SAFETY: caller validates the FDT-provided MMIO window.
     unsafe { write_volatile((base + offset) as *mut u32, value) }
 }
-unsafe fn authorized(mapping: Option<DmaMapping>, address: u64, length: usize, access: DmaAccess) -> bool {
+unsafe fn authorized(
+    mapping: Option<DmaMapping>,
+    address: u64,
+    length: usize,
+    access: DmaAccess,
+) -> bool {
     let Some(mapping) = mapping else { return false };
     // SAFETY: DMA_DOMAIN is only accessed during serialized single-core boot.
-    unsafe { (&*addr_of!(DMA_DOMAIN)).authorize(GPU_DEVICE_ID, mapping, address, length as u64, access).is_ok() }
+    unsafe {
+        (&*addr_of!(DMA_DOMAIN))
+            .authorize(GPU_DEVICE_ID, mapping, address, length as u64, access)
+            .is_ok()
+    }
 }
 fn configure_queue(base: usize, address: u64) -> Result<(), GpuError> {
     if address & (PAGE_SIZE as u64 - 1) != 0 || address >> 12 > u32::MAX as u64 {
@@ -227,65 +251,76 @@ fn configure_queue(base: usize, address: u64) -> Result<(), GpuError> {
 
 unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> {
     unsafe {
-    if request.is_empty() || request.len() > 64 || DEVICE_BASE == 0 {
-        return Err(GpuError::InvalidResponse);
-    }
-    let queue = addr_of_mut!(QUEUE);
-    let control = addr_of_mut!(CONTROL);
-    let queue_address = queue as u64;
-    let control_address = control as u64;
-    let request_address = addr_of_mut!((*control).request) as u64;
-    let response_address = addr_of_mut!((*control).response) as u64;
-    if !authorized(DMA_QUEUE, queue_address, core::mem::size_of::<LegacyQueue>(), DmaAccess::DeviceRead)
-        || !authorized(DMA_QUEUE, queue_address, core::mem::size_of::<LegacyQueue>(), DmaAccess::DeviceWrite)
-        || !authorized(DMA_CONTROL, control_address, core::mem::size_of::<ControlBuffer>(), DmaAccess::DeviceRead)
-        || !authorized(DMA_CONTROL, control_address, core::mem::size_of::<ControlBuffer>(), DmaAccess::DeviceWrite)
-    {
-        return Err(GpuError::DmaViolation);
-    }
-    core::ptr::write_bytes((*control).request.as_mut_ptr(), 0, 64);
-    core::ptr::copy_nonoverlapping(request.as_ptr(), (*control).request.as_mut_ptr(), request.len());
-    core::ptr::write_bytes((*control).response.as_mut_ptr(), 0, CONTROL_BYTES);
-    let desc = &mut (*queue).descriptors;
-    if attach_backing {
-        let backing_address = addr_of_mut!((*control).backing) as u64;
-        desc[0] = Descriptor { address: request_address, length: request.len() as u32, flags: DESC_NEXT, next: 1 };
-        desc[1] = Descriptor { address: backing_address, length: core::mem::size_of::<BackingEntry>() as u32, flags: DESC_NEXT, next: 2 };
-        desc[2] = Descriptor { address: response_address, length: CONTROL_BYTES as u32, flags: DESC_WRITE, next: 0 };
-    } else {
-        desc[0] = Descriptor { address: request_address, length: request.len() as u32, flags: DESC_NEXT, next: 1 };
-        desc[1] = Descriptor { address: response_address, length: CONTROL_BYTES as u32, flags: DESC_WRITE, next: 0 };
-        desc[2] = Descriptor { address: 0, length: 0, flags: 0, next: 0 };
-    }
-    let available = read_volatile(addr_of!((*queue).available.index));
-    let slot = available as usize & (QUEUE_SIZE - 1);
-    write_volatile(addr_of_mut!((*queue).available.ring[slot]), 0);
-    write_volatile(addr_of_mut!((*queue).available.index), available.wrapping_add(1));
-    fence(Ordering::SeqCst);
-    mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
-    for _ in 0..POLL_LIMIT {
-        fence(Ordering::SeqCst);
-        let used = read_volatile(addr_of!((*queue).used.index));
-        if used != LAST_USED {
-            let ring_slot = LAST_USED as usize & (QUEUE_SIZE - 1);
-            let id = read_volatile(addr_of!((*queue).used.ring[ring_slot].id));
-            LAST_USED = LAST_USED.wrapping_add(1);
-            if id != 0 {
-                return Err(GpuError::InvalidResponse);
-            }
-            return Ok(u32::from_le_bytes((*control).response[0..4].try_into().map_err(|_| GpuError::InvalidResponse)?));
+        if request.is_empty() || request.len() > 64 || DEVICE_BASE == 0 {
+            return Err(GpuError::InvalidResponse);
         }
-    }
-    Err(GpuError::CommandTimeout)
+        let queue = addr_of_mut!(QUEUE);
+        let control = addr_of_mut!(CONTROL);
+        let queue_address = queue as u64;
+        let control_address = control as u64;
+        let request_address = addr_of_mut!((*control).request) as u64;
+        let response_address = addr_of_mut!((*control).response) as u64;
+        if !authorized(DMA_QUEUE, queue_address, core::mem::size_of::<LegacyQueue>(), DmaAccess::DeviceRead)
+            || !authorized(DMA_QUEUE, queue_address, core::mem::size_of::<LegacyQueue>(), DmaAccess::DeviceWrite)
+            || !authorized(DMA_CONTROL, control_address, core::mem::size_of::<ControlBuffer>(), DmaAccess::DeviceRead)
+            || !authorized(DMA_CONTROL, control_address, core::mem::size_of::<ControlBuffer>(), DmaAccess::DeviceWrite)
+        {
+            return Err(GpuError::DmaViolation);
+        }
+        core::ptr::write_bytes((*control).request.as_mut_ptr(), 0, 64);
+        core::ptr::copy_nonoverlapping(request.as_ptr(), (*control).request.as_mut_ptr(), request.len());
+        core::ptr::write_bytes((*control).response.as_mut_ptr(), 0, CONTROL_BYTES);
+        let desc = &mut (*queue).descriptors;
+        if attach_backing {
+            let backing_address = addr_of_mut!((*control).backing) as u64;
+            desc[0] = Descriptor { address: request_address, length: request.len() as u32, flags: DESC_NEXT, next: 1 };
+            desc[1] = Descriptor { address: backing_address, length: core::mem::size_of::<BackingEntry>() as u32, flags: DESC_NEXT, next: 2 };
+            desc[2] = Descriptor { address: response_address, length: CONTROL_BYTES as u32, flags: DESC_WRITE, next: 0 };
+        } else {
+            desc[0] = Descriptor { address: request_address, length: request.len() as u32, flags: DESC_NEXT, next: 1 };
+            desc[1] = Descriptor { address: response_address, length: CONTROL_BYTES as u32, flags: DESC_WRITE, next: 0 };
+            desc[2] = Descriptor { address: 0, length: 0, flags: 0, next: 0 };
+        }
+        let available = read_volatile(addr_of!((*queue).available.index));
+        let slot = available as usize & (QUEUE_SIZE - 1);
+        write_volatile(addr_of_mut!((*queue).available.ring[slot]), 0);
+        write_volatile(addr_of_mut!((*queue).available.index), available.wrapping_add(1));
+        fence(Ordering::SeqCst);
+        mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
+        for _ in 0..POLL_LIMIT {
+            fence(Ordering::SeqCst);
+            let used = read_volatile(addr_of!((*queue).used.index));
+            if used != LAST_USED {
+                let ring_slot = LAST_USED as usize & (QUEUE_SIZE - 1);
+                let id = read_volatile(addr_of!((*queue).used.ring[ring_slot].id));
+                LAST_USED = LAST_USED.wrapping_add(1);
+                if id != 0 {
+                    return Err(GpuError::InvalidResponse);
+                }
+                return Ok(u32::from_le_bytes((*control).response[0..4].try_into().map_err(|_| GpuError::InvalidResponse)?));
+            }
+        }
+        Err(GpuError::CommandTimeout)
     }
 }
 
 fn header(command_type: u32) -> Header {
-    Header { command_type, flags: 0, fence_id: 0, context_id: 0, padding: 0 }
+    Header {
+        command_type,
+        flags: 0,
+        fence_id: 0,
+        context_id: 0,
+        padding: 0,
+    }
 }
 unsafe fn send<T>(request: &T, attach_backing: bool) -> Result<u32, GpuError> {
     // SAFETY: all command structs are repr(C), bounded by the 64-byte request buffer.
-    let bytes = unsafe { core::slice::from_raw_parts((request as *const T).cast::<u8>(), core::mem::size_of::<T>()) };
+    let bytes = unsafe {
+        core::slice::from_raw_parts(
+            (request as *const T).cast::<u8>(),
+            core::mem::size_of::<T>(),
+        )
+    };
     // SAFETY: caller serializes control queue use during boot.
     unsafe { submit(bytes, attach_backing) }
 }
@@ -293,7 +328,8 @@ unsafe fn send<T>(request: &T, attach_backing: bool) -> Result<u32, GpuError> {
 /// Initialize the GPU, create a 2D resource and present a kernel-owned test pattern.
 pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
     let base = usize::try_from(base).map_err(|_| GpuError::BadTransport)?;
-    if base >= (1 << 30) || window_size < 0x200
+    if base >= (1 << 30)
+        || window_size < 0x200
         || mmio_read(base, REG_MAGIC) != 0x7472_6976
         || mmio_read(base, REG_DEVICE_ID) != 16
     {
@@ -311,7 +347,11 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
         let _device_features = mmio_read(base, REG_DEVICE_FEATURES);
         mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
         mmio_write(base, REG_GUEST_FEATURES, 0);
-        mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+        mmio_write(
+            base,
+            REG_STATUS,
+            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK,
+        );
         if mmio_read(base, REG_STATUS) & STATUS_FEATURES_OK == 0 {
             return Err(GpuError::UnsupportedVersion);
         }
@@ -325,10 +365,42 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
         (*control).response.fill(0);
         let domain = addr_of_mut!(DMA_DOMAIN);
         (*domain).revoke_device(GPU_DEVICE_ID);
-        DMA_QUEUE = Some((*domain).map(GPU_DEVICE_ID, queue as u64, core::mem::size_of::<LegacyQueue>() as u64, DmaDirection::Bidirectional).map_err(|_| GpuError::DmaViolation)?);
-        DMA_CONTROL = Some((*domain).map(GPU_DEVICE_ID, control as u64, core::mem::size_of::<ControlBuffer>() as u64, DmaDirection::Bidirectional).map_err(|_| GpuError::DmaViolation)?);
-        DMA_FRAMEBUFFER = Some((*domain).map(GPU_DEVICE_ID, framebuffer as u64, FRAMEBUFFER_BYTES as u64, DmaDirection::ToDevice).map_err(|_| GpuError::DmaViolation)?);
-        if !authorized(DMA_FRAMEBUFFER, framebuffer as u64, FRAMEBUFFER_BYTES, DmaAccess::DeviceRead) {
+        DMA_QUEUE = Some(
+            (*domain)
+                .map(
+                    GPU_DEVICE_ID,
+                    queue as u64,
+                    core::mem::size_of::<LegacyQueue>() as u64,
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| GpuError::DmaViolation)?,
+        );
+        DMA_CONTROL = Some(
+            (*domain)
+                .map(
+                    GPU_DEVICE_ID,
+                    control as u64,
+                    core::mem::size_of::<ControlBuffer>() as u64,
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| GpuError::DmaViolation)?,
+        );
+        DMA_FRAMEBUFFER = Some(
+            (*domain)
+                .map(
+                    GPU_DEVICE_ID,
+                    framebuffer as u64,
+                    FRAMEBUFFER_BYTES as u64,
+                    DmaDirection::ToDevice,
+                )
+                .map_err(|_| GpuError::DmaViolation)?,
+        );
+        if !authorized(
+            DMA_FRAMEBUFFER,
+            framebuffer as u64,
+            FRAMEBUFFER_BYTES,
+            DmaAccess::DeviceRead,
+        ) {
             (*domain).revoke_device(GPU_DEVICE_ID);
             return Err(GpuError::DmaViolation);
         }
@@ -337,7 +409,11 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
         DEVICE_BASE = base;
         LAST_USED = 0;
         fence(Ordering::SeqCst);
-        mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
+        mmio_write(
+            base,
+            REG_STATUS,
+            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
+        );
     }
 
     // Read the actual display mode before allocating a scanout resource.
@@ -349,7 +425,11 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
     }
     // SAFETY: response buffer is written by the device and bounded to CONTROL_BYTES.
     let info = unsafe { &*(addr_of!(CONTROL.response).cast::<DisplayInfoResponse>()) };
-    let mode = info.modes.iter().find(|mode| mode.enabled != 0).ok_or(GpuError::NoDisplay)?;
+    let mode = info
+        .modes
+        .iter()
+        .find(|mode| mode.enabled != 0)
+        .ok_or(GpuError::NoDisplay)?;
     let width = mode.rect.width.min(WIDTH as u32);
     let height = mode.rect.height.min(HEIGHT as u32);
     if width == 0 || height == 0 {
@@ -387,12 +467,28 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
         return Err(GpuError::InvalidResponse);
     }
 
-    let attach = AttachBacking { header: header(CMD_RESOURCE_ATTACH_BACKING), resource_id: RESOURCE_ID, entries: 1 };
+    let attach = AttachBacking {
+        header: header(CMD_RESOURCE_ATTACH_BACKING),
+        resource_id: RESOURCE_ID,
+        entries: 1,
+    };
     // SAFETY: the backing entry points only at the DMA-authorized framebuffer range.
     unsafe {
-        let entry = BackingEntry { address: addr_of!(FRAMEBUFFER) as u64, length: FRAMEBUFFER_BYTES as u32 };
-        core::ptr::copy_nonoverlapping((&entry as *const BackingEntry).cast::<u8>(), (*addr_of_mut!(CONTROL)).backing.as_mut_ptr(), core::mem::size_of::<BackingEntry>());
-        if !authorized(DMA_FRAMEBUFFER, entry.address, FRAMEBUFFER_BYTES, DmaAccess::DeviceRead) {
+        let entry = BackingEntry {
+            address: addr_of!(FRAMEBUFFER) as u64,
+            length: FRAMEBUFFER_BYTES as u32,
+        };
+        core::ptr::copy_nonoverlapping(
+            (&entry as *const BackingEntry).cast::<u8>(),
+            (*addr_of_mut!(CONTROL)).backing.as_mut_ptr(),
+            core::mem::size_of::<BackingEntry>(),
+        );
+        if !authorized(
+            DMA_FRAMEBUFFER,
+            entry.address,
+            FRAMEBUFFER_BYTES,
+            DmaAccess::DeviceRead,
+        ) {
             return Err(GpuError::DmaViolation);
         }
     }
@@ -400,16 +496,37 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
         return Err(GpuError::InvalidResponse);
     }
 
-    let rect = Rect { x: 0, y: 0, width, height };
-    let scanout = SetScanout { header: header(CMD_SET_SCANOUT), rect, scanout_id: 0, resource_id: RESOURCE_ID };
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let scanout = SetScanout {
+        header: header(CMD_SET_SCANOUT),
+        rect,
+        scanout_id: 0,
+        resource_id: RESOURCE_ID,
+    };
     if unsafe { send(&scanout, false)? } != RESP_OK_NODATA {
         return Err(GpuError::InvalidResponse);
     }
-    let transfer = Transfer2d { header: header(CMD_TRANSFER_TO_HOST_2D), rect, offset: 0, resource_id: RESOURCE_ID, padding: 0 };
+    let transfer = Transfer2d {
+        header: header(CMD_TRANSFER_TO_HOST_2D),
+        rect,
+        offset: 0,
+        resource_id: RESOURCE_ID,
+        padding: 0,
+    };
     if unsafe { send(&transfer, false)? } != RESP_OK_NODATA {
         return Err(GpuError::InvalidResponse);
     }
-    let flush = Flush2d { header: header(CMD_RESOURCE_FLUSH), rect, resource_id: RESOURCE_ID, padding: 0 };
+    let flush = Flush2d {
+        header: header(CMD_RESOURCE_FLUSH),
+        rect,
+        resource_id: RESOURCE_ID,
+        padding: 0,
+    };
     if unsafe { send(&flush, false)? } != RESP_OK_NODATA {
         return Err(GpuError::InvalidResponse);
     }
