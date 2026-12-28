@@ -25,6 +25,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rustfmt
+      - name: Diagnostic Zig DNS formatting
+        run: |
+          zig fmt zig/network/dns.zig
+          git diff -- zig/network/dns.zig
       - name: Check Zig formatting
         run: zig fmt --check build.zig zig
       - name: Check Rust formatting
