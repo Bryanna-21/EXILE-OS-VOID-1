@@ -32,4 +32,6 @@ mod virtio;
 #[cfg(target_os = "none")]
 mod virtio_blk;
 #[cfg(target_os = "none")]
+mod virtio_net;
+#[cfg(target_os = "none")]
 mod virtio_storage;
