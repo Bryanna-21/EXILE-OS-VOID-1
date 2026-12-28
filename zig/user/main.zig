@@ -55,7 +55,6 @@ fn networkConfigSelfTest() bool {
         if (manager.dns_server == null or !manager.dns_server.?.eql(expected_dns)) return false;
     }
 
-    _ = syscall.write("NEBULA-INIT: network config PASS\n") catch {};
     return true;
 }
 
