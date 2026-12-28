@@ -1,4 +1,4 @@
-const types = @import("types.zig");
+const types = @import("types");
 pub const Error = error{ Truncated, InvalidAddress, UnsupportedEtherType, FrameTooLarge };
 pub const header_len: usize = 14;
 pub const max_frame: usize = 9014;
