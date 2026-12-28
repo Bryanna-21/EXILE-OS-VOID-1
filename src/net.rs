@@ -28,7 +28,8 @@ pub fn build_dhcp_discover(
 
     let ip = ETHERNET_HEADER;
     output[ip] = 0x45;
-    output[ip + 2..ip + 4].copy_from_slice(&((IPV4_HEADER + UDP_HEADER + DHCP_MINIMUM) as u16).to_be_bytes());
+    output[ip + 2..ip + 4]
+        .copy_from_slice(&((IPV4_HEADER + UDP_HEADER + DHCP_MINIMUM) as u16).to_be_bytes());
     output[ip + 4..ip + 6].copy_from_slice(&1u16.to_be_bytes());
     output[ip + 6..ip + 8].copy_from_slice(&0x4000u16.to_be_bytes());
     output[ip + 8] = 64;
@@ -50,8 +51,7 @@ pub fn build_dhcp_discover(
     output[dhcp + 4..dhcp + 8].copy_from_slice(&transaction_id.to_be_bytes());
     output[dhcp + 10..dhcp + 12].copy_from_slice(&0x8000u16.to_be_bytes());
     output[dhcp + 28..dhcp + 34].copy_from_slice(&mac);
-    output[dhcp + BOOTP_FIXED..dhcp + BOOTP_FIXED + 4]
-        .copy_from_slice(&[99, 130, 83, 99]);
+    output[dhcp + BOOTP_FIXED..dhcp + BOOTP_FIXED + 4].copy_from_slice(&[99, 130, 83, 99]);
     let options = dhcp + BOOTP_FIXED + 4;
     output[options..options + 3].copy_from_slice(&[53, 1, 1]);
     output[options + 3..options + 8].copy_from_slice(&[55, 3, 1, 3, 6]);
