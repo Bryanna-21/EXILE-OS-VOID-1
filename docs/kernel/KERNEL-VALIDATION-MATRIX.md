@@ -18,7 +18,7 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | Deferred work | Host + QEMU | 32-entry queue, dedicated kernel worker, budgeted callback execution outside IRQ context | Implemented; callbacks must be bounded |
 | Scheduler blocking/wakeup | Host + QEMU | Sleep/block/wake, tick catch-up, generation-safe wake token and live blocked-thread timer wake | Implemented in fixed-slot scheduler |
 | Process lifecycle | QEMU virt | Spawn, exit, wait/reap, ELF frame cleanup and rollback stress | Implemented in constrained fixed slots |
-| Stable syscall ABI v1 | Both + Zig init | ABI constants and existing syscall set | Partially implemented |
+| Stable syscall ABI v1 | Both + Zig init | ABI constants and existing syscall set; additive syscall 27 returns validated VirtIO input events under a read-only process capability | Partially implemented |
 | Capability syscall API | Both + Zig init | ABI v1 syscalls 22–25: owner-scoped enumeration, inspection, close/revoke and parent/child rights-attenuating transfer; live init tests enumerate device/file grants and close a file grant | Implemented with kernel-controlled grant creation; arbitrary user-created objects are intentionally unsupported |
 | PL011 | QEMU virt | Serial logging and userspace marker | Operational |
 | Architectural timer | QEMU virt | 100-Hz scheduler tick plus earlier one-shot deadline interrupts | Operational |
@@ -26,7 +26,7 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | VirtIO block write | QEMU virt | Sector-1 write/read-back marker on AArch64 and ARMv7-A | Operational on QEMU virt |
 | VirtIO network | QEMU virt | Transport discovery | Discovery only |
 | VirtIO GPU/display | QEMU virt | Transport discovery | Discovery only |
-| VirtIO input | QEMU virt | Transport discovery | Discovery only |
+| VirtIO input | QEMU virt | Device ID 18 registry binding; separate keyboard/pointer eight-entry event queues; validated used-ring completions | Operational polling event delivery on QEMU virt |
 | W^X and process permissions | Both | ELF validation, descriptor permissions and user-copy checks | Implemented in bounded address spaces |
 | Driver sandbox policy | Host + QEMU | Process-bound active-device assignment, MMIO/IRQ subrange checks, generation-tagged direction-checked DMA descriptor mappings, detach revocation | Software policy implemented and host-tested; no IOMMU enforcement or complete user-mode driver runtime |
 | Mounted persistent root volume | AArch64/ARMv7-A QEMU virt | NebulaVfs mounts existing NebulaFS v1 or FAT32; unformatted media remains untouched | Implemented and exercised |
@@ -35,7 +35,7 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | Parent/child IPC process churn | Both architectures | 16 repeated user process/IPC/wait/reap cycles with frame-count restoration check | Implemented; bounded stress |
 | VirtIO network TX/RX | QEMU virt | Device discovery only | Not implemented |
 | VirtIO GPU presentation | QEMU virt | Device discovery; Zig graphics model host-tested | Not hardware integrated |
-| VirtIO input delivery | QEMU virt | Device discovery; Zig input model host-tested | Not hardware integrated |
+| VirtIO input delivery | AArch64/ARMv7-A QEMU virt | QEMU monitor injects KEY_A; kernel syscall 27 copies the validated event to init; Zig input service accepts and consumes it; boot requires explicit PASS marker | Hardware-backed QEMU path; bounded polling only |
 | Kernel-backed service supervision | QEMU virt | Zig service dependency/restart state machine only | Not integrated |
 | Physical-device qualification | ARM SoCs/phones | No physical-device test evidence | Not qualified |
 | Full K8 qualification | QEMU/physical devices | End-to-end gaps remain | Not complete |
@@ -51,6 +51,6 @@ Validated K8 code commit: `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`.
 | ARM build and QEMU boot | `52133139131` | Passed: AArch64/ARMv7-A builds, persistent filesystem reboot sequences, 15/15 QEMU matrix cases and artifact upload |
 | Zig userspace U1 | `52133139137` | Passed: both architectures, ABI/runtime, storage/VFS/configuration, U4–U10 integration and ELF validation |
 
-The K8 QEMU acceptance matrix passed **15/15 configurations** on code commit `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`; every case reached `SELFTEST: PASS` with no `[FAIL]`, `FATAL` or `PANIC` marker. Coverage includes AArch64 and ARMv7-A, multiple CPU models, 64/65-MiB and 65,540-KiB partial-memory cases, 1-GiB and 2-GiB RAM, and multi-vCPU/virtualization configurations. Default boots on both architectures also passed the 16-cycle parent/child IPC lifecycle and frame-reclamation regression.
+The K8 QEMU acceptance matrix passed **15/15 configurations** on code commit `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`; every case reached `SELFTEST: PASS` with no `[FAIL]`, `FATAL` or `PANIC` marker. The subsequent input-delivery milestone adds a separate explicit Zig userspace marker for a QEMU-injected KEY_A event; its final CI evidence is recorded in the pull request. Coverage includes AArch64 and ARMv7-A, multiple CPU models, 64/65-MiB and 65,540-KiB partial-memory cases, 1-GiB and 2-GiB RAM, and multi-vCPU/virtualization configurations. Default boots on both architectures also passed the 16-cycle parent/child IPC lifecycle and frame-reclamation regression.
 
 A queued, pending, cancelled or in-progress workflow is not a pass. GICv3, SMP execution and physical-device support are not implied by these QEMU results.
