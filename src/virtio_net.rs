@@ -105,6 +105,7 @@ static mut DMA_RX_BUFFERS: Option<DmaMapping> = None;
 static mut DMA_TX_BUFFER: Option<DmaMapping> = None;
 static mut DEVICE_BASE: usize = 0;
 static mut MAC_ADDRESS: [u8; 6] = [0; 6];
+static mut NETWORK_CONFIG: Option<nebula_core::net::DhcpConfiguration> = None;
 static mut RX_LAST_USED: u16 = 0;
 static mut TX_LAST_USED: u16 = 0;
 
@@ -400,7 +401,9 @@ fn transmit(frame: &[u8]) -> Result<(), NetError> {
 }
 
 /// Poll queue 0 for a DHCP OFFER and return only after recycling the RX descriptor.
-fn receive_dhcp_offer(transaction_id: u32) -> Result<(), NetError> {
+fn receive_dhcp_offer(
+    transaction_id: u32,
+) -> Result<nebula_core::net::DhcpConfiguration, NetError> {
     // SAFETY: called during single-core boot; RX queue ownership is local to this poller.
     unsafe {
         let queue = addr_of_mut!(RX_QUEUE);
@@ -441,9 +444,12 @@ fn receive_dhcp_offer(transaction_id: u32) -> Result<(), NetError> {
             }
             let accepted = if length >= VNET_HEADER_SIZE && length <= RX_BUFFER_SIZE {
                 let bytes = &(*buffers)[id].0;
-                nebula_core::net::is_dhcp_offer(&bytes[VNET_HEADER_SIZE..length], transaction_id)
+                nebula_core::net::parse_dhcp_offer(
+                    &bytes[VNET_HEADER_SIZE..length],
+                    transaction_id,
+                )
             } else {
-                false
+                None
             };
             let available = read_volatile(addr_of!((*queue).available.index));
             let available_slot = (available as usize) & (QUEUE_SIZE - 1);
@@ -456,8 +462,8 @@ fn receive_dhcp_offer(transaction_id: u32) -> Result<(), NetError> {
                 available.wrapping_add(1),
             );
             fence(Ordering::SeqCst);
-            if accepted {
-                return Ok(());
+            if let Some(configuration) = accepted {
+                return Ok(configuration);
             }
         }
     }
@@ -465,11 +471,23 @@ fn receive_dhcp_offer(transaction_id: u32) -> Result<(), NetError> {
 }
 
 /// Send DHCPDISCOVER and require a matching DHCP OFFER from the QEMU user network.
-pub fn dhcp_smoke_test() -> Result<(), NetError> {
+pub fn dhcp_smoke_test() -> Result<nebula_core::net::DhcpConfiguration, NetError> {
     let mut packet = [0u8; nebula_core::net::DHCP_FRAME_LEN];
     let mac = unsafe { MAC_ADDRESS };
     let length = nebula_core::net::build_dhcp_discover(mac, DHCP_XID, &mut packet)
         .map_err(|_| NetError::PacketTooLarge)?;
     transmit(&packet[..length])?;
-    receive_dhcp_offer(DHCP_XID)
+    let mut configuration = receive_dhcp_offer(DHCP_XID)?;
+    configuration.mac = mac;
+    // SAFETY: DHCP setup runs once during single-core boot before userspace is started.
+    unsafe {
+        NETWORK_CONFIG = Some(configuration);
+    }
+    Ok(configuration)
+}
+
+/// Return the validated lease captured during the boot-time DHCP exchange.
+pub fn configuration() -> Option<nebula_core::net::DhcpConfiguration> {
+    // SAFETY: the lease is initialized once before userspace and then read-only.
+    unsafe { NETWORK_CONFIG }
 }
