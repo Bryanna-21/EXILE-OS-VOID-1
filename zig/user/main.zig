@@ -1,6 +1,7 @@
 const syscall = @import("syscall.zig");
 const abi = @import("abi.zig");
 const network_service = @import("network_service");
+const input_service = @import("../input/service.zig");
 
 fn isZeroAddress(address: [4]u8) bool {
     for (address) |octet| {
@@ -192,6 +193,10 @@ fn capabilitySelfTest() bool {
 }
 
 fn inputEventSelfTest() bool {
+    var service = input_service.Service{};
+    service.registerDevice(.{ .id = 1, .kind = .keyboard }) catch return false;
+    service.registerDevice(.{ .id = 2, .kind = .pointer }) catch return false;
+
     var attempt: usize = 0;
     while (attempt < 800) : (attempt += 1) {
         var event: abi.InputEvent = undefined;
@@ -199,7 +204,17 @@ fn inputEventSelfTest() bool {
         if (available and event.device_id != 0 and event.event_type == 1 and
             event.code == 30 and event.value == 1)
         {
-            return true; // Linux EV_KEY / KEY_A press delivered by QEMU.
+            // Pass the real kernel event through the userspace input service queue.
+            service.submit(.{
+                .device_id = event.device_id,
+                .timestamp = syscall.ticks(),
+                .payload = .{ .key_down = .{ .key = event.code } },
+            }) catch return false;
+            const delivered = service.queue.pop() orelse return false;
+            return delivered.device_id == event.device_id and switch (delivered.payload) {
+                .key_down => |key| key.key == 30,
+                else => false,
+            };
         }
         syscall.sleep(1);
     }
