@@ -27,7 +27,6 @@ const REG_QUEUE_ALIGN: usize = 0x03c;
 const REG_QUEUE_PFN: usize = 0x040;
 const REG_QUEUE_NOTIFY: usize = 0x050;
 const REG_STATUS: usize = 0x070;
-const POLL_LIMIT: usize = 100_000;
 const INPUT_DEVICE_ID_BASE: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
