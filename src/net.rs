@@ -144,9 +144,7 @@ pub fn parse_dhcp_offer(frame: &[u8], transaction_id: u32) -> Option<DhcpConfigu
         }
         let length = frame[cursor] as usize;
         cursor += 1;
-        let Some(end) = cursor.checked_add(length) else {
-            return None;
-        };
+        let end = cursor.checked_add(length)?;
         if end > options_end {
             return None;
         }
