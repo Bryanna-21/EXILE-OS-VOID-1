@@ -66,6 +66,12 @@ The current K8 integration branch adds three tested software components:
 
 These components improve integration readiness but do not close the end-to-end service, display or hardware-recovery gates.
 
+## Checked VirtIO transport reset handshake
+
+All four active legacy MMIO v1 driver initializers (block, network, GPU and input) now use one shared kernel transport-reset routine. It validates the discovered MMIO range, transport magic, version and expected device ID, writes status zero, and polls the device status register with a fixed upper bound before queue setup proceeds. A device that does not acknowledge reset is rejected instead of allowing queue memory or DMA mappings to be reused while the transport may still be active.
+
+This is an initialization/reinitialization safety gate, not a claim of automatic runtime recovery. The bounded generation-safe recovery coordinator remains policy-only: timeout-triggered quiesce, queue teardown, transport reset, driver-specific queue reconstruction, and service notification are still not wired end to end. Reset timeout injection and physical-device behavior are not yet qualified.
+
 ## Remaining K8 qualification gaps
 
 - ABI v1 now exposes bounded Ethernet frame send/receive through syscalls 28/29 to the init process's process-owned network read/write capability. QEMU init sends a gateway ARP request and validates the matching reply on both architectures. General socket management, TCP transport, concurrent UDP delivery, DNS caching/retries, DHCP renewal and physical NIC support remain outstanding.
