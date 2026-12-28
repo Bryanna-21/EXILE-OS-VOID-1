@@ -1,3 +1,4 @@
+const std = @import("std");
 const surface_mod = @import("surface.zig");
 const display_mod = @import("display.zig");
 const window_mod = @import("window.zig");
