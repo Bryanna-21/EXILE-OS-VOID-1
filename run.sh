@@ -70,7 +70,7 @@ while time.monotonic() < deadline:
         monitor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         monitor.connect(path)
         time.sleep(2)
-        monitor.sendall(b"sendkey a 100\\n")
+        monitor.sendall(b"sendkey a 100\n")
         time.sleep(0.2)
         monitor.close()
         break
