@@ -7,9 +7,20 @@ pub const QUEUE_DEPTH: usize = 4;
 pub const MAX_PAYLOAD: usize = 1400;
 
 pub const Error = error{
-    CapacityExceeded, InvalidHandle, InvalidAddress, InvalidPort, AddressInUse,
-    Truncated, InvalidLength, BadChecksum, OutputTooSmall,
-    NotBound, AlreadyConnected, QueueFull, PayloadTooLarge, NoMatchingSocket,
+    CapacityExceeded,
+    InvalidHandle,
+    InvalidAddress,
+    InvalidPort,
+    AddressInUse,
+    Truncated,
+    InvalidLength,
+    BadChecksum,
+    OutputTooSmall,
+    NotBound,
+    AlreadyConnected,
+    QueueFull,
+    PayloadTooLarge,
+    NoMatchingSocket,
 };
 
 pub const Handle = struct { slot: usize, generation: u32 };
@@ -115,7 +126,12 @@ pub const Table = struct {
     }
 
     /// Copy one validated UDP datagram into the first matching endpoint queue.
-    pub fn deliver(self: *Table, source: [4]u8, destination: [4]u8, packet: []const u8) Error!Handle {
+    pub fn deliver(
+        self: *Table,
+        source: [4]u8,
+        destination: [4]u8,
+        packet: []const u8,
+    ) Error!Handle {
         const datagram = try udp.parse(packet, source, destination);
         if (datagram.payload.len > MAX_PAYLOAD) return error.PayloadTooLarge;
         for (&self.slots, 0..) |*slot, index| {
