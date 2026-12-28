@@ -37,6 +37,9 @@ pub fn build(b: *std.Build) void {
     const user_abi_module = b.createModule(.{ .root_source_file = b.path("zig/user/abi.zig"), .target = user_target, .optimize = optimize });
     const user_syscall_module = b.createModule(.{ .root_source_file = b.path("zig/user/syscall.zig"), .target = user_target, .optimize = optimize });
     user_syscall_module.addImport("abi.zig", user_abi_module);
+    // Route every userspace import through the same ABI/syscall modules.
+    userspace.root_module.addImport("abi.zig", user_abi_module);
+    userspace.root_module.addImport("syscall.zig", user_syscall_module);
     const graphics_kernel_display_module = b.createModule(.{ .root_source_file = b.path("zig/graphics/kernel_display.zig"), .target = user_target, .optimize = optimize });
     graphics_kernel_display_module.addImport("surface.zig", graphics_surface_module);
     graphics_kernel_display_module.addImport("display.zig", graphics_display_module);
@@ -83,6 +86,9 @@ pub fn build(b: *std.Build) void {
         .target = user_target,
         .optimize = optimize,
     });
+    // The input service and compositor intentionally share the same surface/window types.
+    input_service_module.addImport("../graphics/window.zig", graphics_window_module);
+    input_service_module.addImport("../graphics/surface.zig", graphics_surface_module);
     userspace.root_module.addImport("input_service", input_service_module);
     userspace.entry = .{ .symbol_name = "_start" };
     userspace.setLinkerScript(b.path(if (std.mem.eql(u8, user_arch_name, "aarch64")) "linker-user-a64.ld" else "linker-user-a32.ld"));
