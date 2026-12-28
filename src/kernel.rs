@@ -1136,6 +1136,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             );
             fatal("could not register the VirtIO network driver");
         });
+    let mut gpu_device: Option<(u64, u64, nebula_core::drivers::framework::DeviceHandle)> = None;
     for device in info.virtio.iter().flatten() {
         match crate::virtio::probe(device.base, device.size) {
             Ok(found) => {
@@ -1289,32 +1290,12 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                         let _ = driver_registry().fail_probe(handle);
                         fatal("VirtIO GPU driver MMIO authorization failed");
                     }
-                    match crate::virtio_gpu::initialize(found.base, device.size) {
-                        Ok((width, height)) => {
-                            if driver_registry().activate(handle).is_err()
-                                || driver_registry().snapshot(handle).map(|d| d.state)
-                                    != Ok(DeviceState::Active)
-                            {
-                                fatal("VirtIO GPU driver activation transition failed");
-                            }
-                            kprintln!(
-                                "driver: {} active; scanout {}x{}; 2D resource attach/set-scanout/transfer/flush PASS",
-                                driver,
-                                width,
-                                height
-                            );
-                            kprintln!("virtio-gpu: 2D presentation PASS");
-                        }
-                        Err(error) => {
-                            if driver_registry().fail_probe(handle).is_err() {
-                                fatal("VirtIO GPU driver failure transition rejected");
-                            }
-                            kprintln!(
-                                "virtio-gpu: initialization/presentation failed: {:?}",
-                                error
-                            );
-                        }
-                    }
+                    gpu_device = Some((found.base, device.size, handle));
+                    kprintln!(
+                        "driver: {} bound to GPU at {:#x}; presentation deferred until managed RAM is ready",
+                        driver,
+                        found.base
+                    );
                 } else {
                     kprintln!(
                         "driver: no registered match for {:?}; device remains discovery-only",
@@ -1414,6 +1395,42 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         }
     }
     kprintln!("kernel heap: 256 KiB initialized from managed frames (single-CPU serialized)");
+    if let Some((gpu_base, gpu_size, gpu_handle)) = gpu_device {
+        if let Some(framebuffer_address) = with_frames(|pool| {
+            pool.alloc_contig(crate::virtio_gpu::FRAMEBUFFER_FRAMES)
+        }) {
+            match crate::virtio_gpu::initialize(gpu_base, gpu_size, framebuffer_address) {
+                Ok((width, height)) => {
+                    if driver_registry().activate(gpu_handle).is_err()
+                        || driver_registry().snapshot(gpu_handle).map(|d| d.state)
+                            != Ok(DeviceState::Active)
+                    {
+                        fatal("VirtIO GPU driver activation transition failed");
+                    }
+                    kprintln!(
+                        "driver: VirtIO GPU active; scanout {}x{}; 2D resource attach/set-scanout/transfer/flush PASS",
+                        width,
+                        height
+                    );
+                    kprintln!("virtio-gpu: 2D presentation PASS");
+                }
+                Err(error) => {
+                    if driver_registry().fail_probe(gpu_handle).is_err() {
+                        fatal("VirtIO GPU driver failure transition rejected");
+                    }
+                    kprintln!(
+                        "virtio-gpu: initialization/presentation failed: {:?}",
+                        error
+                    );
+                }
+            }
+        } else {
+            if driver_registry().fail_probe(gpu_handle).is_err() {
+                fatal("VirtIO GPU framebuffer allocation failure transition rejected");
+            }
+            kprintln!("virtio-gpu: managed framebuffer allocation failed");
+        }
+    }
     managed_page_table_backend_self_test();
     if !managed_process_mapping_api_self_test() {
         fatal("managed process mapping API self-test failed");
