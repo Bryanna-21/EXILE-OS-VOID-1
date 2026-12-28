@@ -11,6 +11,9 @@ case "$arch" in
   *) echo "unknown arch $arch" >&2; exit 2 ;;
 esac
 log="$(mktemp)"
+monitor_dir="$(mktemp -d)"
+monitor_socket="$monitor_dir/qemu-monitor.sock"
+inject_pid=""
 keep_disk=0
 if [[ -n "${NEBULA_DISK_IMAGE:-}" ]]; then
   disk="$NEBULA_DISK_IMAGE"
@@ -47,11 +50,39 @@ else
   fi
 fi
 cleanup() {
+  if [[ -n "$inject_pid" ]]; then
+    kill "$inject_pid" 2>/dev/null || true
+    wait "$inject_pid" 2>/dev/null || true
+  fi
   rm -f "$log"
+  rm -rf "$monitor_dir"
   if [[ "$keep_disk" == "0" ]]; then rm -f "$disk"; fi
 }
 trap cleanup EXIT
-if ! timeout 90 "${q[@]}" -display none -monitor none \
+# Inject one deterministic KEY_A press through QEMU's human monitor. The driver has
+# already armed its event queue by the time the userspace self-test begins polling.
+python3 - "$monitor_socket" <<'PY' &
+import socket, sys, time
+path = sys.argv[1]
+deadline = time.monotonic() + 15
+while time.monotonic() < deadline:
+    try:
+        monitor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        monitor.connect(path)
+        time.sleep(2)
+        monitor.sendall(b"sendkey a 100\\n")
+        time.sleep(0.2)
+        monitor.close()
+        break
+    except OSError:
+        try:
+            monitor.close()
+        except Exception:
+            pass
+        time.sleep(0.05)
+PY
+inject_pid=$!
+if ! timeout 90 "${q[@]}" -display none -monitor "unix:$monitor_socket,server=on,wait=off" \
   -drive "if=none,format=raw,file=$disk,id=vd0" \
   -device virtio-blk-device,drive=vd0,bus=virtio-mmio-bus.0 \
   -netdev user,id=net0 \
@@ -69,6 +100,7 @@ fi
 mkdir -p "dist/$arch"
 cp "$log" "dist/$arch/$log_name"
 cat "$log"
+wait "$inject_pid" || true
 grep -q "NEBULA-MOBILE SELFTEST: PASS" "$log"
 grep -q "virtio-mmio: Block" "$log"
 grep -q "virtio-mmio: Network" "$log"
@@ -85,6 +117,7 @@ fi
 if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-INIT: Zig userspace entered" "$log"
   grep -q "NEBULA-INIT: validated block read" "$log"
+  grep -q "NEBULA-INIT: VirtIO input event PASS" "$log"
   if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: file syscalls PASS" "$log"
     if [[ "${PERSISTENCE_TEST:-0}" == "1" ]]; then
