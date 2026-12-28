@@ -60,6 +60,10 @@ pub const SYS_FILE_WRITE: u64 = 18;
 pub const SYS_FILE_SEEK: u64 = 19;
 pub const SYS_FILE_CLOSE: u64 = 20;
 pub const SYS_FILE_READ_DIR: u64 = 21;
+pub const SYS_CAP_ENUM: u64 = 22;
+pub const SYS_CAP_INFO: u64 = 23;
+pub const SYS_CAP_CLOSE: u64 = 24;
+pub const SYS_CAP_TRANSFER: u64 = 25;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
 
@@ -140,6 +144,22 @@ struct UserDirectoryEntry {
     name_len: u8,
     reserved: [u8; 3],
     size: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UserCapabilityInfo {
+    handle: u64,
+    rights: u32,
+    object_type: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UserCapabilityTransfer {
+    target_pid: u64,
+    rights: u32,
+    reserved: u32,
 }
 static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
@@ -3666,6 +3686,180 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         return f;
     }
+    if n == SYS_CAP_ENUM {
+        if !from_user || a0 > nebula_core::handles::MAX_HANDLES as u64 {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let pid = process_id(slot);
+        let next = locked(|| handle_table().owned_from(pid, a0 as usize));
+        let Some((handle_slot, entry)) = next else {
+            fr.set_ret(0);
+            return f;
+        };
+        let object_type = match entry.object_type {
+            ObjectType::Channel => 1,
+            ObjectType::Event => 2,
+            ObjectType::File => 3,
+            ObjectType::Device => 4,
+            ObjectType::Process => 5,
+        };
+        let info = UserCapabilityInfo {
+            handle: entry.handle,
+            rights: u32::from(entry.rights),
+            object_type,
+        };
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (&info as *const UserCapabilityInfo).cast::<u8>(),
+                core::mem::size_of::<UserCapabilityInfo>(),
+            )
+        };
+        fr.set_ret(
+            if copy_to_user(slot, a1, bytes, &writable_user_ranges(slot)) {
+                (handle_slot + 1) as u64
+            } else {
+                ERR
+            },
+        );
+        return f;
+    }
+    if n == SYS_CAP_INFO {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let pid = process_id(slot);
+        let entry = locked(|| handle_table().lookup(pid, a0));
+        let Ok(entry) = entry else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        let object_type = match entry.object_type {
+            ObjectType::Channel => 1,
+            ObjectType::Event => 2,
+            ObjectType::File => 3,
+            ObjectType::Device => 4,
+            ObjectType::Process => 5,
+        };
+        let info = UserCapabilityInfo {
+            handle: entry.handle,
+            rights: u32::from(entry.rights),
+            object_type,
+        };
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (&info as *const UserCapabilityInfo).cast::<u8>(),
+                core::mem::size_of::<UserCapabilityInfo>(),
+            )
+        };
+        fr.set_ret(
+            if copy_to_user(slot, a1, bytes, &writable_user_ranges(slot)) {
+                0
+            } else {
+                ERR
+            },
+        );
+        return f;
+    }
+    if n == SYS_CAP_CLOSE {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let pid = process_id(slot);
+        let entry = locked(|| handle_table().lookup(pid, a0));
+        let Ok(entry) = entry else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        if entry.object_type == ObjectType::File {
+            // File object IDs encode the owning scheduler slot and local VFS descriptor.
+            // Closing the capability must also release the descriptor, not strand it.
+            let local = entry.object_id.checked_sub(1).map(|value| value as usize);
+            let Some(local) = local else {
+                fr.set_ret(ERR);
+                return f;
+            };
+            let owner_slot = local / nebula_core::fs::vfs::MAX_OPEN;
+            let fd = nebula_core::fs::vfs::FIRST_FD + local % nebula_core::fs::vfs::MAX_OPEN;
+            if owner_slot != slot {
+                fr.set_ret(ERR);
+                return f;
+            }
+            let closed = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
+            revoke_file_capability(slot, fd);
+            fr.set_ret(if matches!(closed, Some(Ok(()))) {
+                0
+            } else {
+                ERR
+            });
+        } else {
+            let revoked = locked(|| handle_table().revoke(pid, a0));
+            fr.set_ret(if revoked.is_ok() { 0 } else { ERR });
+        }
+        return f;
+    }
+    if n == SYS_CAP_TRANSFER {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let readable = readable_user_ranges(slot);
+        let mut request = UserCapabilityTransfer {
+            target_pid: 0,
+            rights: 0,
+            reserved: 0,
+        };
+        let request_bytes = unsafe {
+            core::slice::from_raw_parts_mut(
+                (&mut request as *mut UserCapabilityTransfer).cast::<u8>(),
+                core::mem::size_of::<UserCapabilityTransfer>(),
+            )
+        };
+        if !copy_from_user(slot, a1, request_bytes, &readable)
+            || request.target_pid == 0
+            || request.rights == 0
+            || request.rights > u16::MAX as u32
+            || request.reserved != 0
+        {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let sender_pid = process_id(slot);
+        let permitted_target = locked(|| unsafe {
+            (1..MAX_THREADS).any(|target| {
+                PROCESS_IDS[target] == request.target_pid
+                    && (PARENT_IDS[target] == sender_pid || PARENT_IDS[slot] == request.target_pid)
+                    && matches!(
+                        sched().threads[target].state,
+                        ThreadState::Ready
+                            | ThreadState::Running
+                            | ThreadState::Sleeping(_)
+                            | ThreadState::Blocked
+                    )
+            })
+        });
+        if !permitted_target {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let transferred = locked(|| {
+            handle_table().transfer(
+                sender_pid,
+                request.target_pid,
+                a0,
+                request.rights as nebula_core::handles::Rights,
+            )
+        });
+        fr.set_ret(transferred.unwrap_or(ERR));
+        return f;
+    }
+
     if n == SYS_SEND {
         if !from_user {
             fr.set_ret(ERR);

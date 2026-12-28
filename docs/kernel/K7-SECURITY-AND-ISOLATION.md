@@ -2,8 +2,9 @@
 
 ## Baseline reviewed
 
-K7 hardening is built on the merged K6 storage baseline:
-`420bbb21a1bc75d084bb96d44b2a3e600f36d07f`.
+K7 hardening was originally built on the merged K6 storage baseline:
+`420bbb21a1bc75d084bb96d44b2a3e600f36d07f`. The consolidated K7
+implementation branch starts from merged main `dd57b1197188ab599e834a1bb71cf028cad5c922`.
 
 ## Enforced mechanisms
 
@@ -16,10 +17,14 @@ K7 hardening is built on the merged K6 storage baseline:
 - The device registry rejects overlapping MMIO/IRQ claims and now authorizes MMIO subranges and IRQ identities only for the owning device while it is probing or active.
 - The VirtIO block driver registers its queue, request header, data bounce buffer, and status byte in a bounded software DMA domain. Every descriptor buffer is checked for device ownership, bounds, and transfer direction before queue submission. User memory is never submitted to DMA.
 - IPC now also uses non-transferable, owner-bound channel capabilities: each process has read authority over its inbox, and only its parent/children receive the corresponding write endpoint. Send and receive validate rights before queue access; exit and failed-spawn rollback revoke endpoints. The existing parent/child liveness rule remains an additional policy check. Messages are copied through kernel-owned bounded buffers and are not direct user-memory DMA.
+- ABI v1 now exposes bounded capability enumeration, owner-checked inspection, revocation, and attenuating transfer to a live direct parent/child. Kernel policy remains the only source of grants; there is no user-controlled object creation or implicit authority inheritance. Closing a file capability also releases its VFS descriptor.
+- `drivers::sandbox::DriverSandbox` binds a process to one active device and mediates its claimed MMIO subranges, IRQ identity, and generation-tagged direction-checked DMA descriptor mappings. Detach revokes mappings and invalidates the assignment.
 
 ## Qualification added or retained
 
-- Existing handle-table tests cover owner, rights, transfer attenuation, revocation, and stale generations.
+- Existing handle-table tests cover owner, rights, transfer attenuation, revocation, and stale generations; new tests cover owner-scoped enumeration and lookup.
+- The live Zig init path enumerates and inspects its device grant, then closes a file capability and verifies the VFS descriptor is unusable.
+- New driver-sandbox tests cover active-device attachment, unique process/device assignment, MMIO/IRQ bounds, DMA direction and bounds, wrong-process rejection, detach cleanup, and stale generations.
 - New DMA-domain tests cover bounds, direction, device ownership, overlap, overflow, stale mappings, and device-wide revocation.
 - New driver-registry tests cover MMIO subrange and IRQ authorization.
 - New adversarial user-range tests exercise overflow and out-of-range rejection.
@@ -27,6 +32,6 @@ K7 hardening is built on the merged K6 storage baseline:
 
 ## Explicit platform limits
 
-The QEMU virt baseline does not expose an IOMMU to this kernel, so the software DMA domain is a descriptor-construction guard, not hardware-enforced bus-master isolation. The current driver framework also runs drivers as trusted kernel code; it does not provide a separate user-mode driver sandbox or per-driver address spaces. Interrupt claims are validated by the registry, but the current VirtIO block transport remains polling-based and does not request its IRQ. These limitations are not represented as completed hardware isolation.
+The QEMU virt baseline does not expose a configured IOMMU path to this kernel, so both the VirtIO software DMA domain and the new driver sandbox are descriptor/resource mediation guards, not hardware-enforced bus-master isolation. The sandbox policy is not yet connected to a complete user-mode driver launch, MMIO proxy syscall, interrupt-delivery, and device-recovery runtime. The current VirtIO block transport remains polling-based and does not request its IRQ. These limitations are not represented as completed hardware isolation.
 
-No production security certification or independent security review is claimed. K7 remains partially qualified until a supported IOMMU-backed DMA isolation path and an isolated driver execution model are implemented and validated on a platform that provides those facilities.
+No production security certification, independent security review, comprehensive fuzz campaign, or full fault-injection campaign is claimed. K7 remains partially qualified until a supported IOMMU-backed DMA isolation path and an actual isolated driver execution model are implemented and validated on a platform that provides those facilities.

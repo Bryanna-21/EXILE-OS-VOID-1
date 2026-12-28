@@ -69,9 +69,63 @@ fn fileSyscallSelfTest() bool {
             if (matches) found = true;
         }
     }
-    syscall.close(directory) catch return fileTestFailure("close-directory");
     if (!found) return fileTestFailure("directory-entry-not-found");
+
+    var cursor: usize = 0;
+    var directory_capability: ?u64 = null;
+    while (true) {
+        var capability: abi.CapabilityInfo = undefined;
+        const next = syscall.capabilityNext(cursor, &capability) catch {
+            return fileTestFailure("cap-enumerate-file");
+        };
+        const next_cursor = next orelse break;
+        if (next_cursor <= cursor or next_cursor > 64) {
+            return fileTestFailure("cap-enumerate-cursor");
+        }
+        cursor = next_cursor;
+        if (capability.object_type == abi.CAP_OBJECT_FILE) {
+            directory_capability = capability.handle;
+            break;
+        }
+    }
+    const directory_handle = directory_capability orelse {
+        return fileTestFailure("cap-file-not-found");
+    };
+    syscall.capabilityClose(directory_handle) catch {
+        return fileTestFailure("cap-close-file");
+    };
+    if (syscall.readDir(directory, &entry)) |_| {
+        return fileTestFailure("cap-close-not-revoked");
+    } else |_| {}
+
     return true;
+}
+
+fn capabilitySelfTest() bool {
+    var cursor: usize = 0;
+    var device_seen = false;
+    while (true) {
+        var listed: abi.CapabilityInfo = undefined;
+        const next = syscall.capabilityNext(cursor, &listed) catch return false;
+        const next_cursor = next orelse break;
+        if (next_cursor <= cursor or next_cursor > 64) return false;
+        cursor = next_cursor;
+
+        var inspected: abi.CapabilityInfo = undefined;
+        syscall.capabilityInfo(listed.handle, &inspected) catch return false;
+        if (inspected.handle != listed.handle or
+            inspected.rights != listed.rights or
+            inspected.object_type != listed.object_type)
+        {
+            return false;
+        }
+        if (listed.object_type == abi.CAP_OBJECT_DEVICE) {
+            const required = abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE;
+            if ((listed.rights & required) != required) return false;
+            device_seen = true;
+        }
+    }
+    return device_seen;
 }
 
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
@@ -97,6 +151,11 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: file syscalls PASS\\n") catch {};
     } else {
         _ = syscall.write("NEBULA-INIT: file syscalls FAIL\\n") catch {};
+    }
+    if (capabilitySelfTest()) {
+        _ = syscall.write("NEBULA-INIT: capability API PASS\\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: capability API FAIL\\n") catch {};
     }
     syscall.exit(0);
 }

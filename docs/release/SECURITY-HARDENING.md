@@ -21,3 +21,18 @@
 - Guard pages, stack canaries, broad fuzzing, fault-injection campaigns and independent review.
 
 These controls are an engineering baseline, not a security certification.
+
+
+## K7 capability and driver policy additions
+
+The current K7 consolidation branch adds owner-scoped capability enumeration,
+inspection, close/revocation, and rights-attenuating transfer restricted to
+live direct parent/child processes. It also adds a process-bound software
+driver sandbox policy for active-device MMIO/IRQ claims and DMA descriptor
+range/direction checks.
+
+These additions are software authorization boundaries only. The QEMU virt
+baseline does not provide the configured IOMMU path required for
+hardware-enforced DMA isolation, and the software sandbox is not yet a complete
+user-mode driver execution runtime. Neither is represented as hardware
+isolation or security certification.

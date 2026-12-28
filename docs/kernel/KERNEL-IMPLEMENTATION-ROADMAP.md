@@ -43,7 +43,7 @@ See K4-MULTITASKING.md.
 
 ## K5 — Syscall ABI and kernel services (partially implemented)
 
-ABI v1 exposes process spawn/wait, bounded blocking parent/child IPC, PID, one-page data mapping, block sector read/write and file open/read/write/seek/close/directory-read operations. User buffers receive page-by-page permission checks and bounded kernel-buffer copy-in/copy-out; K7 adds narrow architecture-specific user-copy fault recovery and process-owned block/file/IPC rights enforcement. A general userspace capability/handle syscall family, arbitrary service channels and a complete Zig ABI contract remain outstanding.
+ABI v1 exposes process spawn/wait, bounded blocking parent/child IPC, PID, one-page data mapping, block sector read/write and file open/read/write/seek/close/directory-read operations. User buffers receive page-by-page permission checks and bounded kernel-buffer copy-in/copy-out; K7 adds narrow architecture-specific user-copy fault recovery and process-owned block/file/IPC rights enforcement. K7 adds capability enumeration, inspection, close and restricted transfer syscalls to ABI v1; arbitrary userspace object creation/grant, arbitrary service channels and a complete Zig ABI contract remain outstanding.
 
 See K5-SYSCALL-AND-KERNEL-ABI.md.
 
@@ -55,7 +55,7 @@ See K6-DRIVER-FRAMEWORK.md.
 
 ## K7 — Security and isolation (partially implemented)
 
-ELF W^X checks, page-kind permissions, private address spaces and stack guards, owner-bound frame leases, generational handles, and architecture-specific recoverable user-copy fixups are present. The K7 hardening branch adds process-owned file and parent/child IPC channel capabilities, MMIO/IRQ resource authorization in the driver registry, a bounded software DMA descriptor domain for the VirtIO block queue, and adversarial range/DMA/handle tests. The software DMA domain constrains descriptors but is not a hardware IOMMU. The current QEMU virt platform has no IOMMU path, and drivers still execute as trusted kernel code rather than isolated user-mode services. Systematic fuzzing, fault-injection campaigns and independent security review remain outstanding; K7 is not considered fully qualified.
+ELF W^X checks, page-kind permissions, private address spaces and stack guards, owner-bound frame leases, generational handles, and architecture-specific recoverable user-copy fixups are present. The K7 hardening branch adds process-owned file and parent/child IPC channel capabilities, capability enumeration/inspection/close/restricted-transfer syscalls, MMIO/IRQ resource authorization, a process-bound software driver sandbox policy, and direction-checked DMA descriptor mappings. These software controls are host-tested, but they do not replace a hardware IOMMU. The current QEMU virt platform has no configured IOMMU path, and the sandbox policy is not yet a complete isolated user-mode driver runtime. Comprehensive fuzzing, fault-injection campaigns and independent security review remain outstanding; K7 is not considered fully qualified.
 
 See K7-SECURITY-AND-ISOLATION.md.
 
@@ -63,7 +63,7 @@ See K7-SECURITY-AND-ISOLATION.md.
 
 K8 now exercises real user-mode file syscalls on retained NebulaFS v1 and FAT32 disk images. Each format is tested through an AArch64 first boot, AArch64 reboot, ARMv7-A cross-architecture mount, and ARMv7-A reboot; every later boot verifies the exact file payload rather than rewriting it. QEMU disk images and per-boot serial logs are retained as CI artifacts. The kernel self-test also repeats 16 parent/child IPC process lifecycles and checks frame reclamation. The existing 15-configuration QEMU acceptance matrix remains required.
 
-Operational network TX/RX, GPU presentation, input delivery, kernel-backed service supervision, a complete general capability syscall family, comprehensive stress/fault-injection, device recovery, physical-device qualification and release qualification remain outstanding. K8 is not complete and no production-readiness claim is made.
+Operational network TX/RX, GPU presentation, input delivery, kernel-backed service supervision, arbitrary userspace object creation/grant, comprehensive stress/fault-injection, device recovery, physical-device qualification and release qualification remain outstanding. K8 is not complete and no production-readiness claim is made.
 
 See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 
