@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
 **Verified K8-integrated main base:** `f64b008b38ad97d4c1a1c0cd4072d190293360d2`  
-**Current K8 continuation branch:** `kernel/k8-network-packet-io-2026-12-28`
+**Current K8 continuation branch:** `kernel/k8-udp-dns-transport-2026-12-28`
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -63,9 +63,9 @@ See K7-SECURITY-AND-ISOLATION.md.
 
 K8 validates user-mode file syscalls on retained NebulaFS v1 and FAT32 disk images through AArch64 first boot, AArch64 reboot, ARMv7-A cross-architecture mount, and ARMv7-A reboot. QEMU artifacts retain test volumes and per-boot serial logs. Kernel self-test repeats 16 parent/child IPC process lifecycles and checks frame reclamation; the 15-configuration QEMU acceptance matrix remains required.
 
-The QEMU VirtIO network path now performs DHCP discovery and hands a validated lease to Zig init. This continuation adds process-capability-checked ABI v1 Ethernet frame send/receive (syscalls 28/29), bounded kernel copy-in/copy-out and RX descriptor recycling. Zig init sends an ARP request for the configured gateway and validates the reply against its local MAC/IP. Both AArch64 and ARMv7-A boots must emit an explicit packet TX/RX PASS marker. This is raw packet I/O, not sockets or a complete TCP/IP stack.
+The QEMU VirtIO network path now performs DHCP discovery and hands a validated lease to Zig init. This continuation adds process-capability-checked ABI v1 Ethernet frame send/receive (syscalls 28/29), bounded kernel copy-in/copy-out and RX descriptor recycling. Zig init sends an ARP request for the configured gateway and validates the reply against its local MAC/IP. Both AArch64 and ARMv7-A boots must emit an explicit packet TX/RX PASS marker. This is raw packet I/O plus a bounded single-transaction UDP/DNS path, not a general socket API or complete TCP/IP stack.
 
-VirtIO GPU 2D scanout and input event delivery are QEMU-tested. The software compositor remains disconnected from the kernel GPU framebuffer and there is no user display syscall. The service supervisor component is host-tested but not registered as the boot-time service manager. The generation-safe recovery policy is host-tested but concrete VirtIO transport reset and queue rebuild are not wired. General sockets/TCP/UDP, DNS query transport, complete input handling, broader stress/fault-injection, physical-device qualification and release qualification remain outstanding. K8 remains partial; no production-readiness claim is made.
+VirtIO GPU 2D scanout and input event delivery are QEMU-tested. The software compositor remains disconnected from the kernel GPU framebuffer and there is no user display syscall. The service supervisor component is host-tested but not registered as the boot-time service manager. The generation-safe recovery policy is host-tested but concrete VirtIO transport reset and queue rebuild are not wired. General socket management, TCP transport, concurrent UDP delivery, DNS caching/retries, complete input handling, broader stress/fault-injection, physical-device qualification and release qualification remain outstanding. K8 remains partial; no production-readiness claim is made.
 
 See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 ## CI and branch policy
