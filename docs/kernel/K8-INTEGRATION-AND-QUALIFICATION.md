@@ -22,7 +22,7 @@ The sequence runs independently for NebulaFS v1 and FAT32. Every persistence boo
 
 The kernel now binds the QEMU VirtIO-MMIO v1 network device through the driver registry. It negotiates the MAC feature, provisions bounded polling RX queue 0 and TX queue 1, and uses kernel-owned packet buffers with direction-checked software DMA mappings. A DHCPDISCOVER is transmitted and a matching DHCP OFFER is required before the device is marked active. Host tests validate the bounded DHCP packet builder/parser, and the ARM/QEMU workflow requires the `virtio-net: DHCP discover/offer PASS` marker on both supported architectures.
 
-This is transport-level qualification only. It does not provide general userspace networking, sockets, TCP/UDP service integration, a network syscall/IPC contract, Wi-Fi, or physical NIC support. The Zig network modules are not yet connected to this kernel backend. The software DMA domain is not an IOMMU.
+The DHCP OFFER is now parsed into a fixed-layout lease (IPv4 address, prefix, gateway, DNS and MAC). The kernel grants embedded init a read-only network-configuration capability and exposes the lease through additive ABI v1 syscall 26. Zig init registers `eth0`, applies the lease to the userspace interface registry, installs the default route and DNS server, and requires the `NEBULA-INIT: network config PASS` marker on QEMU. This validates configuration handoff, not general packet I/O. It does not provide sockets, TCP/UDP transport, arbitrary user packet buffers, Wi-Fi, or physical NIC support. The software DMA domain is not an IOMMU.
 
 ## Runtime stress
 
