@@ -36,8 +36,8 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | VirtIO network TX/RX | QEMU virt | Device discovery only | Not implemented |
 | VirtIO GPU presentation | QEMU virt | Device discovery; Zig graphics model host-tested | Not hardware integrated |
 | VirtIO input delivery | AArch64/ARMv7-A QEMU virt | QEMU monitor injects KEY_A; kernel syscall 27 copies the validated event to init; Zig input service accepts and consumes it; boot requires explicit PASS marker | Hardware-backed QEMU path; bounded polling only |
-| Kernel-backed service supervision | QEMU virt | Zig service dependency/restart state machine only | Not integrated |
-| Physical-device qualification | ARM SoCs/phones | No physical-device test evidence | Not qualified |
+| Kernel-backed service supervision | Host tests + ABI v1 backend | Bounded supervisor calls spawn/wait, tracks child PIDs and applies restart policy with fake-backend tests | Software component implemented; boot service table and live QEMU restart not qualified |
+| Device recovery policy | Host | Generation-safe quiesce/reset/retry state machine; stale-generation, backoff, fatal and retry-exhaustion tests | Policy implemented; concrete driver reset/queue rebuild not wired |\n| Window compositor | Host | Bounded window composition, display backend callback, topmost hit-test/focus and hidden-window tests | Software component implemented; no kernel GPU framebuffer/user display syscall |\n| Physical-device qualification | ARM SoCs/phones | No physical-device test evidence | Not qualified |
 | Full K8 qualification | QEMU/physical devices | End-to-end gaps remain | Not complete |
 
 ## CI evidence
