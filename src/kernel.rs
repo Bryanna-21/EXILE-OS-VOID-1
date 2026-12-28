@@ -1396,9 +1396,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     }
     kprintln!("kernel heap: 256 KiB initialized from managed frames (single-CPU serialized)");
     if let Some((gpu_base, gpu_size, gpu_handle)) = gpu_device {
-        if let Some(framebuffer_address) = with_frames(|pool| {
-            pool.alloc_contig(crate::virtio_gpu::FRAMEBUFFER_FRAMES)
-        }) {
+        if let Some(framebuffer_address) =
+            with_frames(|pool| pool.alloc_contig(crate::virtio_gpu::FRAMEBUFFER_FRAMES))
+        {
             match crate::virtio_gpu::initialize(gpu_base, gpu_size, framebuffer_address) {
                 Ok((width, height)) => {
                     if driver_registry().activate(gpu_handle).is_err()
