@@ -122,6 +122,7 @@ if [[ -f "dist/$arch/zig-init-embedded" ]]; then
     grep -q "NEBULA-INIT: DNS UDP transport PASS" "$log"
   fi
   grep -q "NEBULA-INIT: VirtIO input event PASS" "$log"
+  grep -q "NEBULA-INIT: compositor GPU presentation PASS" "$log"
   grep -q "NEBULA-INIT: supervised services PASS" "$log"
   if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: file syscalls PASS" "$log"
