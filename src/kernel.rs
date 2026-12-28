@@ -388,6 +388,11 @@ fn driver_registry() -> &'static mut DriverRegistry {
     unsafe { &mut *(&raw mut DRIVER_REGISTRY) }
 }
 
+fn network_recovery() -> &'static mut RecoveryController<1> {
+    // SAFETY: all controller transitions are serialized by the kernel lock.
+    unsafe { &mut *(&raw mut NETWORK_RECOVERY) }
+}
+
 fn irq_table() -> &'static mut InterruptTable {
     // SAFETY: registration is IRQ-serialized; dispatch runs with IRQs masked.
     unsafe { &mut *(&raw mut IRQ_TABLE) }
@@ -499,7 +504,7 @@ pub fn monotonic_ns() -> u64 {
 fn recover_network_after_timeout() -> bool {
     let now = monotonic_ns();
     let started = locked(|| unsafe {
-        NETWORK_RECOVERY.begin_fault(NETWORK_RECOVERY_KEY, FaultClass::Timeout, now, 0)
+        network_recovery().begin_fault(NETWORK_RECOVERY_KEY, FaultClass::Timeout, now, 0)
     });
     if started != Ok(RecoveryState::Quiescing) {
         return false;
@@ -509,22 +514,22 @@ fn recover_network_after_timeout() -> bool {
     for attempt in 0..2 {
         let quiesce = locked(crate::virtio_net::quiesce_for_recovery);
         if quiesce.is_err() {
-            let _ = locked(|| unsafe { NETWORK_RECOVERY.fail(NETWORK_RECOVERY_KEY) });
+            let _ = locked(|| network_recovery().fail(NETWORK_RECOVERY_KEY) });
             return false;
         }
         if attempt == 0
-            && locked(|| unsafe { NETWORK_RECOVERY.mark_quiesced(NETWORK_RECOVERY_KEY) }).is_err()
+            && locked(|| network_recovery().mark_quiesced(NETWORK_RECOVERY_KEY)).is_err()
         {
             return false;
         }
         let now = monotonic_ns();
-        if locked(|| unsafe { NETWORK_RECOVERY.begin_reset(NETWORK_RECOVERY_KEY, now) }).is_err() {
+        if locked(|| network_recovery().begin_reset(NETWORK_RECOVERY_KEY, now)).is_err() {
             return false;
         }
         let reset = locked(crate::virtio_net::reinitialize_after_recovery);
         let now = monotonic_ns();
         let state = locked(|| unsafe {
-            NETWORK_RECOVERY.finish_reset(NETWORK_RECOVERY_KEY, reset.is_ok(), now, 0)
+            network_recovery().finish_reset(NETWORK_RECOVERY_KEY, reset.is_ok(), now, 0)
         });
         match state {
             Ok(RecoveryState::Active) => return true,
@@ -1313,7 +1318,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                     fatal("VirtIO network driver activation transition failed");
                                 }
                                 if locked(|| unsafe {
-                                    NETWORK_RECOVERY.register(NETWORK_RECOVERY_KEY, 2)
+                                    network_recovery().register(NETWORK_RECOVERY_KEY, 2)
                                 }).is_err() {
                                     fatal("VirtIO network recovery registration failed");
                                 }
