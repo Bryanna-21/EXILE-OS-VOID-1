@@ -1,5 +1,5 @@
 const network = @import("../network/service.zig");
-const types = @import("../network/types.zig");
+const types = network.types;
 pub const Error = network.Error;
 pub const Manager = struct {
     service: *network.Manager,
