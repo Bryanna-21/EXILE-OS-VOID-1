@@ -28,13 +28,7 @@ pub fn build(b: *std.Build) void {
         .target = user_target,
         .optimize = optimize,
     });
-    const network_types_module = b.createModule(.{
-        .root_source_file = b.path("zig/network/types.zig"),
-        .target = user_target,
-        .optimize = optimize,
-    });
     userspace.root_module.addImport("network_service", network_service_module);
-    userspace.root_module.addImport("network_types", network_types_module);
     userspace.entry = .{ .symbol_name = "_start" };
     userspace.setLinkerScript(b.path(if (std.mem.eql(u8, user_arch_name, "aarch64")) "linker-user-a64.ld" else "linker-user-a32.ld"));
     userspace.root_module.strip = false;
