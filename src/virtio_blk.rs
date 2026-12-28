@@ -172,7 +172,8 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
         return Err(BlockError::UnsupportedVersion);
     }
 
-    crate::virtio::reset_transport(base as u64, window_size, 2)\n        .map_err(|_| BlockError::BadTransport)?;
+    crate::virtio::reset_transport(base as u64, window_size, 2)
+        .map_err(|_| BlockError::BadTransport)?;
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
