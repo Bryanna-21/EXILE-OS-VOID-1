@@ -1,7 +1,7 @@
 const syscall = @import("syscall.zig");
 const abi = @import("abi.zig");
-const network_service = @import("../network/service.zig");
-const network_types = @import("../network/types.zig");
+const network_service = @import("network_service");
+const network_types = @import("network_types");
 
 fn isZeroAddress(address: [4]u8) bool {
     for (address) |octet| {
