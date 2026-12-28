@@ -24,21 +24,27 @@ The kernel now binds the QEMU VirtIO-MMIO v1 network device through the driver r
 
 The DHCP OFFER is now parsed into a fixed-layout lease (IPv4 address, prefix, gateway, DNS and MAC). The kernel grants embedded init a read-only network-configuration capability and exposes the lease through additive ABI v1 syscall 26. Zig init registers `eth0`, applies the lease to the userspace interface registry, installs the default route and DNS server, and requires the `NEBULA-INIT: network config PASS` marker on QEMU. This validates configuration handoff, not general packet I/O. It does not provide sockets, TCP/UDP transport, arbitrary user packet buffers, Wi-Fi, or physical NIC support. The software DMA domain is not an IOMMU.
 
+## VirtIO GPU 2D presentation qualification
+
+The QEMU VirtIO-MMIO GPU is now bound through the driver registry. The kernel negotiates the legacy MMIO transport, validates the display mode, creates a bounded 2D resource, attaches a kernel-owned DMA-authorized backing buffer, assigns scanout 0, transfers the framebuffer and flushes the updated rectangle. A deterministic color-bar test pattern is presented during boot. The QEMU boot script requires the `virtio-gpu: 2D presentation PASS` marker on both AArch64 and ARMv7-A.
+
+This is hardware-backed QEMU scanout qualification, not yet a userspace display API or a window compositor. The framebuffer remains kernel-owned; userspace cannot submit pixels or control modes. Physical display panels, hotplug, cursor plane, accelerated 3D, multiple displays, power management and recovery remain unqualified.
+
 ## Runtime stress
 
 The kernel self-test now repeats 16 parent/child IPC process lifecycles and checks that the free-frame count returns to its pre-test value. Existing 100-thread churn, user-copy fault containment, process isolation and QEMU acceptance checks remain enabled.
 
 ## Remaining K8 qualification gaps
 
-- VirtIO-MMIO v1 now has bounded polling RX/TX queues, direction-checked kernel DMA buffers, and a QEMU DHCPDISCOVER/OFFER round trip on AArch64 and ARMv7-A. This qualifies the transport path only; the kernel has no general socket/IP service ABI, and the Zig network modules are not yet connected to the device backend.
-- VirtIO GPU presentation and input event delivery are not connected to live kernel device drivers. Zig graphics/input components currently have host-side service tests, not hardware-backed QEMU delivery.
+- VirtIO-MMIO v1 has bounded polling RX/TX queues, direction-checked kernel DMA buffers, and a QEMU DHCPDISCOVER/OFFER round trip on AArch64 and ARMv7-A. The validated lease reaches the Zig network interface registry through a read-only capability, but packet send/receive, sockets and TCP/UDP integration remain outstanding.
+- VirtIO GPU 2D presentation now runs through a live QEMU kernel driver with a DMA-authorized framebuffer and required boot marker. A userspace display submission API, compositor/window service integration and physical display qualification remain outstanding. VirtIO input event delivery is still discovery-only; Zig input service tests do not prove hardware-backed delivery.
 - The Zig service manager is a bounded dependency/restart state machine, not yet a kernel-backed process supervisor with service launch, monitoring and restart.
 - The ABI has working process, IPC, block and file operations plus capability enumeration, inspection, close and restricted parent/child transfer. Kernel-controlled object creation/grant remains intentional; arbitrary userspace object creation and unrestricted service-channel creation are not exposed.
 - The 16-cycle IPC stress is a bounded regression, not a comprehensive long-duration, multi-process or adversarial stress campaign. Device reset/recovery and systematic fault injection remain incomplete.
 - Physical-device/SoC qualification, power management, real radios, display/input hardware, and independent security review remain outside the QEMU evidence.
 - K7's software DMA guard is not an IOMMU; drivers remain trusted kernel code. SMP remains disabled.
 
-**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests and VirtIO network DHCP TX/RX are now covered by repeatable QEMU qualification. GPU presentation, input delivery, kernel-backed service supervision, broader stress/fault injection, recovery and physical-device qualification remain outstanding. No production-ready claim is made.
+**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests, VirtIO network DHCP TX/RX plus userspace lease configuration, and kernel-owned VirtIO GPU 2D presentation are now covered by repeatable QEMU qualification. GPU presentation, input delivery, kernel-backed service supervision, broader stress/fault injection, recovery and physical-device qualification remain outstanding. No production-ready claim is made.
 
 ## CI evidence
 
