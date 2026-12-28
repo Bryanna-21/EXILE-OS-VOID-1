@@ -1,5 +1,4 @@
 test {
-    _ = @import("types.zig");
     _ = @import("checksum.zig");
     _ = @import("ethernet.zig");
     _ = @import("arp.zig");
