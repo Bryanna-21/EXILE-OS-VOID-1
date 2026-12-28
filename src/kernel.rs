@@ -531,9 +531,8 @@ fn recover_network_after_timeout() -> bool {
         }
         let reset = locked(crate::virtio_net::reinitialize_after_recovery);
         let now = monotonic_ns();
-        let state = locked(|| {
-            network_recovery().finish_reset(NETWORK_RECOVERY_KEY, reset.is_ok(), now, 0)
-        });
+        let state =
+            locked(|| network_recovery().finish_reset(NETWORK_RECOVERY_KEY, reset.is_ok(), now, 0));
         match state {
             Ok(RecoveryState::Active) => return true,
             Ok(RecoveryState::ResetPending) => continue,
@@ -1320,7 +1319,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                 {
                                     fatal("VirtIO network driver activation transition failed");
                                 }
-                                if locked(|| network_recovery().register(NETWORK_RECOVERY_KEY, 2)).is_err() {
+                                if locked(|| network_recovery().register(NETWORK_RECOVERY_KEY, 2))
+                                    .is_err()
+                                {
                                     fatal("VirtIO network recovery registration failed");
                                 }
                                 kprintln!(
