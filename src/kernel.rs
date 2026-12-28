@@ -718,22 +718,29 @@ fn map_managed_user_page_locked(
     })
 }
 
-/// Create a managed process root and map its private one-page user stack.
+/// Create a managed process root and map its private four-page user stack.
 /// The page immediately below the stack remains an unmapped guard.
 fn initialize_user_stack_locked(slot: usize, owner: u64) -> Option<u64> {
+    const USER_STACK_PAGES: u64 = 4;
     let (base, top) = arch::user_stack(slot);
-    if !base.is_multiple_of(PAGE) || top.checked_sub(base) != Some(PAGE) {
+    if !base.is_multiple_of(PAGE)
+        || top.checked_sub(base) != Some(USER_STACK_PAGES * PAGE)
+    {
         return None;
     }
     create_user_address_space_locked(slot, owner).ok()?;
-    let lease = frames().alloc_owned(owner)?;
-    // SAFETY: this lease uniquely owns the stack page before it is installed.
-    unsafe { core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize) };
-    if map_managed_user_page_locked(slot, base, lease, Kind::UserData).is_err() {
-        if frames().release_lease(owner, lease).is_err() {
-            fatal("user stack frame rollback failed");
+    let mut virtual_address = base;
+    while virtual_address < top {
+        let lease = frames().alloc_owned(owner)?;
+        // SAFETY: this lease uniquely owns the stack page before it is installed.
+        unsafe { core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize) };
+        if map_managed_user_page_locked(slot, virtual_address, lease, Kind::UserData).is_err() {
+            if frames().release_lease(owner, lease).is_err() {
+                fatal("user stack frame rollback failed");
+            }
+            return None;
         }
-        return None;
+        virtual_address += PAGE;
     }
     Some(top)
 }
