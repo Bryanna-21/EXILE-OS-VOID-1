@@ -72,6 +72,12 @@ All four active legacy MMIO v1 driver initializers (block, network, GPU and inpu
 
 This is an initialization/reinitialization safety gate, not a claim of automatic runtime recovery. The bounded generation-safe recovery coordinator remains policy-only: timeout-triggered quiesce, queue teardown, transport reset, driver-specific queue reconstruction, and service notification are still not wired end to end. Reset timeout injection and physical-device behavior are not yet qualified.
 
+## Bounded VirtIO network TX-timeout recovery
+
+A failed userspace Ethernet send that reaches the driver's bounded TX completion timeout now enters the kernel recovery controller. The kernel quiesces the network transport through the checked status-zero handshake, revokes the old device DMA mappings only after reset acknowledgement, rebuilds the bounded RX/TX queues, and returns the controller to Active only after initialization succeeds. The controller permits at most two reset/reinitialization attempts for this fault episode and rejects stale or invalid state transitions.
+
+The timed-out Ethernet frame is never replayed: its completion is ambiguous, so the original syscall returns failure even if device recovery succeeds. Userspace may submit a new frame after recovery. The current implementation covers the single boot-discovered QEMU VirtIO network device and uses an immediate bounded retry; it does not yet implement asynchronous backoff scheduling, DHCP lease renewal, service restart notification, or recovery for block, GPU and input drivers. Fault-injection and QEMU timeout-triggered recovery qualification remain required before claiming end-to-end hardware recovery.
+
 ## Remaining K8 qualification gaps
 
 - ABI v1 now exposes bounded Ethernet frame send/receive through syscalls 28/29 to the init process's process-owned network read/write capability. QEMU init sends a gateway ARP request and validates the matching reply on both architectures. General socket management, TCP transport, concurrent UDP delivery, DNS caching/retries, DHCP renewal and physical NIC support remain outstanding.
