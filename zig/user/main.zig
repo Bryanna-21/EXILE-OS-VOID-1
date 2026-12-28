@@ -237,8 +237,8 @@ fn capabilitySelfTest() bool {
             }
         }
     }
-    // Network configuration and input events are separate read-only device grants.
-    return block_device_seen and read_only_device_count >= 2;
+    // Block and packet I/O are read/write grants; input remains read-only.
+    return writable_device_count >= 2 and read_only_device_count >= 1;
 }
 
 fn inputEventSelfTest() bool {
