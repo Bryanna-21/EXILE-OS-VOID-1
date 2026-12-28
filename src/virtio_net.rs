@@ -11,6 +11,7 @@ const RX_BUFFER_SIZE: usize = 2048;
 const TX_BUFFER_SIZE: usize = 2048;
 const VNET_HEADER_SIZE: usize = 10;
 const DESC_WRITE: u16 = 2;
+const AVAIL_NO_INTERRUPT: u16 = 1;
 const STATUS_ACKNOWLEDGE: u32 = 1;
 const STATUS_DRIVER: u32 = 2;
 const STATUS_DRIVER_OK: u32 = 4;
@@ -111,7 +112,7 @@ const fn empty_queue() -> LegacyQueue {
     LegacyQueue {
         descriptors: [Descriptor { address: 0, length: 0, flags: 0, next: 0 }; QUEUE_SIZE],
         available: AvailableRing {
-            flags: 0,
+            flags: AVAIL_NO_INTERRUPT,
             index: 0,
             ring: [0; QUEUE_SIZE],
             _used_event: 0,
@@ -423,6 +424,11 @@ fn receive_dhcp_offer(transaction_id: u32) -> Result<(), NetError> {
                 queue as u64,
                 core::mem::size_of::<LegacyQueue>(),
                 DmaAccess::DeviceWrite,
+            ) && dma_authorized(
+                DMA_RX_QUEUE,
+                queue as u64,
+                core::mem::size_of::<LegacyQueue>(),
+                DmaAccess::DeviceRead,
             ) && dma_authorized(
                 DMA_RX_BUFFERS,
                 addr_of!((*buffers)[id].0) as u64,
