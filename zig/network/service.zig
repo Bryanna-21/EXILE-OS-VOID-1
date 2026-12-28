@@ -9,10 +9,11 @@ fn isUsableAddress(address: types.IPv4) bool {
 }
 
 pub const Error = error{ InterfaceUnavailable, InvalidConfiguration, UnsupportedOperation };
+/// Fixed-capacity UDP endpoint API used by network services. Keep the table caller-owned.
+pub const UdpSocketTable = udp_sockets.Table;
 pub const Configuration = struct { address: types.IPv4, prefix: u8, gateway: ?types.IPv4 = null, dns: ?types.IPv4 = null };
 pub const Manager = struct {
-    /// Bounded userspace UDP endpoints; device I/O remains kernel-capability checked.
-    udp_sockets: udp_sockets.Table = .{},
+
     interfaces: types.Registry = .{},
     routes: types.RouteTable = .{},
     wireless: wifi.Manager = .{},
