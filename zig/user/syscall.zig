@@ -78,6 +78,17 @@ pub fn networkConfig(output: *abi.NetworkConfig) abi.Error!void {
     if (result != @as(u64, @intCast(@sizeOf(abi.NetworkConfig)))) return error.KernelRejected;
 }
 
+/// Submit one complete logical XRGB8888 frame; the kernel retains DMA and scanout ownership.
+pub fn gpuPresent(pixels: []const u32) abi.Error!void {
+    if (pixels.len != abi.GPU_FRAME_PIXELS) return error.InvalidLength;
+    const result = try abi.decode(invoke(
+        abi.SYS_GPU_PRESENT,
+        @intCast(@intFromPtr(pixels.ptr)),
+        abi.GPU_FRAME_BYTES,
+    ));
+    if (result != abi.GPU_FRAME_BYTES) return error.KernelRejected;
+}
+
 pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
     return abi.decode(invoke(abi.SYS_SPAWN, @intCast(entry), @intCast(arg)));
 }
