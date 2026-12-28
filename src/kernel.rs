@@ -3607,21 +3607,40 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let entry = usize::try_from(a0);
         let argument = usize::try_from(a1);
         match (entry, argument) {
-            (Ok(entry), Ok(argument)) => match spawn_embedded_entry(entry, argument) {
-                Some(pid) => {
-                    kprintln!(
-                        "process: parent slot {} spawned embedded child pid {:#x} entry {:#x}",
-                        parent,
-                        pid,
-                        entry
-                    );
-                    fr.set_ret(pid);
+            (Ok(entry), Ok(argument)) => {
+                let (user_lo, user_hi) = arch::user_text();
+                if (entry as u64) >= user_lo && (entry as u64) < user_hi {
+                    match spawn_user(entry, argument, 5) {
+                        Some(slot) => {
+                            let pid = process_id(slot);
+                            kprintln!(
+                                "process: parent slot {} spawned built-in child pid {:#x} entry {:#x}",
+                                parent,
+                                pid,
+                                entry
+                            );
+                            fr.set_ret(pid);
+                        }
+                        None => fr.set_ret(ERR),
+                    }
+                } else {
+                    match spawn_embedded_entry(entry, argument) {
+                        Some(pid) => {
+                            kprintln!(
+                                "process: parent slot {} spawned embedded child pid {:#x} entry {:#x}",
+                                parent,
+                                pid,
+                                entry
+                            );
+                            fr.set_ret(pid);
+                        }
+                        None => {
+                            kprintln!("process: rejected child entry {:#x}", a0);
+                            fr.set_ret(ERR);
+                        }
+                    }
                 }
-                None => {
-                    kprintln!("process: rejected embedded child entry {:#x}", a0);
-                    fr.set_ret(ERR);
-                }
-            },
+            }
             _ => fr.set_ret(ERR),
         }
         return f;
