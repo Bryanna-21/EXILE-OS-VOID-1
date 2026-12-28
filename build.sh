@@ -13,7 +13,7 @@ build() { # name target image
   if [[ "$1" == "aarch64" ]]; then user_arch=aarch64; else user_arch=armv7; fi
   init_elf="${NEBULA_INIT_ELF:-}"
   if [[ -z "$init_elf" ]] && command -v zig >/dev/null 2>&1; then
-    zig build userspace -Duser-arch="$user_arch" -Doptimize=ReleaseFast
+    zig build userspace -Duser-arch="$user_arch" -Doptimize=ReleaseSmall
     init_elf="$PWD/zig-out/bin/nebula-init-u1"
   fi
   if [[ -n "$init_elf" ]]; then

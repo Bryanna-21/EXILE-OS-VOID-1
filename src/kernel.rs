@@ -64,11 +64,13 @@ pub const SYS_CAP_ENUM: u64 = 22;
 pub const SYS_CAP_INFO: u64 = 23;
 pub const SYS_CAP_CLOSE: u64 = 24;
 pub const SYS_CAP_TRANSFER: u64 = 25;
+pub const SYS_NET_CONFIG: u64 = 26;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
 
 /// Stable kernel object identity for the QEMU VirtIO block device.
 const BLOCK_DEVICE_OBJECT_ID: u32 = 1;
+const NETWORK_DEVICE_OBJECT_ID: u32 = 2;
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
@@ -251,6 +253,19 @@ fn process_has_block_right(slot: usize, required: nebula_core::handles::Rights) 
         let pid = PROCESS_IDS[slot];
         handle_table()
             .authorize_object(pid, BLOCK_DEVICE_OBJECT_ID, ObjectType::Device, required)
+            .is_ok()
+    })
+}
+
+/// Check the embedded init's process-owned read grant before exposing DHCP lease data.
+fn process_has_network_right(slot: usize, required: nebula_core::handles::Rights) -> bool {
+    if slot == 0 || slot >= MAX_THREADS {
+        return false;
+    }
+    locked(|| unsafe {
+        let pid = PROCESS_IDS[slot];
+        handle_table()
+            .authorize_object(pid, NETWORK_DEVICE_OBJECT_ID, ObjectType::Device, required)
             .is_ok()
     })
 }
@@ -1157,7 +1172,23 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                     }
                     match crate::virtio_net::initialize(found.base, device.size) {
                         Ok(mac) => match crate::virtio_net::dhcp_smoke_test() {
-                            Ok(()) => {
+                            Ok(configuration) => {
+                                kprintln!(
+                                    "network: DHCP lease {}.{}.{}.{}/{} gateway {}.{}.{}.{} DNS {}.{}.{}.{}",
+                                    configuration.address[0],
+                                    configuration.address[1],
+                                    configuration.address[2],
+                                    configuration.address[3],
+                                    configuration.prefix,
+                                    configuration.gateway[0],
+                                    configuration.gateway[1],
+                                    configuration.gateway[2],
+                                    configuration.gateway[3],
+                                    configuration.dns[0],
+                                    configuration.dns[1],
+                                    configuration.dns[2],
+                                    configuration.dns[3]
+                                );
                                 if driver_registry().activate(handle).is_err()
                                     || driver_registry().snapshot(handle).map(|d| d.state)
                                         != Ok(DeviceState::Active)
@@ -2890,8 +2921,19 @@ pub fn spawn_embedded_init() -> Option<u64> {
     if grant.is_err() {
         fatal("could not grant embedded init its block-device capability");
     }
+    let network_grant = locked(|| {
+        handle_table().insert(
+            pid,
+            NETWORK_DEVICE_OBJECT_ID,
+            ObjectType::Device,
+            RIGHT_READ,
+        )
+    });
+    if network_grant.is_err() {
+        fatal("could not grant embedded init its network-configuration capability");
+    }
     kprintln!(
-        "capability: granted block read/write to init pid={:#x}",
+        "capability: granted block read/write and network-config read to init pid={:#x}",
         pid
     );
     Some(pid)
@@ -3541,6 +3583,39 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let written = locked(|| crate::virtio_blk::write_sector(a0, &sector));
         fr.set_ret(if written.is_ok() { sector_bytes } else { ERR });
+        return f;
+    }
+
+    if n == SYS_NET_CONFIG {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        if !process_has_network_right(slot, RIGHT_READ) {
+            kprintln!(
+                "security: denied network configuration read for pid={:#x}",
+                process_id(slot)
+            );
+            fr.set_ret(ERR);
+            return f;
+        }
+        let Some(configuration) = crate::virtio_net::configuration() else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (&configuration as *const nebula_core::net::DhcpConfiguration).cast::<u8>(),
+                core::mem::size_of::<nebula_core::net::DhcpConfiguration>(),
+            )
+        };
+        let writable = writable_user_ranges(slot);
+        fr.set_ret(if copy_to_user(slot, a0, bytes, &writable) {
+            bytes.len() as u64
+        } else {
+            ERR
+        });
         return f;
     }
 

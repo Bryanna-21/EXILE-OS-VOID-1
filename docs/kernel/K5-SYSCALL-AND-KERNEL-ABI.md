@@ -21,7 +21,7 @@ The kernel handle table supports owner checks, rights attenuation, typed objects
 - ABI v1 is still a narrow service surface, not the complete process/thread/time/memory/device API.
 - Userspace cannot generally create, duplicate, transfer, restrict or revoke arbitrary handles; channel grants are kernel-created under parent/child policy.
 - IPC has bounded queues and parent/child endpoints; arbitrary service channels, cancellation and broader message-passing policy remain incomplete.
-- A complete stable Zig ABI specification with structure-size negotiation and comprehensive cross-architecture conformance coverage remains outstanding.
+- The DHCP network-configuration query returns a fixed 24-byte structure to the embedded init process under a read-only network-device capability. A complete stable Zig ABI specification with structure-size negotiation and comprehensive cross-architecture conformance coverage remains outstanding.
 
 ## Validation
 
