@@ -70,13 +70,20 @@ These components improve integration readiness but do not close the end-to-end s
 
 All four active legacy MMIO v1 driver initializers (block, network, GPU and input) now use one shared kernel transport-reset routine. It validates the discovered MMIO range, transport magic, version and expected device ID, writes status zero, and polls the device status register with a fixed upper bound before queue setup proceeds. A device that does not acknowledge reset is rejected instead of allowing queue memory or DMA mappings to be reused while the transport may still be active.
 
-This is a shared initialization/reinitialization safety gate. The network TX-timeout recovery path now invokes it to quiesce the transport before revoking DMA mappings and rebuilding queues. The block, GPU and input drivers do not yet have runtime recovery wiring. Reset timeout injection and physical-device behavior are not yet qualified.
+This is a shared initialization/reinitialization safety gate. The network TX-timeout recovery path now invokes it to quiesce the transport before revoking DMA mappings and rebuilding queues. The block driver now has bounded request-timeout recovery: the kernel resets the transport before revoking DMA grants, rebuilds the polling queue, and does not replay an ambiguous timed-out read or write. GPU and input drivers do not yet have runtime recovery wiring. Reset timeout injection and physical-device behavior are not yet qualified.
 
 ## Bounded VirtIO network TX-timeout recovery
 
 A failed userspace Ethernet send that reaches the driver's bounded TX completion timeout now enters the kernel recovery controller. The kernel quiesces the network transport through the checked status-zero handshake, revokes the old device DMA mappings only after reset acknowledgement, rebuilds the bounded RX/TX queues, and returns the controller to Active only after initialization succeeds. The controller permits at most two reset/reinitialization attempts for this fault episode and rejects stale or invalid state transitions.
 
 The timed-out Ethernet frame is never replayed: its completion is ambiguous, so the original syscall returns failure even if device recovery succeeds. Userspace may submit a new frame after recovery. The current implementation covers the single boot-discovered QEMU VirtIO network device and uses an immediate bounded retry; it does not yet implement asynchronous backoff scheduling, DHCP lease renewal, service restart notification, or recovery for block, GPU and input drivers. Fault-injection and QEMU timeout-triggered recovery qualification remain required before claiming end-to-end hardware recovery.
+
+
+## Bounded VirtIO block request-timeout recovery
+
+A block read or write that reaches the driver's bounded completion timeout now enters the generation-safe recovery controller. The kernel makes the device unavailable, performs the checked status-zero transport reset, and revokes the queue/request/data/status DMA grants only after reset acknowledgement. It then reconstructs the bounded polling queue and returns the device to Active only after successful initialization. The controller permits at most two reset/reinitialization attempts; a failed reset or rebuild quarantines the device.
+
+The original timed-out request is never replayed. In particular, a timed-out sector write may already have reached storage even though its completion was not observed; the syscall reports failure and userspace must not assume either success or rollback. A later independent request may proceed after successful recovery. This path is wired for the single boot-discovered VirtIO block device. Deterministic timeout injection and forced QEMU recovery qualification are not yet included; ordinary AArch64/ARMv7-A storage persistence tests do not prove this recovery path.
 
 ## Remaining K8 qualification gaps
 
@@ -88,7 +95,7 @@ The timed-out Ethernet frame is never replayed: its completion is ambiguous, so 
 - Physical-device/SoC qualification, power management, real radios, display/input hardware, and independent security review remain outside the QEMU evidence.
 - K7's software DMA guard is not an IOMMU; drivers remain trusted kernel code. SMP remains disabled.
 
-**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests, VirtIO DHCP and capability-checked raw Ethernet packet send/receive with a userspace ARP round trip, kernel-owned VirtIO GPU 2D presentation through the Zig software compositor, and QEMU keyboard input delivery are covered by repeatable QEMU qualification. The K8 baseline includes a boot-integrated but short-lived spawn/IPC/wait supervisor qualification, a generation-safe recovery controller, and a wired network TX-timeout quiesce/reset/queue-rebuild path. Persistent production service daemons, long-lived window-management service integration, general TCP/IP and concurrent socket delivery, complete input handling, block/GPU/input runtime recovery, deterministic transport fault injection, broader stress and physical-device qualification remain outstanding. No production-ready claim is made.
+**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests, VirtIO DHCP and capability-checked raw Ethernet packet send/receive with a userspace ARP round trip, kernel-owned VirtIO GPU 2D presentation through the Zig software compositor, and QEMU keyboard input delivery are covered by repeatable QEMU qualification. The K8 baseline includes a boot-integrated but short-lived spawn/IPC/wait supervisor qualification, a generation-safe recovery controller, and a wired network TX-timeout quiesce/reset/queue-rebuild path. Persistent production service daemons, long-lived window-management service integration, general TCP/IP and concurrent socket delivery, complete input handling, GPU/input runtime recovery, deterministic transport fault injection, broader stress and physical-device qualification remain outstanding. No production-ready claim is made.
 
 ## CI evidence
 
