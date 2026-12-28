@@ -24,7 +24,7 @@ The kernel self-test now repeats 16 parent/child IPC process lifecycles and chec
 
 ## Remaining K8 qualification gaps
 
-- VirtIO network TX/RX is not implemented; network devices are discovered but remain non-operational.
+- VirtIO-MMIO v1 now has bounded polling RX/TX queues, direction-checked kernel DMA buffers, and a QEMU DHCPDISCOVER/OFFER round trip on AArch64 and ARMv7-A. This qualifies the transport path only; the kernel has no general socket/IP service ABI, and the Zig network modules are not yet connected to the device backend.
 - VirtIO GPU presentation and input event delivery are not connected to live kernel device drivers. Zig graphics/input components currently have host-side service tests, not hardware-backed QEMU delivery.
 - The Zig service manager is a bounded dependency/restart state machine, not yet a kernel-backed process supervisor with service launch, monitoring and restart.
 - The ABI has working process, IPC, block and file operations plus capability enumeration, inspection, close and restricted parent/child transfer. Kernel-controlled object creation/grant remains intentional; arbitrary userspace object creation and unrestricted service-channel creation are not exposed.
