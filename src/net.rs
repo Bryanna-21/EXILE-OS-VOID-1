@@ -10,7 +10,6 @@ pub const DHCP_FRAME_LEN: usize = ETHERNET_HEADER + IPV4_HEADER + UDP_HEADER + D
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PacketError {
     BufferTooSmall,
-    InvalidFrame,
 }
 
 /// Build a broadcast DHCPDISCOVER Ethernet frame for a configured MAC address.
