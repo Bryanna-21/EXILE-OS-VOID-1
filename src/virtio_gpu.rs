@@ -260,31 +260,84 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
         let control_address = control as u64;
         let request_address = addr_of_mut!((*control).request) as u64;
         let response_address = addr_of_mut!((*control).response) as u64;
-        if !authorized(DMA_QUEUE, queue_address, core::mem::size_of::<LegacyQueue>(), DmaAccess::DeviceRead)
-            || !authorized(DMA_QUEUE, queue_address, core::mem::size_of::<LegacyQueue>(), DmaAccess::DeviceWrite)
-            || !authorized(DMA_CONTROL, control_address, core::mem::size_of::<ControlBuffer>(), DmaAccess::DeviceRead)
-            || !authorized(DMA_CONTROL, control_address, core::mem::size_of::<ControlBuffer>(), DmaAccess::DeviceWrite)
-        {
+        if !authorized(
+            DMA_QUEUE,
+            queue_address,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceRead,
+        ) || !authorized(
+            DMA_QUEUE,
+            queue_address,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceWrite,
+        ) || !authorized(
+            DMA_CONTROL,
+            control_address,
+            core::mem::size_of::<ControlBuffer>(),
+            DmaAccess::DeviceRead,
+        ) || !authorized(
+            DMA_CONTROL,
+            control_address,
+            core::mem::size_of::<ControlBuffer>(),
+            DmaAccess::DeviceWrite,
+        ) {
             return Err(GpuError::DmaViolation);
         }
         core::ptr::write_bytes((*control).request.as_mut_ptr(), 0, 64);
-        core::ptr::copy_nonoverlapping(request.as_ptr(), (*control).request.as_mut_ptr(), request.len());
+        core::ptr::copy_nonoverlapping(
+            request.as_ptr(),
+            (*control).request.as_mut_ptr(),
+            request.len(),
+        );
         core::ptr::write_bytes((*control).response.as_mut_ptr(), 0, CONTROL_BYTES);
         let desc = &mut (*queue).descriptors;
         if attach_backing {
             let backing_address = addr_of_mut!((*control).backing) as u64;
-            desc[0] = Descriptor { address: request_address, length: request.len() as u32, flags: DESC_NEXT, next: 1 };
-            desc[1] = Descriptor { address: backing_address, length: core::mem::size_of::<BackingEntry>() as u32, flags: DESC_NEXT, next: 2 };
-            desc[2] = Descriptor { address: response_address, length: CONTROL_BYTES as u32, flags: DESC_WRITE, next: 0 };
+            desc[0] = Descriptor {
+                address: request_address,
+                length: request.len() as u32,
+                flags: DESC_NEXT,
+                next: 1,
+            };
+            desc[1] = Descriptor {
+                address: backing_address,
+                length: core::mem::size_of::<BackingEntry>() as u32,
+                flags: DESC_NEXT,
+                next: 2,
+            };
+            desc[2] = Descriptor {
+                address: response_address,
+                length: CONTROL_BYTES as u32,
+                flags: DESC_WRITE,
+                next: 0,
+            };
         } else {
-            desc[0] = Descriptor { address: request_address, length: request.len() as u32, flags: DESC_NEXT, next: 1 };
-            desc[1] = Descriptor { address: response_address, length: CONTROL_BYTES as u32, flags: DESC_WRITE, next: 0 };
-            desc[2] = Descriptor { address: 0, length: 0, flags: 0, next: 0 };
+            desc[0] = Descriptor {
+                address: request_address,
+                length: request.len() as u32,
+                flags: DESC_NEXT,
+                next: 1,
+            };
+            desc[1] = Descriptor {
+                address: response_address,
+                length: CONTROL_BYTES as u32,
+                flags: DESC_WRITE,
+                next: 0,
+            };
+            desc[2] = Descriptor {
+                address: 0,
+                length: 0,
+                flags: 0,
+                next: 0,
+            };
         }
         let available = read_volatile(addr_of!((*queue).available.index));
         let slot = available as usize & (QUEUE_SIZE - 1);
         write_volatile(addr_of_mut!((*queue).available.ring[slot]), 0);
-        write_volatile(addr_of_mut!((*queue).available.index), available.wrapping_add(1));
+        write_volatile(
+            addr_of_mut!((*queue).available.index),
+            available.wrapping_add(1),
+        );
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
         for _ in 0..POLL_LIMIT {
@@ -297,7 +350,11 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
                 if id != 0 {
                     return Err(GpuError::InvalidResponse);
                 }
-                return Ok(u32::from_le_bytes((*control).response[0..4].try_into().map_err(|_| GpuError::InvalidResponse)?));
+                return Ok(u32::from_le_bytes(
+                    (*control).response[0..4]
+                        .try_into()
+                        .map_err(|_| GpuError::InvalidResponse)?,
+                ));
             }
         }
         Err(GpuError::CommandTimeout)
