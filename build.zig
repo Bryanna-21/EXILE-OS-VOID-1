@@ -28,6 +28,7 @@ pub fn build(b: *std.Build) void {
         .target = user_target,
         .optimize = optimize,
     });
+    const udp_module = b.createModule(.{ .root_source_file = b.path("zig/network/udp.zig"), .target = user_target, .optimize = optimize });
     const network_service_module = b.createModule(.{
         .root_source_file = b.path("zig/network/service.zig"),
         .target = user_target,
@@ -52,7 +53,6 @@ pub fn build(b: *std.Build) void {
     userspace.root_module.addImport("ethernet", ethernet_module);
     userspace.root_module.addImport("network_types", network_types_module);
     const ipv4_module = b.createModule(.{ .root_source_file = b.path("zig/network/ipv4.zig"), .target = user_target, .optimize = optimize });
-    const udp_module = b.createModule(.{ .root_source_file = b.path("zig/network/udp.zig"), .target = user_target, .optimize = optimize });
     const dns_module = b.createModule(.{ .root_source_file = b.path("zig/network/dns.zig"), .target = user_target, .optimize = optimize });
     userspace.root_module.addImport("ipv4", ipv4_module);
     userspace.root_module.addImport("udp", udp_module);
