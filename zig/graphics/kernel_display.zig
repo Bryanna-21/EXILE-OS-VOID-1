@@ -1,6 +1,6 @@
 const display_mod = @import("display.zig");
 const surface_mod = @import("surface.zig");
-const syscall = @import("../user/syscall.zig");
+const syscall = @import("user_syscall");
 
 pub const WIDTH: u32 = 320;
 pub const HEIGHT: u32 = 240;
