@@ -65,12 +65,14 @@ pub const SYS_CAP_INFO: u64 = 23;
 pub const SYS_CAP_CLOSE: u64 = 24;
 pub const SYS_CAP_TRANSFER: u64 = 25;
 pub const SYS_NET_CONFIG: u64 = 26;
+pub const SYS_INPUT_READ: u64 = 27;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
 
 /// Stable kernel object identity for the QEMU VirtIO block device.
 const BLOCK_DEVICE_OBJECT_ID: u32 = 1;
 const NETWORK_DEVICE_OBJECT_ID: u32 = 2;
+const INPUT_DEVICE_OBJECT_ID: u32 = 3;
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const ABI_VERSION: u64 = 1;
 pub const ERR: u64 = u64::MAX;
@@ -154,6 +156,15 @@ struct UserCapabilityInfo {
     handle: u64,
     rights: u32,
     object_type: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UserInputEvent {
+    device_id: u32,
+    event_type: u16,
+    code: u16,
+    value: u32,
 }
 
 #[repr(C)]
@@ -266,6 +277,19 @@ fn process_has_network_right(slot: usize, required: nebula_core::handles::Rights
         let pid = PROCESS_IDS[slot];
         handle_table()
             .authorize_object(pid, NETWORK_DEVICE_OBJECT_ID, ObjectType::Device, required)
+            .is_ok()
+    })
+}
+
+/// Input events are exposed only to processes holding the kernel-issued read grant.
+fn process_has_input_right(slot: usize, required: nebula_core::handles::Rights) -> bool {
+    if slot == 0 || slot >= MAX_THREADS {
+        return false;
+    }
+    locked(|| unsafe {
+        let pid = PROCESS_IDS[slot];
+        handle_table()
+            .authorize_object(pid, INPUT_DEVICE_OBJECT_ID, ObjectType::Device, required)
             .is_ok()
     })
 }
@@ -1136,6 +1160,15 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             );
             fatal("could not register the VirtIO network driver");
         });
+    driver_registry()
+        .register_driver(DriverDescriptor::new("virtio-mmio-input", None, 18))
+        .unwrap_or_else(|error| {
+            kprintln!(
+                "driver registry: input driver registration failed: {:?}",
+                error
+            );
+            fatal("could not register the VirtIO input driver");
+        });
     let mut gpu_device: Option<(u64, u64, nebula_core::drivers::framework::DeviceHandle)> = None;
     for device in info.virtio.iter().flatten() {
         match crate::virtio::probe(device.base, device.size) {
@@ -1296,6 +1329,43 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                         driver,
                         found.base
                     );
+                } else if let crate::virtio::DeviceKind::Input = found.kind {
+                    let driver = driver_registry().bind(handle).unwrap_or_else(|error| {
+                        kprintln!("driver registry: input device match failed: {:?}", error);
+                        fatal("no driver matched the VirtIO input device");
+                    });
+                    if driver_registry().begin_probe(handle).is_err() {
+                        fatal("invalid VirtIO input driver probe transition");
+                    }
+                    if driver_registry()
+                        .authorize_mmio(handle, found.base, device.size)
+                        .is_err()
+                    {
+                        let _ = driver_registry().fail_probe(handle);
+                        fatal("VirtIO input driver MMIO authorization failed");
+                    }
+                    match crate::virtio_input::initialize(found.base, device.size) {
+                        Ok(device_id) => {
+                            if driver_registry().activate(handle).is_err()
+                                || driver_registry().snapshot(handle).map(|d| d.state)
+                                    != Ok(DeviceState::Active)
+                            {
+                                fatal("VirtIO input driver activation transition failed");
+                            }
+                            kprintln!(
+                                "driver: {} active; input device {} has a bounded polling event queue",
+                                driver,
+                                device_id
+                            );
+                            kprintln!("virtio-input: device {} event queue ready", device_id);
+                        }
+                        Err(error) => {
+                            if driver_registry().fail_probe(handle).is_err() {
+                                fatal("VirtIO input driver failure transition rejected");
+                            }
+                            kprintln!("virtio-input: initialization failed: {:?}", error);
+                        }
+                    }
                 } else {
                     kprintln!(
                         "driver: no registered match for {:?}; device remains discovery-only",
@@ -2999,8 +3069,21 @@ pub fn spawn_embedded_init() -> Option<u64> {
     if network_grant.is_err() {
         fatal("could not grant embedded init its network-configuration capability");
     }
+    if crate::virtio_input::device_count() != 0 {
+        let input_grant = locked(|| {
+            handle_table().insert(
+                pid,
+                INPUT_DEVICE_OBJECT_ID,
+                ObjectType::Device,
+                RIGHT_READ,
+            )
+        });
+        if input_grant.is_err() {
+            fatal("could not grant embedded init its input-event capability");
+        }
+    }
     kprintln!(
-        "capability: granted block read/write and network-config read to init pid={:#x}",
+        "capability: granted block read/write, network-config read and available input-event read to init pid={:#x}",
         pid
     );
     Some(pid)
@@ -3650,6 +3733,48 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let written = locked(|| crate::virtio_blk::write_sector(a0, &sector));
         fr.set_ret(if written.is_ok() { sector_bytes } else { ERR });
+        return f;
+    }
+
+    if n == SYS_INPUT_READ {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        if !process_has_input_right(slot, RIGHT_READ) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let event = match crate::virtio_input::poll_event() {
+            Ok(Some((device_id, event))) => UserInputEvent {
+                device_id,
+                event_type: event.event_type,
+                code: event.code,
+                value: event.value,
+            },
+            Ok(None) => {
+                fr.set_ret(0);
+                return f;
+            }
+            Err(error) => {
+                kprintln!("virtio-input: event poll failed: {:?}", error);
+                fr.set_ret(ERR);
+                return f;
+            }
+        };
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                (&event as *const UserInputEvent).cast::<u8>(),
+                core::mem::size_of::<UserInputEvent>(),
+            )
+        };
+        let writable = writable_user_ranges(slot);
+        fr.set_ret(if copy_to_user(slot, a0, bytes, &writable) {
+            bytes.len() as u64
+        } else {
+            ERR
+        });
         return f;
     }
 
