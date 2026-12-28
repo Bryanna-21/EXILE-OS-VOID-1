@@ -515,8 +515,8 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
         if !valid_dma {
             return Err(NetError::DmaViolation);
         }
-        let frame_len = length.checked_sub(VNET_HEADER_SIZE).ok_or(NetError::InvalidCompletion)?;
-        let valid_length = length <= RX_BUFFER_SIZE && frame_len >= 14 && frame_len <= MAX_FRAME_BYTES;
+        let frame_len = length.saturating_sub(VNET_HEADER_SIZE);
+        let valid_length = length >= VNET_HEADER_SIZE + 14 && length <= RX_BUFFER_SIZE && frame_len <= MAX_FRAME_BYTES;
         let copied = if valid_length && frame_len <= output.len() {
             output[..frame_len].copy_from_slice(
                 &(*buffers)[id].0[VNET_HEADER_SIZE..VNET_HEADER_SIZE + frame_len],
