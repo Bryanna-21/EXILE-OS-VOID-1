@@ -503,18 +503,19 @@ pub fn monotonic_ns() -> u64 {
 /// for that send and may issue a new operation after recovery completes.
 fn recover_network_after_timeout() -> bool {
     let now = monotonic_ns();
-    let started = locked(|| unsafe {
+    let started = locked(|| {
         network_recovery().begin_fault(NETWORK_RECOVERY_KEY, FaultClass::Timeout, now, 0)
     });
     if started != Ok(RecoveryState::Quiescing) {
         return false;
     }
+
     // The controller bounds this to two reset/reinitialization attempts. No
     // packet is resent because a timed-out TX may already have reached the peer.
     for attempt in 0..2 {
         let quiesce = locked(crate::virtio_net::quiesce_for_recovery);
         if quiesce.is_err() {
-            let _ = locked(|| network_recovery().fail(NETWORK_RECOVERY_KEY) });
+            let _ = locked(|| network_recovery().fail(NETWORK_RECOVERY_KEY));
             return false;
         }
         if attempt == 0
@@ -528,7 +529,7 @@ fn recover_network_after_timeout() -> bool {
         }
         let reset = locked(crate::virtio_net::reinitialize_after_recovery);
         let now = monotonic_ns();
-        let state = locked(|| unsafe {
+        let state = locked(|| {
             network_recovery().finish_reset(NETWORK_RECOVERY_KEY, reset.is_ok(), now, 0)
         });
         match state {
@@ -1317,9 +1318,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                 {
                                     fatal("VirtIO network driver activation transition failed");
                                 }
-                                if locked(|| unsafe {
-                                    network_recovery().register(NETWORK_RECOVERY_KEY, 2)
-                                }).is_err() {
+                                if locked(|| network_recovery().register(NETWORK_RECOVERY_KEY, 2)).is_err() {
                                     fatal("VirtIO network recovery registration failed");
                                 }
                                 kprintln!(
