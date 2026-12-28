@@ -392,6 +392,7 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: block read unavailable\n") catch {};
     }
 
+
     // A blank disk is left untouched. CI supplies formatted images for the
     // first-write and subsequent-reboot persistence acceptance tests.
     const root = syscall.open("/", abi.O_RDONLY) catch {
