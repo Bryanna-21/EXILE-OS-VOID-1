@@ -1,5 +1,63 @@
 const syscall = @import("syscall.zig");
 const abi = @import("abi.zig");
+const network_service = @import("../network/service.zig");
+const network_types = @import("../network/types.zig");
+
+fn isZeroAddress(address: [4]u8) bool {
+    for (address) |octet| {
+        if (octet != 0) return false;
+    }
+    return true;
+}
+
+fn networkConfigSelfTest() bool {
+    var config: abi.NetworkConfig = undefined;
+    syscall.networkConfig(&config) catch return false;
+
+    var manager = network_service.Manager{};
+    manager.interfaces.register(.{
+        .id = 1,
+        .name = "eth0",
+        .mac = .{ .octets = config.mac },
+    }) catch return false;
+
+    const gateway: ?network_types.IPv4 = if (isZeroAddress(config.gateway))
+        null
+    else
+        .{ .octets = config.gateway };
+    const dns: ?network_types.IPv4 = if (isZeroAddress(config.dns))
+        null
+    else
+        .{ .octets = config.dns };
+    manager.configureDhcp(1, .{
+        .address = .{ .octets = config.address },
+        .prefix = config.prefix,
+        .gateway = gateway,
+        .dns = dns,
+    }) catch return false;
+
+    const iface = manager.interfaces.get(1) catch return false;
+    if (iface.state != .up or iface.address == null or
+        !iface.address.?.eql(.{ .octets = config.address }) or
+        !network_types.MacAddress.eql(iface.mac, .{ .octets = config.mac }))
+    {
+        return false;
+    }
+    if (gateway) |expected_gateway| {
+        const route = manager.routes.lookup(.{ .octets = .{ 8, 8, 8, 8 } }) orelse return false;
+        if (route.interface_id != 1 or route.gateway == null or
+            !route.gateway.?.eql(expected_gateway))
+        {
+            return false;
+        }
+    }
+    if (dns) |expected_dns| {
+        if (manager.dns_server == null or !manager.dns_server.?.eql(expected_dns)) return false;
+    }
+
+    _ = syscall.write("NEBULA-INIT: network config PASS\n") catch {};
+    return true;
+}
 
 fn fileTestFailure(stage: []const u8) bool {
     _ = syscall.write("NEBULA-INIT: file test failed at ") catch {};
@@ -103,7 +161,8 @@ fn fileSyscallSelfTest() bool {
 
 fn capabilitySelfTest() bool {
     var cursor: usize = 0;
-    var device_seen = false;
+    var block_device_seen = false;
+    var network_config_seen = false;
     while (true) {
         var listed: abi.CapabilityInfo = undefined;
         const next = syscall.capabilityNext(cursor, &listed) catch return false;
@@ -121,16 +180,32 @@ fn capabilitySelfTest() bool {
         }
         if (listed.object_type == abi.CAP_OBJECT_DEVICE) {
             const required = abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE;
-            if ((listed.rights & required) != required) return false;
-            device_seen = true;
+            if ((listed.rights & required) == required) {
+                block_device_seen = true;
+            } else if ((listed.rights & abi.CAP_RIGHT_READ) != 0 and
+                (listed.rights & abi.CAP_RIGHT_WRITE) == 0)
+            {
+                network_config_seen = true;
+            }
         }
     }
-    return device_seen;
+    return block_device_seen and network_config_seen;
 }
 
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
 pub export fn _start() noreturn {
     _ = syscall.write("NEBULA-INIT: Zig userspace entered\\n") catch {};
+
+    if (capabilitySelfTest()) {
+        _ = syscall.write("NEBULA-INIT: capability API PASS\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: capability API FAIL\n") catch {};
+    }
+    if (networkConfigSelfTest()) {
+        _ = syscall.write("NEBULA-INIT: network config PASS\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: network config FAIL\n") catch {};
+    }
 
     // Exercise the block boundary without assuming a marker or modifying the disk.
     var sector: [512]u8 = undefined;
@@ -151,11 +226,6 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: file syscalls PASS\\n") catch {};
     } else {
         _ = syscall.write("NEBULA-INIT: file syscalls FAIL\\n") catch {};
-    }
-    if (capabilitySelfTest()) {
-        _ = syscall.write("NEBULA-INIT: capability API PASS\\n") catch {};
-    } else {
-        _ = syscall.write("NEBULA-INIT: capability API FAIL\\n") catch {};
     }
     syscall.exit(0);
 }
