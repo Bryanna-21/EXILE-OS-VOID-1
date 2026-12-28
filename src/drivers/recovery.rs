@@ -172,6 +172,11 @@ impl<const N: usize> RecoveryController<N> {
         Ok(slot.attempts)
     }
 
+    pub fn last_fault(&self, key: DeviceKey) -> Result<Option<FaultClass>, RecoveryError> {
+        let slot = self.find(key)?;
+        Ok(slot.last_fault)
+    }
+
     fn find(&self, key: DeviceKey) -> Result<&Slot, RecoveryError> {
         let slot = self
             .slots
@@ -231,6 +236,7 @@ mod tests {
             Ok(RecoveryState::Active)
         );
         assert_eq!(recovery.attempts(DEVICE), Ok(0));
+        assert_eq!(recovery.last_fault(DEVICE), Ok(None));
     }
 
     #[test]
