@@ -297,6 +297,10 @@ fn dnsTransportSelfTest() bool {
     if ((syscall.networkSend(outbound) catch return dnsTransportFailure("tx-error")) != outbound.len) return dnsTransportFailure("tx-length");
 
     var received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    var saw_ipv4 = false;
+    var saw_udp = false;
+    var saw_udp_payload = false;
+    var saw_dns_port = false;
     var attempt: usize = 0;
     while (attempt < 600) : (attempt += 1) {
         const length = (syscall.networkReceive(&received_frame) catch return false) orelse {
@@ -305,18 +309,26 @@ fn dnsTransportSelfTest() bool {
         };
         const frame = ethernet.parse(received_frame[0..length]) catch continue;
         if (frame.ether_type != 0x0800 or !types.MacAddress.eql(frame.destination, local_mac)) continue;
+        saw_ipv4 = true;
         const ip = ipv4.parse(frame.payload) catch continue;
         if (ip.protocol != 17 or !types.IPv4.eql(.{ .octets = ip.source }, server_ip) or
             !types.IPv4.eql(.{ .octets = ip.destination }, local_ip))
         {
             continue;
         }
+        saw_udp = true;
         const response = udp.parse(ip.payload, ip.source, ip.destination) catch continue;
+        saw_udp_payload = true;
         if (response.source_port != 53 or response.destination_port != 53000) continue;
+        saw_dns_port = true;
         const parsed = dns_protocol.parseAResponse(response.payload, 0x4e42) catch continue;
         return if (parsed.answer_count != 0) true else dnsTransportFailure("empty-answer");
     }
-    return dnsTransportFailure("response-timeout");
+    if (!saw_ipv4) return dnsTransportFailure("response-timeout-no-ipv4");
+    if (!saw_udp) return dnsTransportFailure("response-timeout-no-udp");
+    if (!saw_udp_payload) return dnsTransportFailure("response-timeout-udp-parse");
+    if (!saw_dns_port) return dnsTransportFailure("response-timeout-port");
+    return dnsTransportFailure("response-timeout-dns-parse");
 }
 
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
