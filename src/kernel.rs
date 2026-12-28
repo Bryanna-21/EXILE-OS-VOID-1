@@ -504,18 +504,24 @@ fn recover_network_after_timeout() -> bool {
     if started != Ok(RecoveryState::Quiescing) {
         return false;
     }
-    if locked(|| unsafe { NETWORK_RECOVERY.mark_quiesced(NETWORK_RECOVERY_KEY) }).is_err() {
-        return false;
-    }
-
     // The controller bounds this to two reset/reinitialization attempts. No
     // packet is resent because a timed-out TX may already have reached the peer.
-    for _ in 0..2 {
+    for attempt in 0..2 {
+        let quiesce = locked(crate::virtio_net::quiesce_for_recovery);
+        if quiesce.is_err() {
+            let _ = locked(|| unsafe { NETWORK_RECOVERY.fail(NETWORK_RECOVERY_KEY) });
+            return false;
+        }
+        if attempt == 0
+            && locked(|| unsafe { NETWORK_RECOVERY.mark_quiesced(NETWORK_RECOVERY_KEY) }).is_err()
+        {
+            return false;
+        }
         let now = monotonic_ns();
         if locked(|| unsafe { NETWORK_RECOVERY.begin_reset(NETWORK_RECOVERY_KEY, now) }).is_err() {
             return false;
         }
-        let reset = locked(crate::virtio_net::recover);
+        let reset = locked(crate::virtio_net::reinitialize_after_recovery);
         let now = monotonic_ns();
         let state = locked(|| unsafe {
             NETWORK_RECOVERY.finish_reset(NETWORK_RECOVERY_KEY, reset.is_ok(), now, 0)
