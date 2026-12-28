@@ -1,5 +1,6 @@
 pub const types = @import("types");
 const wifi = @import("wifi.zig");
+const udp_sockets = @import("socket.zig");
 const std = @import("std");
 
 fn isUsableAddress(address: types.IPv4) bool {
@@ -8,12 +9,20 @@ fn isUsableAddress(address: types.IPv4) bool {
 }
 
 pub const Error = error{ InterfaceUnavailable, InvalidConfiguration, UnsupportedOperation };
-pub const Configuration = struct { address: types.IPv4, prefix: u8, gateway: ?types.IPv4 = null, dns: ?types.IPv4 = null };
+/// Fixed-capacity UDP endpoint API used by network services. Keep the table caller-owned.
+pub const UdpSocketTable = udp_sockets.Table;
+pub const Configuration = struct {
+    address: types.IPv4,
+    prefix: u8,
+    gateway: ?types.IPv4 = null,
+    dns: ?types.IPv4 = null,
+};
 pub const Manager = struct {
     interfaces: types.Registry = .{},
     routes: types.RouteTable = .{},
     wireless: wifi.Manager = .{},
     dns_server: ?types.IPv4 = null,
+
     pub fn configureStatic(self: *Manager, id: u8, config: Configuration) Error!void {
         if (config.prefix > 32) return error.InvalidConfiguration;
         const iface = self.interfaces.get(id) catch return error.InterfaceUnavailable;
@@ -50,7 +59,10 @@ pub const Manager = struct {
         iface.state = .up;
         self.dns_server = config.dns;
     }
-    pub fn interfaceStatus(self: *types.Registry, id: u8) Error!types.Interface {
+    pub fn interfaceStatus(
+        self: *types.Registry,
+        id: u8,
+    ) Error!types.Interface {
         const iface = self.get(id) catch return error.InterfaceUnavailable;
         return iface.*;
     }

@@ -28,6 +28,7 @@ pub fn build(b: *std.Build) void {
         .target = user_target,
         .optimize = optimize,
     });
+    const udp_module = b.createModule(.{ .root_source_file = b.path("zig/network/udp.zig"), .target = user_target, .optimize = optimize });
     const network_service_module = b.createModule(.{
         .root_source_file = b.path("zig/network/service.zig"),
         .target = user_target,
@@ -35,6 +36,7 @@ pub fn build(b: *std.Build) void {
     });
     userspace.root_module.addImport("network_service", network_service_module);
     network_service_module.addImport("types", network_types_module);
+    network_service_module.addImport("udp", udp_module);
     const ethernet_module = b.createModule(.{
         .root_source_file = b.path("zig/network/ethernet.zig"),
         .target = user_target,
@@ -51,7 +53,6 @@ pub fn build(b: *std.Build) void {
     userspace.root_module.addImport("ethernet", ethernet_module);
     userspace.root_module.addImport("network_types", network_types_module);
     const ipv4_module = b.createModule(.{ .root_source_file = b.path("zig/network/ipv4.zig"), .target = user_target, .optimize = optimize });
-    const udp_module = b.createModule(.{ .root_source_file = b.path("zig/network/udp.zig"), .target = user_target, .optimize = optimize });
     const dns_module = b.createModule(.{ .root_source_file = b.path("zig/network/dns.zig"), .target = user_target, .optimize = optimize });
     userspace.root_module.addImport("ipv4", ipv4_module);
     userspace.root_module.addImport("udp", udp_module);
@@ -86,6 +87,12 @@ pub fn build(b: *std.Build) void {
     });
     const network_tests = b.addTest(.{ .root_source_file = b.path("zig/network/tests.zig"), .target = b.graph.host, .optimize = .Debug });
     network_tests.root_module.addImport("types", network_types_host_module);
+    const udp_host_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/udp.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    network_tests.root_module.addImport("udp", udp_host_module);
     const run_network_tests = b.addRunArtifact(network_tests);
     b.step("network-tests", "Run U7 network protocol and service host tests").dependOn(&run_network_tests.step);
     const runtime_tests = b.addTest(.{ .root_source_file = b.path("zig/runtime/tests.zig"), .target = b.graph.host, .optimize = .Debug });

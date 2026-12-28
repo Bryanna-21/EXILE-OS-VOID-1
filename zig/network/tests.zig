@@ -4,7 +4,7 @@ test {
     _ = @import("arp.zig");
     _ = @import("ipv4.zig");
     _ = @import("ipv6.zig");
-    _ = @import("udp.zig");
+    _ = @import("socket.zig");
     _ = @import("tcp.zig");
     _ = @import("dns.zig");
     _ = @import("wifi.zig");
