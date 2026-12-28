@@ -74,7 +74,7 @@ pub fn run() bool {
         .never,
         0,
         @intFromPtr(&inputBrokerServiceEntry),
-        parent_argument,
+        0,
     ) catch return false;
     const system_ui = supervisor.register(
         "system-ui",
@@ -82,7 +82,7 @@ pub fn run() bool {
         .never,
         0,
         @intFromPtr(&systemUiServiceEntry),
-        parent_argument,
+        0,
     ) catch return false;
 
     const backend = backend_mod.kernelBackend();
