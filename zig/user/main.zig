@@ -1,4 +1,5 @@
 const syscall = @import("syscall.zig");
+const boot_services = @import("boot_services.zig");
 const abi = @import("abi.zig");
 const network_service = @import("network_service");
 const input_service = @import("input_service");
@@ -391,6 +392,14 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: block read unavailable\n") catch {};
     }
 
+    if (boot_services.run()) |passed| {
+        if (passed) {
+            _ = syscall.write("NEBULA-INIT: supervised services PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: supervised services FAIL\n") catch {};
+        }
+    }
+
     // A blank disk is left untouched. CI supplies formatted images for the
     // first-write and subsequent-reboot persistence acceptance tests.
     const root = syscall.open("/", abi.O_RDONLY) catch {
@@ -403,5 +412,6 @@ pub export fn _start() noreturn {
     } else {
         _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
     }
+
     syscall.exit(0);
 }

@@ -4,7 +4,7 @@
 
 The kernel exposes ABI version 1 and fixed syscall numbers for yield, sleep, exit, ticks, UART write, process spawn/wait, bounded IPC, PID query, one-page data mapping, block sector read/write, and file open/read/write/seek/close/directory-read (syscalls 16–21). Architecture-specific entry paths use the existing AArch64 SVC and ARMv7 SVC conventions. Zig userspace builds and ABI consistency checks remain part of hosted CI.
 
-The receive syscall blocks when the caller's bounded inbox is empty. Parent/child process wait also blocks and resumes through the saved architecture trap frame. IPC remains bounded and restricted to related processes.
+Additive syscall 30 returns the caller's full-width generation-tagged parent PID; this is required for ARMv7-A child services because process IDs are 64-bit even when userspace pointers are 32-bit. Syscall 6 retains the trusted kernel-resident user-text path for built-in selftests and otherwise validates the entry against the embedded init ELF before loading a private child image. The receive syscall blocks when the caller's bounded inbox is empty. Parent/child process wait also blocks and resumes through the saved architecture trap frame. IPC remains bounded and restricted to related processes.
 
 ## User-memory enforcement
 
