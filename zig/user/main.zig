@@ -392,10 +392,12 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: block read unavailable\n") catch {};
     }
 
-    if (boot_services.run()) {
-        _ = syscall.write("NEBULA-INIT: supervised services PASS\n") catch {};
-    } else {
-        _ = syscall.write("NEBULA-INIT: supervised services FAIL\n") catch {};
+    if (boot_services.run()) |passed| {
+        if (passed) {
+            _ = syscall.write("NEBULA-INIT: supervised services PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: supervised services FAIL\n") catch {};
+        }
     }
 
     // A blank disk is left untouched. CI supplies formatted images for the
