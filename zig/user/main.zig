@@ -204,7 +204,7 @@ fn fileSyscallSelfTest() bool {
 
 fn capabilitySelfTest() bool {
     var cursor: usize = 0;
-    var block_device_seen = false;
+    var writable_device_count: usize = 0;
     var read_only_device_count: usize = 0;
     while (true) {
         var listed: abi.CapabilityInfo = undefined;
@@ -224,7 +224,7 @@ fn capabilitySelfTest() bool {
         if (listed.object_type == abi.CAP_OBJECT_DEVICE) {
             const required = abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE;
             if ((listed.rights & required) == required) {
-                block_device_seen = true;
+                writable_device_count += 1;
             } else if ((listed.rights & abi.CAP_RIGHT_READ) != 0 and
                 (listed.rights & abi.CAP_RIGHT_WRITE) == 0)
             {
