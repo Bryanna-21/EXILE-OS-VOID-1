@@ -51,6 +51,27 @@ pub fn inputEvent(output: *abi.InputEvent) abi.Error!bool {
     return true;
 }
 
+/// Send one Ethernet frame through the process-owned network write capability.
+pub fn networkSend(frame: []const u8) abi.Error!usize {
+    if (frame.len < 14 or frame.len > abi.MAX_NETWORK_FRAME_BYTES) return error.InvalidLength;
+    return @intCast(try abi.decode(invoke(
+        abi.SYS_NET_SEND,
+        @intCast(@intFromPtr(frame.ptr)),
+        @intCast(frame.len),
+    )));
+}
+
+/// Poll one Ethernet frame through the process-owned network read capability.
+pub fn networkReceive(output: []u8) abi.Error!?usize {
+    if (output.len < 14 or output.len > abi.MAX_NETWORK_FRAME_BYTES) return error.InvalidLength;
+    const result = try abi.decode(invoke(
+        abi.SYS_NET_RECV,
+        @intCast(@intFromPtr(output.ptr)),
+        @intCast(output.len),
+    ));
+    return if (result == 0) null else @as(usize, @intCast(result));
+}
+
 /// Read the validated DHCP lease through the process-owned network-config capability.
 pub fn networkConfig(output: *abi.NetworkConfig) abi.Error!void {
     const result = try abi.decode(invoke(abi.SYS_NET_CONFIG, @intCast(@intFromPtr(output)), 0));
