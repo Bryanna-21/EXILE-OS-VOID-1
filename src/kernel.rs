@@ -257,7 +257,6 @@ fn process_has_block_right(slot: usize, required: nebula_core::handles::Rights) 
     })
 }
 
-
 /// Check the embedded init's process-owned read grant before exposing DHCP lease data.
 fn process_has_network_right(slot: usize, required: nebula_core::handles::Rights) -> bool {
     if slot == 0 || slot >= MAX_THREADS {
@@ -2923,7 +2922,12 @@ pub fn spawn_embedded_init() -> Option<u64> {
         fatal("could not grant embedded init its block-device capability");
     }
     let network_grant = locked(|| {
-        handle_table().insert(pid, NETWORK_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_READ)
+        handle_table().insert(
+            pid,
+            NETWORK_DEVICE_OBJECT_ID,
+            ObjectType::Device,
+            RIGHT_READ,
+        )
     });
     if network_grant.is_err() {
         fatal("could not grant embedded init its network-configuration capability");
