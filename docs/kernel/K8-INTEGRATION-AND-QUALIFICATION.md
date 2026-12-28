@@ -52,7 +52,7 @@ The kernel self-test now repeats 16 parent/child IPC process lifecycles and chec
 
 ## Boot-time supervised service lifecycle qualification
 
-The embedded init now exercises the production supervisor backend during every AArch64 and ARMv7-A QEMU boot. ABI v1 syscall 6 validates the requested entry against an executable segment of the embedded ELF, loads a private copy of that ELF into the child address space, and supplies a private stack. It does not inherit device capabilities; the kernel-created parent/child IPC grants remain the only service channel authority.
+The embedded init now exercises the production supervisor backend during every AArch64 and ARMv7-A QEMU boot. ABI v1 syscall 6 validates the requested entry against an executable segment of the embedded ELF, loads a private copy of that ELF into the child address space, and supplies a private stack. Additive syscall 30 returns the full-width generation-tagged parent PID, avoiding 32-bit truncation on ARMv7-A. It does not inherit device capabilities; the kernel-created parent/child IPC grants remain the only service channel authority.
 
 The init supervisor starts three dependency-ordered lifecycle workers, exchanges bounded start/readiness/stop messages over those channels, waits for each child, and verifies clean exit states. `run.sh` requires `NEBULA-INIT: supervised services PASS`. This proves real child code execution, dependency ordering, IPC, wait/reap and clean shutdown on both supported architectures. The workers are intentionally short-lived qualification services; persistent service daemons, production launch manifests, crash-loop policy under QEMU, and device-specific service ownership remain future work.
 
