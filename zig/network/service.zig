@@ -1,5 +1,6 @@
 pub const types = @import("types");
 const wifi = @import("wifi.zig");
+const udp_sockets = @import("socket.zig");
 const std = @import("std");
 
 fn isUsableAddress(address: types.IPv4) bool {
@@ -10,6 +11,8 @@ fn isUsableAddress(address: types.IPv4) bool {
 pub const Error = error{ InterfaceUnavailable, InvalidConfiguration, UnsupportedOperation };
 pub const Configuration = struct { address: types.IPv4, prefix: u8, gateway: ?types.IPv4 = null, dns: ?types.IPv4 = null };
 pub const Manager = struct {
+    /// Bounded userspace UDP endpoints; device I/O remains kernel-capability checked.
+    udp_sockets: udp_sockets.Table = .{},
     interfaces: types.Registry = .{},
     routes: types.RouteTable = .{},
     wireless: wifi.Manager = .{},
