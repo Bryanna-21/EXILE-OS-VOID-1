@@ -500,9 +500,10 @@ pub fn quiesce_for_recovery() -> Result<(), NetError> {
     if base == 0 || size == 0 {
         return Err(NetError::BadTransport);
     }
-    unsafe { DEVICE_BASE = 0; }
-    crate::virtio::reset_transport(base as u64, size, 1)
-        .map_err(|_| NetError::BadTransport)?;
+    unsafe {
+        DEVICE_BASE = 0;
+    }
+    crate::virtio::reset_transport(base as u64, size, 1).map_err(|_| NetError::BadTransport)?;
     // The transport has acknowledged status zero, so it can no longer own these
     // queue or packet buffers. Revoke only after that acknowledgement.
     unsafe {
