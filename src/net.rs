@@ -81,7 +81,7 @@ pub fn parse_dhcp_offer(frame: &[u8], transaction_id: u32) -> Option<DhcpConfigu
     }
     let ip = ETHERNET_HEADER;
     if frame[ip] >> 4 != 4 {
-        return false;
+        return None;
     }
     let ihl = ((frame[ip] & 0x0f) as usize) * 4;
     if ihl < IPV4_HEADER || frame.len() < ETHERNET_HEADER + ihl + UDP_HEADER {
@@ -98,7 +98,7 @@ pub fn parse_dhcp_offer(frame: &[u8], transaction_id: u32) -> Option<DhcpConfigu
     }
     let udp = ip + ihl;
     if frame[udp..udp + 2] != [0, 67] || frame[udp + 2..udp + 4] != [0, 68] {
-        return false;
+        return None;
     }
     let udp_len = u16::from_be_bytes([frame[udp + 4], frame[udp + 5]]) as usize;
     if udp_len < UDP_HEADER + BOOTP_FIXED + 4
