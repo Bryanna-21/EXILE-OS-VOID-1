@@ -23,17 +23,18 @@ pub fn build(b: *std.Build) void {
     else
         @panic("unsupported -Duser-arch; choose aarch64 or armv7");
     const userspace = b.addExecutable(.{ .name = "nebula-init-u1", .root_source_file = b.path("zig/user/main.zig"), .target = user_target, .optimize = optimize, .linkage = .static });
+    const network_types_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/types.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
     const network_service_module = b.createModule(.{
         .root_source_file = b.path("zig/network/service.zig"),
         .target = user_target,
         .optimize = optimize,
     });
     userspace.root_module.addImport("network_service", network_service_module);
-    const network_types_module = b.createModule(.{
-        .root_source_file = b.path("zig/network/types.zig"),
-        .target = user_target,
-        .optimize = optimize,
-    });
+    network_service_module.addImport("types", network_types_module);
     const ethernet_module = b.createModule(.{
         .root_source_file = b.path("zig/network/ethernet.zig"),
         .target = user_target,
