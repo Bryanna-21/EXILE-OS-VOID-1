@@ -3,8 +3,6 @@ const syscall = @import("syscall.zig");
 const supervisor_mod = @import("supervisor.zig");
 const backend_mod = @import("kernel_backend.zig");
 
-const service_count = 3;
-
 fn sendCommand(pid: u64, command: u8, service_id: u8) bool {
     var message = abi.IpcMessage{
         .len = 2,
