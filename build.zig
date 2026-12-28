@@ -23,6 +23,27 @@ pub fn build(b: *std.Build) void {
     else
         @panic("unsupported -Duser-arch; choose aarch64 or armv7");
     const userspace = b.addExecutable(.{ .name = "nebula-init-u1", .root_source_file = b.path("zig/user/main.zig"), .target = user_target, .optimize = optimize, .linkage = .static });
+
+    // Share the existing graphics primitives with the freestanding userspace image.
+    const graphics_surface_module = b.createModule(.{ .root_source_file = b.path("zig/graphics/surface.zig"), .target = user_target, .optimize = optimize });
+    const graphics_display_module = b.createModule(.{ .root_source_file = b.path("zig/graphics/display.zig"), .target = user_target, .optimize = optimize });
+    graphics_display_module.addImport("surface.zig", graphics_surface_module);
+    const graphics_window_module = b.createModule(.{ .root_source_file = b.path("zig/graphics/window.zig"), .target = user_target, .optimize = optimize });
+    graphics_window_module.addImport("surface.zig", graphics_surface_module);
+    const graphics_compositor_module = b.createModule(.{ .root_source_file = b.path("zig/graphics/compositor.zig"), .target = user_target, .optimize = optimize });
+    graphics_compositor_module.addImport("surface.zig", graphics_surface_module);
+    graphics_compositor_module.addImport("display.zig", graphics_display_module);
+    graphics_compositor_module.addImport("window.zig", graphics_window_module);
+    const user_abi_module = b.createModule(.{ .root_source_file = b.path("zig/user/abi.zig"), .target = user_target, .optimize = optimize });
+    const user_syscall_module = b.createModule(.{ .root_source_file = b.path("zig/user/syscall.zig"), .target = user_target, .optimize = optimize });
+    user_syscall_module.addImport("abi.zig", user_abi_module);
+    const graphics_kernel_display_module = b.createModule(.{ .root_source_file = b.path("zig/graphics/kernel_display.zig"), .target = user_target, .optimize = optimize });
+    graphics_kernel_display_module.addImport("surface.zig", graphics_surface_module);
+    graphics_kernel_display_module.addImport("display.zig", graphics_display_module);
+    graphics_kernel_display_module.addImport("user_syscall", user_syscall_module);
+    userspace.root_module.addImport("graphics_surface", graphics_surface_module);
+    userspace.root_module.addImport("graphics_compositor", graphics_compositor_module);
+    userspace.root_module.addImport("graphics_kernel_display", graphics_kernel_display_module);
     const network_types_module = b.createModule(.{
         .root_source_file = b.path("zig/network/types.zig"),
         .target = user_target,
