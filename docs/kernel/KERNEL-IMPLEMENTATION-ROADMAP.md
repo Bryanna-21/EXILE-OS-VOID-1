@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
 **Verified K7-integrated main base:** `276272860892f47d56ee8f4d87fc093543437a49`  
-**Current K8 qualification branch:** `kernel/k8-virtio-net-tx-rx`
+**Current K8 qualification branch:** `kernel/k8-dhcp-userspace-config`
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -63,7 +63,7 @@ See K7-SECURITY-AND-ISOLATION.md.
 
 K8 now exercises real user-mode file syscalls on retained NebulaFS v1 and FAT32 disk images. Each format is tested through an AArch64 first boot, AArch64 reboot, ARMv7-A cross-architecture mount, and ARMv7-A reboot; every later boot verifies the exact file payload rather than rewriting it. QEMU disk images and per-boot serial logs are retained as CI artifacts. The kernel self-test also repeats 16 parent/child IPC process lifecycles and checks frame reclamation. The existing 15-configuration QEMU acceptance matrix remains required.
 
-General-purpose network services and socket/user packet APIs, GPU presentation, input delivery, kernel-backed service supervision, arbitrary userspace object creation/grant, comprehensive stress/fault-injection, device recovery, physical-device qualification and release qualification remain outstanding. The VirtIO network transport now passes a QEMU DHCP TX/RX smoke test, but K8 is not complete and no production-readiness claim is made.
+General-purpose network packet send/receive APIs and sockets, TCP/UDP service integration, GPU presentation, input delivery, kernel-backed service supervision, arbitrary userspace object creation/grant, comprehensive stress/fault-injection, device recovery, physical-device qualification and release qualification remain outstanding. K8 now passes a QEMU DHCP TX/RX exchange and capability-checked DHCP lease handoff into the Zig interface registry; K8 is not complete and no production-readiness claim is made.
 
 See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 
