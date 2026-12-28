@@ -168,11 +168,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
 
 /// Initialize or rebuild the polling queue. Recovery callers must reset the
 /// transport and revoke old DMA grants before passing reset=false.
-fn initialize_inner(
-    base: u64,
-    window_size: u64,
-    reset: bool,
-) -> Result<u64, BlockError> {
+fn initialize_inner(base: u64, window_size: u64, reset: bool) -> Result<u64, BlockError> {
     let base = usize::try_from(base).map_err(|_| BlockError::BadTransport)?;
     if window_size < 0x200
         || mmio_read(base, REG_MAGIC) != 0x7472_6976
@@ -304,7 +300,6 @@ fn initialize_inner(
     Ok(capacity)
 }
 
-
 /// Reset the transport before revoking DMA grants. If reset is not acknowledged,
 /// the old mappings remain intact and the device stays unavailable.
 pub fn quiesce_for_recovery() -> Result<(), BlockError> {
@@ -315,8 +310,7 @@ pub fn quiesce_for_recovery() -> Result<(), BlockError> {
     unsafe {
         DEVICE_BASE = 0;
     }
-    crate::virtio::reset_transport(base as u64, size, 2)
-        .map_err(|_| BlockError::BadTransport)?;
+    crate::virtio::reset_transport(base as u64, size, 2).map_err(|_| BlockError::BadTransport)?;
     // SAFETY: the device has acknowledged status zero, so it can no longer
     // access the queue, request, data or status buffers.
     unsafe {
