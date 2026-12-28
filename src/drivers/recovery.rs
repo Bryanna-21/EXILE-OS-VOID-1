@@ -64,15 +64,16 @@ pub struct RecoveryController<const N: usize> {
 
 impl<const N: usize> RecoveryController<N> {
     pub const fn new() -> Self {
-        Self { slots: [Slot::EMPTY; N] }
+        Self {
+            slots: [Slot::EMPTY; N],
+        }
     }
 
-    pub fn register(
-        &mut self,
-        key: DeviceKey,
-        max_attempts: u8,
-    ) -> Result<(), RecoveryError> {
-        let slot = self.slots.get_mut(key.slot as usize).ok_or(RecoveryError::InvalidSlot)?;
+    pub fn register(&mut self, key: DeviceKey, max_attempts: u8) -> Result<(), RecoveryError> {
+        let slot = self
+            .slots
+            .get_mut(key.slot as usize)
+            .ok_or(RecoveryError::InvalidSlot)?;
         if slot.key.is_some() {
             return Err(RecoveryError::Occupied);
         }
@@ -172,7 +173,10 @@ impl<const N: usize> RecoveryController<N> {
     }
 
     fn find(&self, key: DeviceKey) -> Result<&Slot, RecoveryError> {
-        let slot = self.slots.get(key.slot as usize).ok_or(RecoveryError::InvalidSlot)?;
+        let slot = self
+            .slots
+            .get(key.slot as usize)
+            .ok_or(RecoveryError::InvalidSlot)?;
         match slot.key {
             Some(current) if current == key => Ok(slot),
             Some(_) => Err(RecoveryError::StaleGeneration),
@@ -181,7 +185,10 @@ impl<const N: usize> RecoveryController<N> {
     }
 
     fn find_mut(&mut self, key: DeviceKey) -> Result<&mut Slot, RecoveryError> {
-        let slot = self.slots.get_mut(key.slot as usize).ok_or(RecoveryError::InvalidSlot)?;
+        let slot = self
+            .slots
+            .get_mut(key.slot as usize)
+            .ok_or(RecoveryError::InvalidSlot)?;
         match slot.key {
             Some(current) if current == key => Ok(slot),
             Some(_) => Err(RecoveryError::StaleGeneration),
@@ -200,17 +207,29 @@ impl<const N: usize> Default for RecoveryController<N> {
 mod tests {
     use super::*;
 
-    const DEVICE: DeviceKey = DeviceKey { slot: 0, generation: 7 };
+    const DEVICE: DeviceKey = DeviceKey {
+        slot: 0,
+        generation: 7,
+    };
 
     #[test]
     fn recovery_requires_quiesce_and_respects_backoff() {
         let mut recovery = RecoveryController::<2>::new();
         recovery.register(DEVICE, 2).unwrap();
-        assert_eq!(recovery.begin_fault(DEVICE, FaultClass::Timeout, 100, 5), Ok(RecoveryState::Quiescing));
+        assert_eq!(
+            recovery.begin_fault(DEVICE, FaultClass::Timeout, 100, 5),
+            Ok(RecoveryState::Quiescing)
+        );
         recovery.mark_quiesced(DEVICE).unwrap();
-        assert_eq!(recovery.begin_reset(DEVICE, 104), Err(RecoveryError::RetryNotReady));
+        assert_eq!(
+            recovery.begin_reset(DEVICE, 104),
+            Err(RecoveryError::RetryNotReady)
+        );
         recovery.begin_reset(DEVICE, 105).unwrap();
-        assert_eq!(recovery.finish_reset(DEVICE, true, 106, 5), Ok(RecoveryState::Active));
+        assert_eq!(
+            recovery.finish_reset(DEVICE, true, 106, 5),
+            Ok(RecoveryState::Active)
+        );
         assert_eq!(recovery.attempts(DEVICE), Ok(0));
     }
 
@@ -218,11 +237,19 @@ mod tests {
     fn repeated_reset_failures_exhaust_the_retry_budget() {
         let mut recovery = RecoveryController::<1>::new();
         recovery.register(DEVICE, 1).unwrap();
-        recovery.begin_fault(DEVICE, FaultClass::Transient, 0, 0).unwrap();
+        recovery
+            .begin_fault(DEVICE, FaultClass::Transient, 0, 0)
+            .unwrap();
         recovery.mark_quiesced(DEVICE).unwrap();
         recovery.begin_reset(DEVICE, 0).unwrap();
-        assert_eq!(recovery.finish_reset(DEVICE, false, 1, 0), Ok(RecoveryState::Failed));
-        assert_eq!(recovery.begin_fault(DEVICE, FaultClass::Timeout, 2, 0), Err(RecoveryError::InvalidState));
+        assert_eq!(
+            recovery.finish_reset(DEVICE, false, 1, 0),
+            Ok(RecoveryState::Failed)
+        );
+        assert_eq!(
+            recovery.begin_fault(DEVICE, FaultClass::Timeout, 2, 0),
+            Err(RecoveryError::InvalidState)
+        );
     }
 
     #[test]
@@ -230,9 +257,15 @@ mod tests {
         let mut recovery = RecoveryController::<1>::new();
         recovery.register(DEVICE, 2).unwrap();
         recovery.unregister(DEVICE).unwrap();
-        let replacement = DeviceKey { slot: 0, generation: 8 };
+        let replacement = DeviceKey {
+            slot: 0,
+            generation: 8,
+        };
         recovery.register(replacement, 2).unwrap();
-        assert_eq!(recovery.begin_fault(DEVICE, FaultClass::Timeout, 0, 0), Err(RecoveryError::StaleGeneration));
+        assert_eq!(
+            recovery.begin_fault(DEVICE, FaultClass::Timeout, 0, 0),
+            Err(RecoveryError::StaleGeneration)
+        );
         assert_eq!(recovery.state(replacement), Ok(RecoveryState::Active));
     }
 
@@ -240,7 +273,10 @@ mod tests {
     fn fatal_fault_fails_without_retry() {
         let mut recovery = RecoveryController::<1>::new();
         recovery.register(DEVICE, 3).unwrap();
-        assert_eq!(recovery.begin_fault(DEVICE, FaultClass::Fatal, 0, 10), Ok(RecoveryState::Failed));
+        assert_eq!(
+            recovery.begin_fault(DEVICE, FaultClass::Fatal, 0, 10),
+            Ok(RecoveryState::Failed)
+        );
         assert_eq!(recovery.attempts(DEVICE), Ok(0));
     }
 }
