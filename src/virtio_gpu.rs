@@ -195,8 +195,6 @@ static mut DMA_CONTROL: Option<DmaMapping> = None;
 static mut DMA_FRAMEBUFFER: Option<DmaMapping> = None;
 static mut DEVICE_BASE: usize = 0;
 static mut LAST_USED: u16 = 0;
-static mut DISPLAY_WIDTH: u32 = 0;
-static mut DISPLAY_HEIGHT: u32 = 0;
 
 #[inline]
 fn mmio_read(base: usize, offset: usize) -> u32 {
@@ -228,6 +226,7 @@ fn configure_queue(base: usize, address: u64) -> Result<(), GpuError> {
 }
 
 unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> {
+    unsafe {
     if request.is_empty() || request.len() > 64 || DEVICE_BASE == 0 {
         return Err(GpuError::InvalidResponse);
     }
@@ -278,6 +277,7 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
         }
     }
     Err(GpuError::CommandTimeout)
+    }
 }
 
 fn header(command_type: u32) -> Header {
@@ -414,14 +414,5 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
         return Err(GpuError::InvalidResponse);
     }
 
-    unsafe {
-        DISPLAY_WIDTH = width;
-        DISPLAY_HEIGHT = height;
-    }
     Ok((width, height))
-}
-
-pub fn mode() -> Option<(u32, u32)> {
-    // SAFETY: initialized once before userspace and read-only afterwards.
-    unsafe { if DISPLAY_WIDTH == 0 || DISPLAY_HEIGHT == 0 { None } else { Some((DISPLAY_WIDTH, DISPLAY_HEIGHT)) } }
 }
