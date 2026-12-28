@@ -58,6 +58,50 @@ fn networkConfigSelfTest() bool {
     return true;
 }
 
+
+fn networkPacketSelfTest() bool {
+    var config: abi.NetworkConfig = undefined;
+    syscall.networkConfig(&config) catch return false;
+    if (isZeroAddress(config.gateway) or isZeroAddress(config.address)) return false;
+
+    const arp = @import("../network/arp.zig");
+    const ethernet = @import("../network/ethernet.zig");
+    const types = @import("../network/types.zig");
+    const local_mac = types.MacAddress{ .octets = config.mac };
+    const local_ip = types.IPv4{ .octets = config.address };
+    const gateway = types.IPv4{ .octets = config.gateway };
+    const broadcast = types.MacAddress{ .octets = .{ 255, 255, 255, 255, 255, 255 } };
+
+    var arp_payload: [28]u8 = undefined;
+    arp.buildRequest(local_mac, local_ip, gateway, &arp_payload);
+    var request: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    const frame = ethernet.encode(broadcast, local_mac, 0x0806, &arp_payload, &request) catch return false;
+    const sent = syscall.networkSend(frame) catch return false;
+    if (sent != frame.len) return false;
+
+    var response: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    var attempt: usize = 0;
+    while (attempt < 400) : (attempt += 1) {
+        if (syscall.networkReceive(&response)) |maybe_length| {
+            if (maybe_length) |length| {
+                const received = ethernet.parse(response[0..length]) catch {
+                    syscall.sleep(1);
+                    continue;
+                };
+                if (received.ether_type == 0x0806) {
+                    if (arp.isReply(received.payload, gateway, local_ip, local_mac)) |_| {
+                        return true;
+                    } else |_| {}
+                }
+            }
+        } else |_| {
+            return false;
+        }
+        syscall.sleep(1);
+    }
+    return false;
+}
+
 fn fileTestFailure(stage: []const u8) bool {
     _ = syscall.write("NEBULA-INIT: file test failed at ") catch {};
     _ = syscall.write(stage) catch {};
@@ -234,6 +278,12 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: network config PASS\n") catch {};
     } else {
         _ = syscall.write("NEBULA-INIT: network config FAIL\n") catch {};
+    }
+
+    if (networkPacketSelfTest()) {
+        _ = syscall.write("NEBULA-INIT: network packet TX/RX PASS\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: network packet TX/RX FAIL\n") catch {};
     }
 
     if (inputEventSelfTest()) {
