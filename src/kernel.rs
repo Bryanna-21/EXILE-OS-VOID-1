@@ -2803,10 +2803,12 @@ fn build_two_page_failure_elf() -> [u8; 257] {
 /// All held frames are returned after the test; the complete process slot must be clean.
 fn failed_user_elf_spawn_rollback_self_test() -> bool {
     const HELD_RUNS: usize = 256;
+    // The four-page user stack and architecture-specific page-table roots must be
+    // established before the rollback probe can starve the second ELF image page.
     #[cfg(target_arch = "aarch64")]
-    const KEEP_FREE: usize = 10;
+    const KEEP_FREE: usize = 14;
     #[cfg(target_arch = "arm")]
-    const KEEP_FREE: usize = 12;
+    const KEEP_FREE: usize = 16;
 
     let baseline_active = process_table().active();
     let reservation = with_frames(|pool| {
