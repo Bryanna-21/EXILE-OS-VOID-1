@@ -1166,7 +1166,13 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                 }
                                 kprintln!(
                                     "driver: {} active; MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}; DHCP discover/offer PASS",
-                                    driver, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+                                    driver,
+                                    mac[0],
+                                    mac[1],
+                                    mac[2],
+                                    mac[3],
+                                    mac[4],
+                                    mac[5]
                                 );
                                 kprintln!("virtio-net: DHCP discover/offer PASS");
                             }
