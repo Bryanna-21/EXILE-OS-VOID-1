@@ -521,10 +521,12 @@ fn recover_network_after_timeout() -> bool {
         if attempt == 0
             && locked(|| network_recovery().mark_quiesced(NETWORK_RECOVERY_KEY)).is_err()
         {
+            let _ = locked(|| network_recovery().fail(NETWORK_RECOVERY_KEY));
             return false;
         }
         let now = monotonic_ns();
         if locked(|| network_recovery().begin_reset(NETWORK_RECOVERY_KEY, now)).is_err() {
+            let _ = locked(|| network_recovery().fail(NETWORK_RECOVERY_KEY));
             return false;
         }
         let reset = locked(crate::virtio_net::reinitialize_after_recovery);
