@@ -1864,15 +1864,6 @@ pub fn spawn_kernel(entry: extern "C" fn(usize), arg: usize, prio: u8) -> Option
     spawn(entry as *const () as usize, arg, prio, false)
 }
 
-/// Start an EL0/PL0 process. `entry` must lie inside the user text section.
-pub fn spawn_user(entry: usize, arg: usize, prio: u8) -> Option<usize> {
-    let (lo, hi) = arch::user_text();
-    if (entry as u64) < lo || entry as u64 >= hi {
-        return None;
-    }
-    spawn(entry, arg, prio, true)
-}
-
 fn ipc_channel_object(receiver_slot: usize) -> u32 {
     0x8000_0000 | receiver_slot as u32
 }
@@ -3023,13 +3014,46 @@ fn spawn_user_elf_detailed(bytes: &[u8], prio: u8) -> Result<usize, usize> {
         Machine::Arm
     };
     let plan = elf::validate(bytes, machine).map_err(|_| 0usize)?;
+    spawn_user_elf_plan(bytes, &plan, prio, plan.entry as usize, 0)
+}
 
+/// Load the same validated embedded image at a caller-selected executable entry.
+/// The requested entry must belong to a PF_X segment; arbitrary user addresses are rejected.
+fn spawn_user_elf_detailed_at(
+    bytes: &[u8],
+    prio: u8,
+    entry: usize,
+    arg: usize,
+) -> Result<usize, usize> {
+    let machine = if cfg!(target_arch = "aarch64") {
+        Machine::Aarch64
+    } else {
+        Machine::Arm
+    };
+    let plan = elf::validate(bytes, machine).map_err(|_| 0usize)?;
+    let entry = entry as u64;
+    if !plan
+        .iter()
+        .any(|segment| segment.flags & 1 != 0 && entry >= segment.memory.start && entry < segment.memory.end)
+    {
+        return Err(0);
+    }
+    spawn_user_elf_plan(bytes, &plan, prio, entry as usize, arg)
+}
+
+fn spawn_user_elf_plan(
+    bytes: &[u8],
+    plan: &LoadPlan,
+    prio: u8,
+    entry: usize,
+    arg: usize,
+) -> Result<usize, usize> {
     // Keep the new thread unrunnable until its managed root and every ELF page
     // are installed. The outer lock prevents IRQ-driven scheduling from observing
     // a partially initialized process.
     locked(|| {
-        let slot = spawn(plan.entry as usize, 0, prio, true).ok_or(0usize)?;
-        match load_user_elf_pages(slot, bytes, &plan) {
+        let slot = spawn(entry, arg, prio, true).ok_or(0usize)?;
+        match load_user_elf_pages(slot, bytes, plan) {
             Ok(_) => Ok(slot),
             Err(mapped_pages) => {
                 let (stack, pid, parent) =
@@ -3046,6 +3070,17 @@ fn spawn_user_elf_detailed(bytes: &[u8], prio: u8) -> Result<usize, usize> {
 /// Create a new isolated user process from a validated, statically linked ELF image.
 pub fn spawn_user_elf(bytes: &[u8], prio: u8) -> Option<usize> {
     spawn_user_elf_detailed(bytes, prio).ok()
+}
+
+/// Spawn a child from the embedded init image at one of its executable entry points.
+/// Child address spaces receive a complete private image and stack; device capabilities
+/// remain ungranted unless a separate explicit grant is performed.
+pub fn spawn_embedded_entry(entry: usize, arg: usize) -> Option<u64> {
+    if EMBEDDED_INIT_ELF.is_empty() {
+        return None;
+    }
+    let slot = spawn_user_elf_detailed_at(EMBEDDED_INIT_ELF, 5, entry, arg).ok()?;
+    Some(process_id(slot))
 }
 
 /// Spawn the build-integrated Zig init executable. Returns its process identifier.
@@ -3559,27 +3594,25 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let parent = sched().current;
-        match spawn_user(a0 as usize, a1 as usize, 5) {
-            Some(id) => {
-                let pid = process_id(id);
-                kprintln!(
-                    "process: parent slot {} spawned slot {} pid {:#x}",
-                    parent,
-                    id,
-                    pid
-                );
-                fr.set_ret(pid);
-            }
-            None => {
-                let (lo, hi) = arch::user_text();
-                kprintln!(
-                    "process: rejected entry {:#x}, user text {:#x}..{:#x}",
-                    a0,
-                    lo,
-                    hi
-                );
-                fr.set_ret(ERR);
-            }
+        let entry = usize::try_from(a0);
+        let argument = usize::try_from(a1);
+        match (entry, argument) {
+            (Ok(entry), Ok(argument)) => match spawn_embedded_entry(entry, argument) {
+                Some(pid) => {
+                    kprintln!(
+                        "process: parent slot {} spawned embedded child pid {:#x} entry {:#x}",
+                        parent,
+                        pid,
+                        entry
+                    );
+                    fr.set_ret(pid);
+                }
+                None => {
+                    kprintln!("process: rejected embedded child entry {:#x}", a0);
+                    fr.set_ret(ERR);
+                }
+            },
+            _ => fr.set_ret(ERR),
         }
         return f;
     }
