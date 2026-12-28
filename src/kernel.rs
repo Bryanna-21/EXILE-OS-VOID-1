@@ -3071,12 +3071,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
     }
     if crate::virtio_input::device_count() != 0 {
         let input_grant = locked(|| {
-            handle_table().insert(
-                pid,
-                INPUT_DEVICE_OBJECT_ID,
-                ObjectType::Device,
-                RIGHT_READ,
-            )
+            handle_table().insert(pid, INPUT_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_READ)
         });
         if input_grant.is_err() {
             fatal("could not grant embedded init its input-event capability");
