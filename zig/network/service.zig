@@ -1,4 +1,4 @@
-const types = @import("types.zig");
+pub const types = @import("types.zig");
 const wifi = @import("wifi.zig");
 const std = @import("std");
 
