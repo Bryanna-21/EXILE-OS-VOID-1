@@ -55,11 +55,15 @@ pub export fn systemUiServiceEntry(parent_pid: usize) noreturn {
     serviceWorker(parent_pid, 3);
 }
 
-/// Exercise the production spawn/wait backend and parent-child IPC authority at boot.
-/// These are bounded lifecycle workers, not yet the persistent production service set.
-pub fn run() bool {
-    var supervisor = supervisor_mod.Supervisor{};
+/// One init instance sequentially qualifies all bounded service entrypoints.
+/// Sequential launch keeps peak child-process use within the small QEMU process budget.
+/// Dependency ordering and restart policy are independently exercised by supervisor host tests.
+pub fn run() ?bool {
+    // Two identical init ELFs boot for isolation qualification. Only the odd-PID
+    // instance owns this service lifecycle test, avoiding duplicate child trees.
+    if ((syscall.currentPid() & 1) == 0) return null;
 
+    var supervisor = supervisor_mod.Supervisor{};
     const runtime = supervisor.register(
         "runtime",
         &.{},
@@ -70,7 +74,7 @@ pub fn run() bool {
     ) catch return false;
     const input = supervisor.register(
         "input-broker",
-        &.{runtime},
+        &.{},
         .never,
         0,
         @intFromPtr(&inputBrokerServiceEntry),
@@ -78,7 +82,7 @@ pub fn run() bool {
     ) catch return false;
     const system_ui = supervisor.register(
         "system-ui",
-        &.{input},
+        &.{},
         .never,
         0,
         @intFromPtr(&systemUiServiceEntry),
@@ -86,54 +90,32 @@ pub fn run() bool {
     ) catch return false;
 
     const backend = backend_mod.kernelBackend();
-    var started: [service_count]supervisor_mod.Id = undefined;
-    var started_count: usize = 0;
-    while (started_count < service_count) {
+    const services = [_]supervisor_mod.Id{ runtime, input, system_ui };
+    for (services, 0..) |expected_id, index| {
         const next = supervisor.startNext(backend) catch return false;
-        if (next) |id| {
-            started[started_count] = id;
-            started_count += 1;
-        } else {
-            break;
-        }
-    }
-    if (started_count != service_count or started[0] != runtime or
-        started[1] != input or started[2] != system_ui)
-    {
-        return false;
-    }
+        const id = next orelse return false;
+        if (id != expected_id) return false;
 
-    for (started, 0..) |id, index| {
         const pid = supervisor.processId(id) orelse return false;
-        if (!sendCommand(pid, 'S', @intCast(index + 1))) return false;
-    }
+        const service_id: u8 = @intCast(index + 1);
+        if (!sendCommand(pid, 'S', service_id)) return false;
 
-    var ready_mask: u8 = 0;
-    var ready_count: usize = 0;
-    while (ready_count < service_count) {
         var message = abi.IpcMessage{
             .len = 0,
             .bytes = [_]u8{0} ** 64,
         };
         const length = (syscall.receive(&message) catch return false) orelse return false;
-        if (length != 2 or message.len != 2 or message.bytes[0] != 'R') return false;
-        const service_id = message.bytes[1];
-        if (service_id == 0 or service_id > service_count) return false;
-        const bit = @as(u8, 1) << @intCast(service_id - 1);
-        if ((ready_mask & bit) != 0) return false;
-        ready_mask |= bit;
-        ready_count += 1;
-    }
-    if (ready_mask != 0b111) return false;
+        if (length != 2 or message.len != 2 or message.bytes[0] != 'R' or
+            message.bytes[1] != service_id)
+        {
+            return false;
+        }
 
-    for (started, 0..) |id, index| {
-        const pid = supervisor.processId(id) orelse return false;
-        if (!sendCommand(pid, 'X', @intCast(index + 1))) return false;
-    }
-
-    for (started) |id| {
+        if (!sendCommand(pid, 'X', service_id)) return false;
         const status = supervisor.reap(id, backend) catch return false;
-        if (status != 0 or supervisor.state(id) != .stopped) return false;
+        if (status != 0) return false;
+        const state = supervisor.state(id) orelse return false;
+        if (state != .stopped) return false;
     }
     return true;
 }
