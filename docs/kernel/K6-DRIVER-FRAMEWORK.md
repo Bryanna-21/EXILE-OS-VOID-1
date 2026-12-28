@@ -21,7 +21,7 @@ The registry owns metadata and resource claims. It does not pretend to own the h
 - Every validated VirtIO-MMIO device is recorded with its MMIO window and optional IRQ claim.
 - The block device is matched, bound and transitioned through probing.
 - A successful `virtio_blk::initialize` moves the device to active; initialization failure records a failed probe.
-- Network, GPU, input and other unmatched devices remain discovery-only and are not advertised as operational.
+- Network and GPU now have live QEMU drivers: the network path qualifies DHCP TX/RX and the GPU path qualifies 2D scanout. Input remains discovery-only. These QEMU paths do not imply physical-device readiness.
 - Existing sector-0 read and sector-1 write/read-back checks remain intact on AArch64 and ARMv7-A.
 
 ## Storage and VFS foundation
@@ -34,7 +34,7 @@ PR #28 added the shared block-device contract, bounded borrowed RAM disk, Nebula
 - Add explicit DMA mapping/bounce-buffer ownership and cache-maintenance policy; current QEMU block DMA uses static identity-mapped kernel buffers.
 - Add driver callbacks and controlled resource release for real device removal/recovery.
 - Mount a persistent filesystem through a production VirtIO block adapter and expose process-owned file descriptors through a versioned syscall ABI.
-- Implement packet I/O, display presentation and userspace input delivery. These remain discovery-only.
+- Implement general network packet APIs/sockets and userspace display submission/composition. Add hardware-backed input event delivery. Physical-device support remains outstanding.
 
 ## Validation
 
