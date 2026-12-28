@@ -58,7 +58,6 @@ fn networkConfigSelfTest() bool {
     return true;
 }
 
-
 fn networkPacketSelfTest() bool {
     var config: abi.NetworkConfig = undefined;
     syscall.networkConfig(&config) catch return false;
@@ -75,7 +74,13 @@ fn networkPacketSelfTest() bool {
     var arp_payload: [28]u8 = undefined;
     arp.buildRequest(local_mac, local_ip, gateway, &arp_payload);
     var request: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
-    const frame = ethernet.encode(broadcast, local_mac, 0x0806, &arp_payload, &request) catch return false;
+    const frame = ethernet.encode(
+        broadcast,
+        local_mac,
+        0x0806,
+        &arp_payload,
+        &request,
+    ) catch return false;
     const sent = syscall.networkSend(frame) catch return false;
     if (sent != frame.len) return false;
 
