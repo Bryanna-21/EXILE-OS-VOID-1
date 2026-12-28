@@ -64,3 +64,51 @@ pub fn probe(base: u64, size: u64) -> Result<DeviceInfo, ProbeError> {
         kind,
     })
 }
+
+/// Bounded failure-aware reset handshake for a discovered legacy VirtIO-MMIO device.
+/// A successful return guarantees the device reported status zero before a driver
+/// rebuilds queues or republishes DMA mappings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetError {
+    InvalidRange,
+    BadMagic,
+    WrongDevice,
+    UnsupportedVersion,
+    Timeout,
+}
+
+const REG_STATUS: usize = 0x070;
+const RESET_POLL_LIMIT: usize = 100_000;
+
+fn write32(base: usize, offset: usize, value: u32) {
+    // SAFETY: caller validates the FDT-discovered MMIO window and register offset.
+    unsafe { core::ptr::write_volatile((base + offset) as *mut u32, value) }
+}
+
+/// Reset one legacy MMIO v1 device and wait for the device's status register to clear.
+pub fn reset_transport(base: u64, size: u64, expected_device_id: u32) -> Result<(), ResetError> {
+    if base >= (1 << 30) || base & 3 != 0 || size < 0x074 {
+        return Err(ResetError::InvalidRange);
+    }
+    let base = base as usize;
+    if read32(base, 0x000) != 0x7472_6976 {
+        return Err(ResetError::BadMagic);
+    }
+    if read32(base, 0x004) != 1 {
+        return Err(ResetError::UnsupportedVersion);
+    }
+    if read32(base, 0x008) != expected_device_id {
+        return Err(ResetError::WrongDevice);
+    }
+
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    write32(base, REG_STATUS, 0);
+    for _ in 0..RESET_POLL_LIMIT {
+        if read32(base, REG_STATUS) == 0 {
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            return Ok(());
+        }
+        core::hint::spin_loop();
+    }
+    Err(ResetError::Timeout)
+}

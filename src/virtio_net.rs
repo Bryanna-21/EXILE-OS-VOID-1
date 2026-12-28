@@ -191,7 +191,8 @@ pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
         return Err(NetError::UnsupportedVersion);
     }
 
-    mmio_write(base, REG_STATUS, 0);
+    crate::virtio::reset_transport(base as u64, window_size, 1)
+        .map_err(|_| NetError::BadTransport)?;
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     mmio_write(base, REG_DEVICE_FEATURES_SEL, 0);

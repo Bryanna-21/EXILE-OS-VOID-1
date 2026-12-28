@@ -184,7 +184,8 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u32, InputError> {
         return Err(InputError::TooManyDevices);
     }
 
-    mmio_write(base, REG_STATUS, 0);
+    crate::virtio::reset_transport(base as u64, window_size, 18)
+        .map_err(|_| InputError::BadTransport)?;
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
