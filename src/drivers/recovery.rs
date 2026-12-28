@@ -316,6 +316,18 @@ mod tests {
     }
 
     #[test]
+    fn failed_quiesce_quarantines_device_and_rejects_new_faults() {
+        let mut recovery = RecoveryController::<1>::new();
+        recovery.register(DEVICE, 2).unwrap();
+        recovery.begin_fault(DEVICE, FaultClass::Timeout, 0, 0).unwrap();
+        assert_eq!(recovery.fail(DEVICE), Ok(RecoveryState::Failed));
+        assert_eq!(
+            recovery.begin_fault(DEVICE, FaultClass::Timeout, 1, 0),
+            Err(RecoveryError::InvalidState)
+        );
+    }
+
+    #[test]
     fn fatal_fault_fails_without_retry() {
         let mut recovery = RecoveryController::<1>::new();
         recovery.register(DEVICE, 3).unwrap();
