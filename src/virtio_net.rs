@@ -336,7 +336,10 @@ pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
 
 /// Transmit one bounded Ethernet frame through queue 1.
 fn transmit(frame: &[u8]) -> Result<(), NetError> {
-    if frame.len() < 14 || frame.len() > MAX_FRAME_BYTES || frame.len() + VNET_HEADER_SIZE > TX_BUFFER_SIZE {
+    if frame.len() < 14
+        || frame.len() > MAX_FRAME_BYTES
+        || frame.len() + VNET_HEADER_SIZE > TX_BUFFER_SIZE
+    {
         return Err(NetError::PacketTooLarge);
     }
     // SAFETY: called during single-core boot; the single TX queue is not shared.
@@ -468,7 +471,6 @@ fn receive_dhcp_offer(
     Err(NetError::RxTimeout)
 }
 
-
 /// Transmit one validated Ethernet-II frame through the kernel-owned TX queue.
 pub fn send_frame(frame: &[u8]) -> Result<(), NetError> {
     transmit(frame)
@@ -516,11 +518,12 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
             return Err(NetError::DmaViolation);
         }
         let frame_len = length.saturating_sub(VNET_HEADER_SIZE);
-        let valid_length = length >= VNET_HEADER_SIZE + 14 && length <= RX_BUFFER_SIZE && frame_len <= MAX_FRAME_BYTES;
+        let valid_length = length >= VNET_HEADER_SIZE + 14
+            && length <= RX_BUFFER_SIZE
+            && frame_len <= MAX_FRAME_BYTES;
         let copied = if valid_length && frame_len <= output.len() {
-            output[..frame_len].copy_from_slice(
-                &(*buffers)[id].0[VNET_HEADER_SIZE..VNET_HEADER_SIZE + frame_len],
-            );
+            output[..frame_len]
+                .copy_from_slice(&(*buffers)[id].0[VNET_HEADER_SIZE..VNET_HEADER_SIZE + frame_len]);
             Some(frame_len)
         } else {
             None
@@ -528,8 +531,14 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
         // Recycle the exact descriptor only after all packet bytes have been copied.
         let available = read_volatile(addr_of!((*queue).available.index));
         let available_slot = (available as usize) & (QUEUE_SIZE - 1);
-        write_volatile(addr_of_mut!((*queue).available.ring[available_slot]), id as u16);
-        write_volatile(addr_of_mut!((*queue).available.index), available.wrapping_add(1));
+        write_volatile(
+            addr_of_mut!((*queue).available.ring[available_slot]),
+            id as u16,
+        );
+        write_volatile(
+            addr_of_mut!((*queue).available.index),
+            available.wrapping_add(1),
+        );
         fence(Ordering::SeqCst);
         if !valid_length {
             return Err(NetError::InvalidCompletion);
