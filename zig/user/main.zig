@@ -160,7 +160,7 @@ fn fileSyscallSelfTest() bool {
 fn capabilitySelfTest() bool {
     var cursor: usize = 0;
     var block_device_seen = false;
-    var network_config_seen = false;
+    var read_only_device_count: usize = 0;
     while (true) {
         var listed: abi.CapabilityInfo = undefined;
         const next = syscall.capabilityNext(cursor, &listed) catch return false;
@@ -183,11 +183,27 @@ fn capabilitySelfTest() bool {
             } else if ((listed.rights & abi.CAP_RIGHT_READ) != 0 and
                 (listed.rights & abi.CAP_RIGHT_WRITE) == 0)
             {
-                network_config_seen = true;
+                read_only_device_count += 1;
             }
         }
     }
-    return block_device_seen and network_config_seen;
+    // Network configuration and input events are separate read-only device grants.
+    return block_device_seen and read_only_device_count >= 2;
+}
+
+fn inputEventSelfTest() bool {
+    var attempt: usize = 0;
+    while (attempt < 800) : (attempt += 1) {
+        var event: abi.InputEvent = undefined;
+        const available = syscall.inputEvent(&event) catch return false;
+        if (available and event.device_id != 0 and event.event_type == 1 and
+            event.code == 30 and event.value == 1)
+        {
+            return true; // Linux EV_KEY / KEY_A press delivered by QEMU.
+        }
+        syscall.sleep(1);
+    }
+    return false;
 }
 
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
@@ -203,6 +219,12 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: network config PASS\n") catch {};
     } else {
         _ = syscall.write("NEBULA-INIT: network config FAIL\n") catch {};
+    }
+
+    if (inputEventSelfTest()) {
+        _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\\n") catch {};
     }
 
     // Exercise the block boundary without assuming a marker or modifying the disk.
