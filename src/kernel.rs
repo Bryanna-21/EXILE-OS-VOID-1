@@ -3032,10 +3032,9 @@ fn spawn_user_elf_detailed_at(
     };
     let plan = elf::validate(bytes, machine).map_err(|_| 0usize)?;
     let entry = entry as u64;
-    if !plan
-        .iter()
-        .any(|segment| segment.flags & 1 != 0 && entry >= segment.memory.start && entry < segment.memory.end)
-    {
+    if !plan.iter().any(|segment| {
+        segment.flags & 1 != 0 && entry >= segment.memory.start && entry < segment.memory.end
+    }) {
         return Err(0);
     }
     spawn_user_elf_plan(bytes, &plan, prio, entry as usize, arg)
