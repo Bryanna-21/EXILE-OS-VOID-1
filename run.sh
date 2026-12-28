@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the Rust kernel on QEMU virt with FDT-described virtio block, network, GPU and input devices.
-# The block path probes existing filesystem metadata without modifying unformatted media; other devices remain discovery-only.
+# The block path preserves unknown media; VirtIO network TX/RX is qualified with a QEMU DHCP exchange.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
