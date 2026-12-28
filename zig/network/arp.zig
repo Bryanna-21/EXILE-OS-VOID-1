@@ -49,7 +49,7 @@ pub fn buildRequest(sender_mac: types.MacAddress, sender_ip: types.IPv4, target_
 
 /// Validate that an ARP reply is addressed to this interface and answers its query.
 pub fn isReply(payload: []const u8, sender_ip: types.IPv4, target_ip: types.IPv4, target_mac: types.MacAddress) Error!types.MacAddress {
-    if (payload.len != 28 or payload[0] != 0 or payload[1] != 1 or
+    if (payload.len < 28 or payload[0] != 0 or payload[1] != 1 or
         payload[2] != 0x08 or payload[3] != 0 or payload[4] != 6 or
         payload[5] != 4 or payload[6] != 0 or payload[7] != 2)
     {
@@ -84,4 +84,7 @@ test "ARP request encoding and reply validation bind both endpoints" {
     try t.expectEqual(@as(u16, 1), (@as(u16, request[6]) << 8) | request[7]);
     const reply = [_]u8{ 0, 1, 8, 0, 6, 4, 0, 2, 2, 0, 0, 0, 0, 2, 10, 0, 2, 2, 2, 0, 0, 0, 0, 1, 10, 0, 2, 15 };
     try t.expect(types.MacAddress.eql(peer_mac, try isReply(&reply, peer_ip, local_ip, local_mac)));
+    var padded_reply = [_]u8{0} ** 46;
+    @memcpy(padded_reply[0..reply.len], &reply);
+    try t.expect(types.MacAddress.eql(peer_mac, try isReply(&padded_reply, peer_ip, local_ip, local_mac)));
 }
