@@ -269,25 +269,32 @@ fn inputEventSelfTest() bool {
     return false;
 }
 
+fn dnsTransportFailure(stage: []const u8) bool {
+    _ = syscall.write("NEBULA-INIT: DNS transport stage FAIL: ") catch {};
+    _ = syscall.write(stage) catch {};
+    _ = syscall.write("\n") catch {};
+    return false;
+}
+
 fn dnsTransportSelfTest() bool {
     var config: abi.NetworkConfig = undefined;
-    syscall.networkConfig(&config) catch return false;
-    if (isZeroAddress(config.address) or isZeroAddress(config.dns)) return false;
+    syscall.networkConfig(&config) catch return dnsTransportFailure("config");
+    if (isZeroAddress(config.address) or isZeroAddress(config.dns)) return dnsTransportFailure("config-address");
 
     const local_mac = types.MacAddress{ .octets = config.mac };
     const local_ip = types.IPv4{ .octets = config.address };
     const server_ip = types.IPv4{ .octets = config.dns };
-    const peer_mac = resolveArpPeer(local_mac, local_ip, server_ip) orelse return false;
+    const peer_mac = resolveArpPeer(local_mac, local_ip, server_ip) orelse return dnsTransportFailure("arp");
 
     var query_buffer: [128]u8 = undefined;
-    const query = dns_protocol.buildAQuery(0x4e42, "example.com", &query_buffer) catch return false;
+    const query = dns_protocol.buildAQuery(0x4e42, "example.com", &query_buffer) catch return dnsTransportFailure("dns-query");
     var udp_buffer: [256]u8 = undefined;
-    const datagram = udp.encode(53000, 53, query, config.address, config.dns, &udp_buffer) catch return false;
+    const datagram = udp.encode(53000, 53, query, config.address, config.dns, &udp_buffer) catch return dnsTransportFailure("udp-encode");
     var ip_buffer: [512]u8 = undefined;
-    const packet = ipv4.encode(config.address, config.dns, 17, datagram, 0x4e42, &ip_buffer) catch return false;
+    const packet = ipv4.encode(config.address, config.dns, 17, datagram, 0x4e42, &ip_buffer) catch return dnsTransportFailure("ipv4-encode");
     var frame_buffer: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
-    const outbound = ethernet.encode(peer_mac, local_mac, 0x0800, packet, &frame_buffer) catch return false;
-    if ((syscall.networkSend(outbound) catch return false) != outbound.len) return false;
+    const outbound = ethernet.encode(peer_mac, local_mac, 0x0800, packet, &frame_buffer) catch return dnsTransportFailure("ethernet-encode");
+    if ((syscall.networkSend(outbound) catch return dnsTransportFailure("tx-error")) != outbound.len) return dnsTransportFailure("tx-length");
 
     var received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
     var attempt: usize = 0;
@@ -307,9 +314,9 @@ fn dnsTransportSelfTest() bool {
         const response = udp.parse(ip.payload, ip.source, ip.destination) catch continue;
         if (response.source_port != 53 or response.destination_port != 53000) continue;
         const parsed = dns_protocol.parseAResponse(response.payload, 0x4e42) catch continue;
-        return parsed.answer_count != 0;
+        return if (parsed.answer_count != 0) true else dnsTransportFailure("empty-answer");
     }
-    return false;
+    return dnsTransportFailure("response-timeout");
 }
 
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
