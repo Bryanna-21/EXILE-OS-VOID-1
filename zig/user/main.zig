@@ -94,8 +94,12 @@ fn networkPacketSelfTest() bool {
                     continue;
                 };
                 if (received.ether_type == 0x0806) {
-                    if (arp.isReply(received.payload, gateway, local_ip, local_mac)) |_| {
-                        return true;
+                    if (arp.isReply(received.payload, gateway, local_ip, local_mac)) |peer_mac| {
+                        if (types.MacAddress.eql(received.source, peer_mac) and
+                            types.MacAddress.eql(received.destination, local_mac))
+                        {
+                            return true;
+                        }
                     } else |_| {}
                 }
             }
