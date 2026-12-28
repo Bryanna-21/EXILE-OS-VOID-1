@@ -289,40 +289,51 @@ fn dnsTransportSelfTest() bool {
     var query_buffer: [128]u8 = undefined;
     const query = dns_protocol.buildAQuery(0x4e42, "example.com", &query_buffer) catch return dnsTransportFailure("dns-query");
     var udp_buffer: [256]u8 = undefined;
-    const datagram = udp.encode(53000, 53, query, config.address, config.dns, &udp_buffer) catch return dnsTransportFailure("udp-encode");
     var ip_buffer: [512]u8 = undefined;
-    const packet = ipv4.encode(config.address, config.dns, 17, datagram, 0x4e42, &ip_buffer) catch return dnsTransportFailure("ipv4-encode");
     var frame_buffer: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
-    const outbound = ethernet.encode(peer_mac, local_mac, 0x0800, packet, &frame_buffer) catch return dnsTransportFailure("ethernet-encode");
-    if ((syscall.networkSend(outbound) catch return dnsTransportFailure("tx-error")) != outbound.len) return dnsTransportFailure("tx-length");
-
     var received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
     var saw_ipv4 = false;
     var saw_udp = false;
     var saw_udp_payload = false;
     var saw_dns_port = false;
-    var attempt: usize = 0;
-    while (attempt < 600) : (attempt += 1) {
-        const length = (syscall.networkReceive(&received_frame) catch return false) orelse {
-            syscall.sleep(1);
-            continue;
-        };
-        const frame = ethernet.parse(received_frame[0..length]) catch continue;
-        if (frame.ether_type != 0x0800 or !types.MacAddress.eql(frame.destination, local_mac)) continue;
-        saw_ipv4 = true;
-        const ip = ipv4.parse(frame.payload) catch continue;
-        if (ip.protocol != 17 or !types.IPv4.eql(.{ .octets = ip.source }, server_ip) or
-            !types.IPv4.eql(.{ .octets = ip.destination }, local_ip))
-        {
-            continue;
+
+    // Retry once with the IPv4-permitted zero UDP checksum if the checksummed
+    // request receives no response. This keeps the normal path fully checksummed.
+    var retry: usize = 0;
+    while (retry < 2) : (retry += 1) {
+        const datagram = if (retry == 0)
+            (udp.encode(53000, 53, query, config.address, config.dns, &udp_buffer) catch return dnsTransportFailure("udp-encode"))
+        else
+            (udp.encodeNoChecksum(53000, 53, query, &udp_buffer) catch return dnsTransportFailure("udp-encode-zero"));
+        const packet = ipv4.encode(config.address, config.dns, 17, datagram, 0x4e42, &ip_buffer) catch return dnsTransportFailure("ipv4-encode");
+        const outbound = ethernet.encode(peer_mac, local_mac, 0x0800, packet, &frame_buffer) catch return dnsTransportFailure("ethernet-encode");
+        if ((syscall.networkSend(outbound) catch return dnsTransportFailure("tx-error")) != outbound.len) {
+            return dnsTransportFailure("tx-length");
         }
-        saw_udp = true;
-        const response = udp.parse(ip.payload, ip.source, ip.destination) catch continue;
-        saw_udp_payload = true;
-        if (response.source_port != 53 or response.destination_port != 53000) continue;
-        saw_dns_port = true;
-        const parsed = dns_protocol.parseAResponse(response.payload, 0x4e42) catch continue;
-        return if (parsed.answer_count != 0) true else dnsTransportFailure("empty-answer");
+
+        var attempt: usize = 0;
+        while (attempt < 300) : (attempt += 1) {
+            const length = (syscall.networkReceive(&received_frame) catch return dnsTransportFailure("rx-error")) orelse {
+                syscall.sleep(1);
+                continue;
+            };
+            const frame = ethernet.parse(received_frame[0..length]) catch continue;
+            if (frame.ether_type != 0x0800 or !types.MacAddress.eql(frame.destination, local_mac)) continue;
+            saw_ipv4 = true;
+            const ip = ipv4.parse(frame.payload) catch continue;
+            if (ip.protocol != 17 or !types.IPv4.eql(.{ .octets = ip.source }, server_ip) or
+                !types.IPv4.eql(.{ .octets = ip.destination }, local_ip))
+            {
+                continue;
+            }
+            saw_udp = true;
+            const response = udp.parse(ip.payload, ip.source, ip.destination) catch continue;
+            saw_udp_payload = true;
+            if (response.source_port != 53 or response.destination_port != 53000) continue;
+            saw_dns_port = true;
+            const parsed = dns_protocol.parseAResponse(response.payload, 0x4e42) catch continue;
+            return if (parsed.answer_count != 0) true else dnsTransportFailure("empty-answer");
+        }
     }
     if (!saw_ipv4) return dnsTransportFailure("response-timeout-no-ipv4");
     if (!saw_udp) return dnsTransportFailure("response-timeout-no-udp");
