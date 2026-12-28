@@ -186,6 +186,11 @@ pub fn currentPid() u64 {
     return invoke(abi.SYS_GETPID, 0, 0);
 }
 
+/// Return the generation-tagged 64-bit PID of the direct parent process.
+pub fn parentPid() u64 {
+    return invoke(abi.SYS_GETPPID, 0, 0);
+}
+
 pub fn send(pid: u64, message: *const abi.IpcMessage) abi.Error!usize {
     const result = try abi.decode(invoke(abi.SYS_SEND, pid, @intCast(@intFromPtr(message))));
     return @intCast(result);
