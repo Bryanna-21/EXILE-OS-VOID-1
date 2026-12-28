@@ -191,6 +191,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<[u8; 6], NetError> {
         return Err(NetError::MacUnavailable);
     }
     mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
+    mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
     mmio_write(base, REG_GUEST_FEATURES, FEATURE_MAC);
     mmio_write(
         base,
