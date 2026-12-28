@@ -127,7 +127,7 @@ const EMPTY_REGION: DmaRegion = DmaRegion {
     }; QUEUE_SIZE],
 };
 
-static mut REGIONS: [DmaRegion; MAX_DEVICES] = [EMPTY_REGION; MAX_DEVICES];
+static mut REGIONS: [DmaRegion; MAX_DEVICES] = [const { EMPTY_REGION }; MAX_DEVICES];
 static mut DMA_DOMAIN: DmaDomain = DmaDomain::new();
 static mut DMA_MAPPINGS: [Option<DmaMapping>; MAX_DEVICES] = [None; MAX_DEVICES];
 static mut DEVICE_BASES: [usize; MAX_DEVICES] = [0; MAX_DEVICES];
@@ -311,39 +311,35 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
     } {
         return Err(InputError::DmaViolation);
     }
-    for _ in 0..POLL_LIMIT {
-        fence(Ordering::SeqCst);
-        let used = unsafe { read_volatile(addr_of!((*queue).used.index)) };
-        let last = unsafe { LAST_USED[slot] };
-        if used == last {
-            core::hint::spin_loop();
-            continue;
-        }
-        let ring_slot = last as usize & (QUEUE_SIZE - 1);
-        let element = unsafe { read_volatile(addr_of!((*queue).used.ring[ring_slot])) };
-        if element.id as usize >= QUEUE_SIZE
-            || element.length as usize != core::mem::size_of::<InputEvent>()
-        {
-            return Err(InputError::InvalidCompletion);
-        }
-        let id = element.id as usize;
-        let event = unsafe { read_volatile(addr_of!((*region).events[id])) };
-        unsafe {
-            LAST_USED[slot] = last.wrapping_add(1);
-            let available = read_volatile(addr_of!((*queue).available.index));
-            let available_slot = available as usize & (QUEUE_SIZE - 1);
-            write_volatile(addr_of_mut!((*queue).available.ring[available_slot]), id as u16);
-            write_volatile(
-                addr_of_mut!((*queue).available.index),
-                available.wrapping_add(1),
-            );
-            fence(Ordering::SeqCst);
-            mmio_write(base, REG_QUEUE_NOTIFY, 0);
-        }
-        if event.event_type <= 3 {
-            return Ok(Some(event));
-        }
+    fence(Ordering::SeqCst);
+    let used = unsafe { read_volatile(addr_of!((*queue).used.index)) };
+    let last = unsafe { LAST_USED[slot] };
+    if used == last {
         return Ok(None);
+    }
+    let ring_slot = last as usize & (QUEUE_SIZE - 1);
+    let element = unsafe { read_volatile(addr_of!((*queue).used.ring[ring_slot])) };
+    if element.id as usize >= QUEUE_SIZE
+        || element.length as usize != core::mem::size_of::<InputEvent>()
+    {
+        return Err(InputError::InvalidCompletion);
+    }
+    let id = element.id as usize;
+    let event = unsafe { read_volatile(addr_of!((*region).events[id])) };
+    unsafe {
+        LAST_USED[slot] = last.wrapping_add(1);
+        let available = read_volatile(addr_of!((*queue).available.index));
+        let available_slot = available as usize & (QUEUE_SIZE - 1);
+        write_volatile(addr_of_mut!((*queue).available.ring[available_slot]), id as u16);
+        write_volatile(
+            addr_of_mut!((*queue).available.index),
+            available.wrapping_add(1),
+        );
+        fence(Ordering::SeqCst);
+        mmio_write(base, REG_QUEUE_NOTIFY, 0);
+    }
+    if event.event_type <= 3 {
+        return Ok(Some(event));
     }
     Ok(None)
 }
