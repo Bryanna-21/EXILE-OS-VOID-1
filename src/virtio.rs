@@ -106,9 +106,11 @@ pub fn reset_transport(
         return Err(ResetError::WrongDevice);
     }
 
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
     write32(base, REG_STATUS, 0);
     for _ in 0..RESET_POLL_LIMIT {
         if read32(base, REG_STATUS) == 0 {
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
             return Ok(());
         }
         core::hint::spin_loop();
