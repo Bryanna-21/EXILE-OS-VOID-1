@@ -159,9 +159,9 @@ test "DNS query builder encodes one A question" {
 test "DNS parser accepts bounded A answers and rejects mismatched IDs" {
     const t = @import("std").testing;
     const packet = [_]u8{
-        0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0,
-        1, 'a', 0, 0, 1, 0, 1, 0xc0, 0x0c, 0, 1, 0, 1,
-        0, 0, 0, 60, 0, 4, 203, 0, 113, 7,
+        0x12, 0x34, 0x81, 0x80, 0,  1, 0, 1,    0,    0,   0, 0,
+        1,    'a',  0,    0,    1,  0, 1, 0xc0, 0x0c, 0,   1, 0,
+        1,    0,    0,    0,    60, 0, 4, 203,  0,    113, 7,
     };
     const result = try parseAResponse(&packet, 0x1234);
     try t.expectEqual(@as(usize, 1), result.answer_count);
