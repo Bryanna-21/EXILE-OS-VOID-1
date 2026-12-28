@@ -43,6 +43,12 @@ pub fn abiVersion() u64 {
     return invoke(abi.SYS_ABI_VERSION, 0, 0);
 }
 
+/// Read the validated DHCP lease through the process-owned network-config capability.
+pub fn networkConfig(output: *abi.NetworkConfig) abi.Error!void {
+    const result = try abi.decode(invoke(abi.SYS_NET_CONFIG, @intCast(@intFromPtr(output)), 0));
+    if (result != @sizeOf(abi.NetworkConfig)) return error.KernelRejected;
+}
+
 pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
     return abi.decode(invoke(abi.SYS_SPAWN, @intCast(entry), @intCast(arg)));
 }
