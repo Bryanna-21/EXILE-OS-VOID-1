@@ -3005,6 +3005,16 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<usi
     })
 }
 
+/// Start a kernel-resident EL0/PL0 test task. Production userspace children must use
+/// `spawn_embedded_entry`, which maps the embedded ELF into the new address space.
+pub fn spawn_user(entry: usize, arg: usize, prio: u8) -> Option<usize> {
+    let (lo, hi) = arch::user_text();
+    if (entry as u64) < lo || entry as u64 >= hi {
+        return None;
+    }
+    spawn(entry, arg, prio, true)
+}
+
 /// Detailed internal spawn result retains the number of successfully mapped ELF pages
 /// when loading fails, allowing the boot regression test to prove a late rollback.
 fn spawn_user_elf_detailed(bytes: &[u8], prio: u8) -> Result<usize, usize> {
