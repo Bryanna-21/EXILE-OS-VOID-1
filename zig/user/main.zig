@@ -393,6 +393,12 @@ pub export fn _start() noreturn {
     }
 
 
+    if (boot_services.run()) {
+        _ = syscall.write("NEBULA-INIT: supervised services PASS\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: supervised services FAIL\n") catch {};
+    }
+
     // A blank disk is left untouched. CI supplies formatted images for the
     // first-write and subsequent-reboot persistence acceptance tests.
     const root = syscall.open("/", abi.O_RDONLY) catch {
@@ -406,10 +412,5 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
     }
 
-    if (boot_services.run()) {
-        _ = syscall.write("NEBULA-INIT: supervised services PASS\n") catch {};
-    } else {
-        _ = syscall.write("NEBULA-INIT: supervised services FAIL\n") catch {};
-    }
     syscall.exit(0);
 }
