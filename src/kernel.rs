@@ -552,14 +552,12 @@ fn recover_network_after_timeout() -> bool {
     false
 }
 
-
 /// Recover the single boot-discovered VirtIO block device after a request timeout.
 /// The request is never replayed: a timed-out write may already have reached media.
 fn recover_block_after_timeout() -> bool {
     let now = monotonic_ns();
-    let started = locked(|| {
-        block_recovery().begin_fault(BLOCK_RECOVERY_KEY, FaultClass::Timeout, now, 0)
-    });
+    let started =
+        locked(|| block_recovery().begin_fault(BLOCK_RECOVERY_KEY, FaultClass::Timeout, now, 0));
     if started != Ok(RecoveryState::Quiescing) {
         return false;
     }
@@ -572,9 +570,7 @@ fn recover_block_after_timeout() -> bool {
             let _ = locked(|| block_recovery().fail(BLOCK_RECOVERY_KEY));
             return false;
         }
-        if attempt == 0
-            && locked(|| block_recovery().mark_quiesced(BLOCK_RECOVERY_KEY)).is_err()
-        {
+        if attempt == 0 && locked(|| block_recovery().mark_quiesced(BLOCK_RECOVERY_KEY)).is_err() {
             let _ = locked(|| block_recovery().fail(BLOCK_RECOVERY_KEY));
             return false;
         }
@@ -1429,8 +1425,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                             {
                                 fatal("VirtIO block driver activation transition failed");
                             }
-                            if locked(|| block_recovery().register(BLOCK_RECOVERY_KEY, 2))
-                                .is_err()
+                            if locked(|| block_recovery().register(BLOCK_RECOVERY_KEY, 2)).is_err()
                             {
                                 fatal("VirtIO block recovery registration failed");
                             }
