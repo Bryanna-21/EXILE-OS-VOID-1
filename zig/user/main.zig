@@ -1,4 +1,5 @@
 const syscall = @import("syscall.zig");
+const boot_services = @import("boot_services.zig");
 const abi = @import("abi.zig");
 const network_service = @import("network_service");
 const input_service = @import("input_service");
@@ -402,6 +403,12 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: file syscalls PASS\n") catch {};
     } else {
         _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
+    }
+
+    if (boot_services.run()) {
+        _ = syscall.write("NEBULA-INIT: supervised services PASS\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: supervised services FAIL\n") catch {};
     }
     syscall.exit(0);
 }
