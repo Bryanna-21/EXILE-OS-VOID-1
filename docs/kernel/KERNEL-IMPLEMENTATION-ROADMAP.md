@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
 **Verified K7-integrated main base:** `276272860892f47d56ee8f4d87fc093543437a49`  
-**Current K8 qualification branch:** `kernel/k8-persistent-volume-qualification`
+**Current K8 qualification branch:** `kernel/k8-virtio-net-tx-rx`
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
