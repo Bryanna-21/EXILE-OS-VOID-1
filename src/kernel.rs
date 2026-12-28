@@ -723,9 +723,7 @@ fn map_managed_user_page_locked(
 fn initialize_user_stack_locked(slot: usize, owner: u64) -> Option<u64> {
     const USER_STACK_PAGES: u64 = 4;
     let (base, top) = arch::user_stack(slot);
-    if !base.is_multiple_of(PAGE)
-        || top.checked_sub(base) != Some(USER_STACK_PAGES * PAGE)
-    {
+    if !base.is_multiple_of(PAGE) || top.checked_sub(base) != Some(USER_STACK_PAGES * PAGE) {
         return None;
     }
     create_user_address_space_locked(slot, owner).ok()?;
