@@ -120,6 +120,8 @@ static mut REQUEST: BlockRequest = BlockRequest {
 static mut DATA: [u8; SECTOR_BYTES] = [0; SECTOR_BYTES];
 static mut REQUEST_STATUS: u8 = 0xff;
 static mut DEVICE_BASE: usize = 0;
+static mut DEVICE_MMIO_BASE: usize = 0;
+static mut DEVICE_WINDOW_SIZE: u64 = 0;
 static mut CAPACITY_SECTORS: u64 = 0;
 static mut LAST_USED_INDEX: u16 = 0;
 const DMA_DEVICE_ID: u32 = 1;
@@ -161,6 +163,16 @@ fn mmio_write(base: usize, offset: usize, value: u32) {
 
 /// Initialize a legacy VirtIO-MMIO v1 block transport and its polling queue.
 pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
+    initialize_inner(base, window_size, true)
+}
+
+/// Initialize or rebuild the polling queue. Recovery callers must reset the
+/// transport and revoke old DMA grants before passing reset=false.
+fn initialize_inner(
+    base: u64,
+    window_size: u64,
+    reset: bool,
+) -> Result<u64, BlockError> {
     let base = usize::try_from(base).map_err(|_| BlockError::BadTransport)?;
     if window_size < 0x200
         || mmio_read(base, REG_MAGIC) != 0x7472_6976
@@ -172,8 +184,10 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
         return Err(BlockError::UnsupportedVersion);
     }
 
-    crate::virtio::reset_transport(base as u64, window_size, 2)
-        .map_err(|_| BlockError::BadTransport)?;
+    if reset {
+        crate::virtio::reset_transport(base as u64, window_size, 2)
+            .map_err(|_| BlockError::BadTransport)?;
+    }
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
@@ -283,9 +297,48 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u64, BlockError> {
     // SAFETY: initialization is performed once during single-core boot.
     unsafe {
         DEVICE_BASE = base;
+        DEVICE_MMIO_BASE = base;
+        DEVICE_WINDOW_SIZE = window_size;
         CAPACITY_SECTORS = capacity;
     }
     Ok(capacity)
+}
+
+
+/// Reset the transport before revoking DMA grants. If reset is not acknowledged,
+/// the old mappings remain intact and the device stays unavailable.
+pub fn quiesce_for_recovery() -> Result<(), BlockError> {
+    let (base, size) = unsafe { (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE) };
+    if base == 0 || size == 0 {
+        return Err(BlockError::BadTransport);
+    }
+    unsafe {
+        DEVICE_BASE = 0;
+    }
+    crate::virtio::reset_transport(base as u64, size, 2)
+        .map_err(|_| BlockError::BadTransport)?;
+    // SAFETY: the device has acknowledged status zero, so it can no longer
+    // access the queue, request, data or status buffers.
+    unsafe {
+        let domain = addr_of_mut!(DMA_DOMAIN);
+        (*domain).revoke_device(DMA_DEVICE_ID);
+        DMA_QUEUE_MAPPING = None;
+        DMA_REQUEST_MAPPING = None;
+        DMA_DATA_MAPPING = None;
+        DMA_STATUS_MAPPING = None;
+    }
+    Ok(())
+}
+
+/// Rebuild the block queue after quiesce_for_recovery completed successfully.
+/// The timed-out request is intentionally not retried because a write may have
+/// reached media even when its completion was lost.
+pub fn reinitialize_after_recovery() -> Result<u64, BlockError> {
+    let (base, size) = unsafe { (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE) };
+    if base == 0 || size == 0 {
+        return Err(BlockError::BadTransport);
+    }
+    initialize_inner(base as u64, size, false)
 }
 
 /// Write one 512-byte sector through the configured polling virtqueue.
