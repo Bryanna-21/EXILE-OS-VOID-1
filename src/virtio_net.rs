@@ -444,10 +444,7 @@ fn receive_dhcp_offer(
             }
             let accepted = if length >= VNET_HEADER_SIZE && length <= RX_BUFFER_SIZE {
                 let bytes = &(*buffers)[id].0;
-                nebula_core::net::parse_dhcp_offer(
-                    &bytes[VNET_HEADER_SIZE..length],
-                    transaction_id,
-                )
+                nebula_core::net::parse_dhcp_offer(&bytes[VNET_HEADER_SIZE..length], transaction_id)
             } else {
                 None
             };
