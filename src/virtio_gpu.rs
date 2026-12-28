@@ -617,10 +617,7 @@ pub fn initialize(
 /// Whether a complete kernel-owned scanout resource is initialized and DMA-authorized.
 pub fn is_initialized() -> bool {
     unsafe {
-        FRAMEBUFFER_ADDRESS != 0
-            && DISPLAY_WIDTH != 0
-            && DISPLAY_HEIGHT != 0
-            && DEVICE_BASE != 0
+        FRAMEBUFFER_ADDRESS != 0 && DISPLAY_WIDTH != 0 && DISPLAY_HEIGHT != 0 && DEVICE_BASE != 0
     }
 }
 
@@ -630,9 +627,8 @@ pub fn write_logical_row(row: usize, source: &[u32]) -> Result<(), GpuError> {
     if row >= USER_HEIGHT || source.len() != USER_WIDTH {
         return Err(GpuError::InvalidMode);
     }
-    let (framebuffer, width, height) = unsafe {
-        (FRAMEBUFFER_ADDRESS, DISPLAY_WIDTH, DISPLAY_HEIGHT)
-    };
+    let (framebuffer, width, height) =
+        unsafe { (FRAMEBUFFER_ADDRESS, DISPLAY_WIDTH, DISPLAY_HEIGHT) };
     if framebuffer == 0 || width == 0 || height == 0 || width > WIDTH || height > HEIGHT {
         return Err(GpuError::NoDisplay);
     }
@@ -665,7 +661,12 @@ pub fn write_logical_row(row: usize, source: &[u32]) -> Result<(), GpuError> {
 /// Transfer and flush the fully composed logical frame to scanout 0.
 pub fn present_logical_frame() -> Result<(), GpuError> {
     let (width, height, framebuffer, base) = unsafe {
-        (DISPLAY_WIDTH, DISPLAY_HEIGHT, FRAMEBUFFER_ADDRESS, DEVICE_BASE)
+        (
+            DISPLAY_WIDTH,
+            DISPLAY_HEIGHT,
+            FRAMEBUFFER_ADDRESS,
+            DEVICE_BASE,
+        )
     };
     if width == 0 || height == 0 || framebuffer == 0 || base == 0 {
         return Err(GpuError::NoDisplay);
@@ -680,7 +681,12 @@ pub fn present_logical_frame() -> Result<(), GpuError> {
     } {
         return Err(GpuError::DmaViolation);
     }
-    let rect = Rect { x: 0, y: 0, width: width as u32, height: height as u32 };
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        width: width as u32,
+        height: height as u32,
+    };
     let transfer = Transfer2d {
         header: header(CMD_TRANSFER_TO_HOST_2D),
         rect,
