@@ -60,7 +60,7 @@ fn networkConfigSelfTest() bool {
 fn fileTestFailure(stage: []const u8) bool {
     _ = syscall.write("NEBULA-INIT: file test failed at ") catch {};
     _ = syscall.write(stage) catch {};
-    _ = syscall.write("\\n") catch {};
+    _ = syscall.write("\n") catch {};
     return false;
 }
 
@@ -88,7 +88,7 @@ fn fileSyscallSelfTest() bool {
             return false;
         }
         syscall.close(fd) catch return fileTestFailure("close-persisted-file");
-        _ = syscall.write("NEBULA-INIT: file persistence PASS\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: file persistence PASS\n") catch {};
     } else |_| {
         const fd = syscall.open("/k6test", abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return fileTestFailure("open-create");
         const written = syscall.writeFile(fd, payload) catch {
@@ -208,7 +208,7 @@ fn inputEventSelfTest() bool {
 
 /// U2 bootstrap entry point. The Rust kernel validates, maps and executes this ELF in EL0/PL0.
 pub export fn _start() noreturn {
-    _ = syscall.write("NEBULA-INIT: Zig userspace entered\\n") catch {};
+    _ = syscall.write("NEBULA-INIT: Zig userspace entered\n") catch {};
 
     if (capabilitySelfTest()) {
         _ = syscall.write("NEBULA-INIT: capability API PASS\n") catch {};
@@ -222,30 +222,30 @@ pub export fn _start() noreturn {
     }
 
     if (inputEventSelfTest()) {
-        _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\n") catch {};
     } else {
-        _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\n") catch {};
     }
 
     // Exercise the block boundary without assuming a marker or modifying the disk.
     var sector: [512]u8 = undefined;
     if (syscall.readBlockSector(0, &sector)) |_| {
-        _ = syscall.write("NEBULA-INIT: validated block read\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: validated block read\n") catch {};
     } else |_| {
-        _ = syscall.write("NEBULA-INIT: block read unavailable\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: block read unavailable\n") catch {};
     }
 
     // A blank disk is left untouched. CI supplies formatted images for the
     // first-write and subsequent-reboot persistence acceptance tests.
     const root = syscall.open("/", abi.O_RDONLY) catch {
-        _ = syscall.write("NEBULA-INIT: filesystem unavailable\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: filesystem unavailable\n") catch {};
         syscall.exit(0);
     };
     syscall.close(root) catch {};
     if (fileSyscallSelfTest()) {
-        _ = syscall.write("NEBULA-INIT: file syscalls PASS\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: file syscalls PASS\n") catch {};
     } else {
-        _ = syscall.write("NEBULA-INIT: file syscalls FAIL\\n") catch {};
+        _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
     }
     syscall.exit(0);
 }
