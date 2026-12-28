@@ -68,6 +68,26 @@ pub fn encode(
     return output[0..length];
 }
 
+/// Encode an IPv4 UDP datagram with the checksum field set to zero.
+/// A zero UDP checksum is permitted by IPv4 and is useful as a bounded retry fallback.
+pub fn encodeNoChecksum(
+    source_port: u16,
+    destination_port: u16,
+    payload: []const u8,
+    output: []u8,
+) Error![]const u8 {
+    const length = 8 + payload.len;
+    if (length > 65535) return error.PayloadTooLarge;
+    if (output.len < length) return error.OutputTooSmall;
+
+    write16(output, 0, source_port);
+    write16(output, 2, destination_port);
+    write16(output, 4, @intCast(length));
+    write16(output, 6, 0);
+    @memcpy(output[8..length], payload);
+    return output[0..length];
+}
+
 pub fn parse(packet: []const u8, source: [4]u8, destination: [4]u8) Error!Datagram {
     if (packet.len < 8) return error.Truncated;
     const length: usize = read16(packet, 4);
@@ -96,6 +116,15 @@ test "UDP encode and parse preserve ports and payload with checksum" {
     try t.expectEqualStrings("dns", parsed.payload);
     bytes[8] ^= 1;
     try t.expectError(error.BadChecksum, parse(encoded, src, dst));
+}
+
+test "UDP encoder can explicitly produce an IPv4 zero-checksum datagram" {
+    const t = @import("std").testing;
+    var bytes: [64]u8 = undefined;
+    const encoded = try encodeNoChecksum(53000, 53, "dns", &bytes);
+    try t.expectEqual(@as(u16, 0), read16(encoded, 6));
+    const parsed = try parse(encoded, .{ 192, 0, 2, 1 }, .{ 192, 0, 2, 53 });
+    try t.expectEqualStrings("dns", parsed.payload);
 }
 
 test "UDP validates lengths and accepts IPv4 zero-checksum datagrams" {
