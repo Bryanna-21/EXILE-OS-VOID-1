@@ -106,11 +106,10 @@ impl<const N: usize> RecoveryController<N> {
             return Err(RecoveryError::InvalidState);
         }
         slot.last_fault = Some(class);
-        if class == FaultClass::Fatal || slot.attempts >= slot.max_attempts {
+        if class == FaultClass::Fatal || slot.max_attempts == 0 {
             slot.state = RecoveryState::Failed;
             return Ok(slot.state);
         }
-        slot.attempts = slot.attempts.saturating_add(1);
         slot.retry_at = now.saturating_add(backoff);
         slot.state = RecoveryState::Quiescing;
         Ok(slot.state)
@@ -133,6 +132,11 @@ impl<const N: usize> RecoveryController<N> {
         if now < slot.retry_at {
             return Err(RecoveryError::RetryNotReady);
         }
+        if slot.attempts >= slot.max_attempts {
+            slot.state = RecoveryState::Failed;
+            return Err(RecoveryError::InvalidState);
+        }
+        slot.attempts = slot.attempts.saturating_add(1);
         slot.state = RecoveryState::Reinitializing;
         Ok(())
     }
@@ -159,6 +163,16 @@ impl<const N: usize> RecoveryController<N> {
             slot.retry_at = now.saturating_add(backoff);
             slot.state = RecoveryState::ResetPending;
         }
+        Ok(slot.state)
+    }
+
+    /// Permanently quarantine a device after quiesce or reinitialization fails.
+    pub fn fail(&mut self, key: DeviceKey) -> Result<RecoveryState, RecoveryError> {
+        let slot = self.find_mut(key)?;
+        if slot.state == RecoveryState::Active || slot.state == RecoveryState::Failed {
+            return Err(RecoveryError::InvalidState);
+        }
+        slot.state = RecoveryState::Failed;
         Ok(slot.state)
     }
 
@@ -259,6 +273,30 @@ mod tests {
     }
 
     #[test]
+    fn reset_retry_budget_counts_each_failed_reinitialization() {
+        let mut recovery = RecoveryController::<1>::new();
+        recovery.register(DEVICE, 2).unwrap();
+        recovery
+            .begin_fault(DEVICE, FaultClass::Timeout, 0, 0)
+            .unwrap();
+        recovery.mark_quiesced(DEVICE).unwrap();
+
+        recovery.begin_reset(DEVICE, 0).unwrap();
+        assert_eq!(
+            recovery.finish_reset(DEVICE, false, 1, 0),
+            Ok(RecoveryState::ResetPending)
+        );
+        assert_eq!(recovery.attempts(DEVICE), Ok(1));
+
+        recovery.begin_reset(DEVICE, 1).unwrap();
+        assert_eq!(
+            recovery.finish_reset(DEVICE, false, 2, 0),
+            Ok(RecoveryState::Failed)
+        );
+        assert_eq!(recovery.attempts(DEVICE), Ok(2));
+    }
+
+    #[test]
     fn stale_generation_cannot_mutate_replacement_device() {
         let mut recovery = RecoveryController::<1>::new();
         recovery.register(DEVICE, 2).unwrap();
@@ -273,6 +311,20 @@ mod tests {
             Err(RecoveryError::StaleGeneration)
         );
         assert_eq!(recovery.state(replacement), Ok(RecoveryState::Active));
+    }
+
+    #[test]
+    fn failed_quiesce_quarantines_device_and_rejects_new_faults() {
+        let mut recovery = RecoveryController::<1>::new();
+        recovery.register(DEVICE, 2).unwrap();
+        recovery
+            .begin_fault(DEVICE, FaultClass::Timeout, 0, 0)
+            .unwrap();
+        assert_eq!(recovery.fail(DEVICE), Ok(RecoveryState::Failed));
+        assert_eq!(
+            recovery.begin_fault(DEVICE, FaultClass::Timeout, 1, 0),
+            Err(RecoveryError::InvalidState)
+        );
     }
 
     #[test]

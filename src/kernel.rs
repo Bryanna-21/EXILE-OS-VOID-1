@@ -15,6 +15,9 @@ use nebula_core::boot::{
 use nebula_core::drivers::framework::{
     DeviceResources, DeviceState, DriverDescriptor, DriverRegistry,
 };
+use nebula_core::drivers::recovery::{
+    DeviceKey as RecoveryDeviceKey, FaultClass, RecoveryController, RecoveryState,
+};
 use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
@@ -183,6 +186,11 @@ struct UserCapabilityTransfer {
 static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
 static mut IRQ_TABLE: InterruptTable = InterruptTable::new();
+static mut NETWORK_RECOVERY: RecoveryController<1> = RecoveryController::new();
+const NETWORK_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
+    slot: 0,
+    generation: 1,
+};
 static mut DEFERRED_WORK: DeferredWorkQueue = DeferredWorkQueue::new();
 static mut TIMEKEEPER: Option<Timekeeper> = None;
 static mut DEADLINES: DeadlineQueue = DeadlineQueue::new();
@@ -380,6 +388,11 @@ fn driver_registry() -> &'static mut DriverRegistry {
     unsafe { &mut *(&raw mut DRIVER_REGISTRY) }
 }
 
+fn network_recovery() -> &'static mut RecoveryController<1> {
+    // SAFETY: all controller transitions are serialized by the kernel lock.
+    unsafe { &mut *(&raw mut NETWORK_RECOVERY) }
+}
+
 fn irq_table() -> &'static mut InterruptTable {
     // SAFETY: registration is IRQ-serialized; dispatch runs with IRQs masked.
     unsafe { &mut *(&raw mut IRQ_TABLE) }
@@ -483,6 +496,50 @@ pub fn run_deferred_work(budget: usize) -> usize {
 /// Return monotonic nanoseconds since kernel timekeeping initialization.
 pub fn monotonic_ns() -> u64 {
     locked(|| timekeeper().update(arch::counter()))
+}
+
+/// Recover the single boot-discovered VirtIO network device after a TX timeout.
+/// The uncertain frame is deliberately not replayed; userspace receives failure
+/// for that send and may issue a new operation after recovery completes.
+fn recover_network_after_timeout() -> bool {
+    let now = monotonic_ns();
+    let started = locked(|| {
+        network_recovery().begin_fault(NETWORK_RECOVERY_KEY, FaultClass::Timeout, now, 0)
+    });
+    if started != Ok(RecoveryState::Quiescing) {
+        return false;
+    }
+
+    // The controller bounds this to two reset/reinitialization attempts. No
+    // packet is resent because a timed-out TX may already have reached the peer.
+    for attempt in 0..2 {
+        let quiesce = locked(crate::virtio_net::quiesce_for_recovery);
+        if quiesce.is_err() {
+            let _ = locked(|| network_recovery().fail(NETWORK_RECOVERY_KEY));
+            return false;
+        }
+        if attempt == 0
+            && locked(|| network_recovery().mark_quiesced(NETWORK_RECOVERY_KEY)).is_err()
+        {
+            let _ = locked(|| network_recovery().fail(NETWORK_RECOVERY_KEY));
+            return false;
+        }
+        let now = monotonic_ns();
+        if locked(|| network_recovery().begin_reset(NETWORK_RECOVERY_KEY, now)).is_err() {
+            let _ = locked(|| network_recovery().fail(NETWORK_RECOVERY_KEY));
+            return false;
+        }
+        let reset = locked(crate::virtio_net::reinitialize_after_recovery);
+        let now = monotonic_ns();
+        let state =
+            locked(|| network_recovery().finish_reset(NETWORK_RECOVERY_KEY, reset.is_ok(), now, 0));
+        match state {
+            Ok(RecoveryState::Active) => return true,
+            Ok(RecoveryState::ResetPending) => continue,
+            _ => return false,
+        }
+    }
+    false
 }
 
 pub fn schedule_deadline(at_ns: u64, tag: u64) -> Result<TimerId, TimeError> {
@@ -1261,6 +1318,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                         != Ok(DeviceState::Active)
                                 {
                                     fatal("VirtIO network driver activation transition failed");
+                                }
+                                if locked(|| network_recovery().register(NETWORK_RECOVERY_KEY, 2))
+                                    .is_err()
+                                {
+                                    fatal("VirtIO network recovery registration failed");
                                 }
                                 kprintln!(
                                     "driver: {} active; MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}; DHCP discover/offer PASS",
@@ -3900,6 +3962,13 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let result = locked(|| crate::virtio_net::send_frame(&packet[..length]));
+        if matches!(result, Err(crate::virtio_net::NetError::TxTimeout)) {
+            if recover_network_after_timeout() {
+                kprintln!("virtio-net: timeout recovery PASS; uncertain frame not replayed");
+            } else {
+                kprintln!("virtio-net: timeout recovery FAILED; device unavailable");
+            }
+        }
         fr.set_ret(if result.is_ok() { length as u64 } else { ERR });
         return f;
     }
