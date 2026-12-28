@@ -106,11 +106,10 @@ impl<const N: usize> RecoveryController<N> {
             return Err(RecoveryError::InvalidState);
         }
         slot.last_fault = Some(class);
-        if class == FaultClass::Fatal || slot.attempts >= slot.max_attempts {
+        if class == FaultClass::Fatal || slot.max_attempts == 0 {
             slot.state = RecoveryState::Failed;
             return Ok(slot.state);
         }
-        slot.attempts = slot.attempts.saturating_add(1);
         slot.retry_at = now.saturating_add(backoff);
         slot.state = RecoveryState::Quiescing;
         Ok(slot.state)
@@ -133,6 +132,11 @@ impl<const N: usize> RecoveryController<N> {
         if now < slot.retry_at {
             return Err(RecoveryError::RetryNotReady);
         }
+        if slot.attempts >= slot.max_attempts {
+            slot.state = RecoveryState::Failed;
+            return Err(RecoveryError::InvalidState);
+        }
+        slot.attempts = slot.attempts.saturating_add(1);
         slot.state = RecoveryState::Reinitializing;
         Ok(())
     }
@@ -156,16 +160,8 @@ impl<const N: usize> RecoveryController<N> {
         } else if slot.attempts >= slot.max_attempts {
             slot.state = RecoveryState::Failed;
         } else {
-            // Count each failed reset attempt, not only the original fault event.
-            // This guarantees a finite retry budget when one fault triggers several
-            // reset/reinitialization attempts.
-            slot.attempts = slot.attempts.saturating_add(1);
-            if slot.attempts >= slot.max_attempts {
-                slot.state = RecoveryState::Failed;
-            } else {
-                slot.retry_at = now.saturating_add(backoff);
-                slot.state = RecoveryState::ResetPending;
-            }
+            slot.retry_at = now.saturating_add(backoff);
+            slot.state = RecoveryState::ResetPending;
         }
         Ok(slot.state)
     }
@@ -288,7 +284,7 @@ mod tests {
             recovery.finish_reset(DEVICE, false, 1, 0),
             Ok(RecoveryState::ResetPending)
         );
-        assert_eq!(recovery.attempts(DEVICE), Ok(2));
+        assert_eq!(recovery.attempts(DEVICE), Ok(1));
 
         recovery.begin_reset(DEVICE, 1).unwrap();
         assert_eq!(
