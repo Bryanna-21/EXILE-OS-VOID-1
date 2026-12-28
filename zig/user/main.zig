@@ -392,7 +392,6 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: block read unavailable\n") catch {};
     }
 
-
     if (boot_services.run()) {
         _ = syscall.write("NEBULA-INIT: supervised services PASS\n") catch {};
     } else {
