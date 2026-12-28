@@ -334,8 +334,8 @@ fn dnsTransportSelfTest() bool {
         const frame = ethernet.parse(received_frame[0..length]) catch continue;
         if (frame.ether_type != 0x0800 or !types.MacAddress.eql(frame.destination, local_mac)) continue;
         const ip = ipv4.parse(frame.payload) catch continue;
-        if (ip.protocol != 17 or !types.IPv4.eql(ip.source, server_ip) or !types.IPv4.eql(ip.destination, local_ip)) continue;
-        const response = udp.parse(ip.payload, ip.source.octets, ip.destination.octets) catch continue;
+        if (ip.protocol != 17 or !types.IPv4.eql(.{ .octets = ip.source }, server_ip) or !types.IPv4.eql(.{ .octets = ip.destination }, local_ip)) continue;
+        const response = udp.parse(ip.payload, ip.source, ip.destination) catch continue;
         if (response.source_port != 53 or response.destination_port != 53000) continue;
         const parsed = dns_protocol.parseAResponse(response.payload, 0x4e42) catch continue;
         return parsed.answer_count != 0;
