@@ -66,7 +66,11 @@ pub const Supervisor = struct {
     pub fn reap(self: *Supervisor, id: Id, backend: Backend) (service_manager.Error || Error)!u64 {
         if (@as(usize, id) >= self.manager.count) return error.UnknownService;
         const pid = self.launches[id].pid orelse return error.NoProcess;
-        const status = backend.wait(backend.context, pid) catch return error.BackendFailure;
+        const status = backend.wait(backend.context, pid) catch {
+            self.launches[id].pid = null;
+            try self.manager.markFailed(id);
+            return error.BackendFailure;
+        };
         self.launches[id].pid = null;
         if (status == 0) {
             try self.manager.markStopped(id);
