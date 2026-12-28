@@ -170,6 +170,16 @@ impl<const N: usize> RecoveryController<N> {
         Ok(slot.state)
     }
 
+    /// Permanently quarantine a device after quiesce or reinitialization fails.
+    pub fn fail(&mut self, key: DeviceKey) -> Result<RecoveryState, RecoveryError> {
+        let slot = self.find_mut(key)?;
+        if slot.state == RecoveryState::Active || slot.state == RecoveryState::Failed {
+            return Err(RecoveryError::InvalidState);
+        }
+        slot.state = RecoveryState::Failed;
+        Ok(slot.state)
+    }
+
     pub fn state(&self, key: DeviceKey) -> Result<RecoveryState, RecoveryError> {
         let slot = self.find(key)?;
         Ok(slot.state)
