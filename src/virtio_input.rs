@@ -2,7 +2,7 @@
 //! Events remain in kernel-owned DMA buffers and cross into userspace only via SYS_INPUT_READ.
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{Ordering, fence};
 use nebula_core::dma::{DmaAccess, DmaDirection, DmaDomain, DmaMapping};
 
 const PAGE_SIZE: usize = 4096;
@@ -145,12 +145,7 @@ fn mmio_write(base: usize, offset: usize, value: u32) {
     unsafe { write_volatile((base + offset) as *mut u32, value) }
 }
 
-unsafe fn dma_authorized(
-    slot: usize,
-    address: u64,
-    length: usize,
-    access: DmaAccess,
-) -> bool {
+unsafe fn dma_authorized(slot: usize, address: u64, length: usize, access: DmaAccess) -> bool {
     let Some(mapping) = (unsafe { DMA_MAPPINGS[slot] }) else {
         return false;
     };
@@ -214,9 +209,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u32, InputError> {
         let region = addr_of_mut!(REGIONS[slot]);
         let queue = addr_of_mut!((*region).queue);
         let queue_address = queue as u64;
-        if queue_address & (PAGE_SIZE as u64 - 1) != 0
-            || queue_address >> 12 > u32::MAX as u64
-        {
+        if queue_address & (PAGE_SIZE as u64 - 1) != 0 || queue_address >> 12 > u32::MAX as u64 {
             return Err(InputError::QueueUnavailable);
         }
         (*queue).available.flags = AVAIL_NO_INTERRUPT;
@@ -329,7 +322,10 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
         LAST_USED[slot] = last.wrapping_add(1);
         let available = read_volatile(addr_of!((*queue).available.index));
         let available_slot = available as usize & (QUEUE_SIZE - 1);
-        write_volatile(addr_of_mut!((*queue).available.ring[available_slot]), id as u16);
+        write_volatile(
+            addr_of_mut!((*queue).available.ring[available_slot]),
+            id as u16,
+        );
         write_volatile(
             addr_of_mut!((*queue).available.index),
             available.wrapping_add(1),
