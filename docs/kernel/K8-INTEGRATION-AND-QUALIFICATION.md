@@ -42,17 +42,27 @@ This is a bounded polling event path, not a complete input stack. It does not ye
 
 The kernel self-test now repeats 16 parent/child IPC process lifecycles and checks that the free-frame count returns to its pre-test value. Existing 100-thread churn, user-copy fault containment, process isolation and QEMU acceptance checks remain enabled.
 
+## Additional bounded integration work in the K8 qualification branch
+
+The current K8 integration branch adds three tested software components:
+
+- A Zig service supervisor that binds the existing dependency/restart state machine to the ABI v1 direct-child spawn and wait calls. It records child PIDs, starts only dependency-ready services, reaps exits, and applies the configured retry policy. Host tests use a deterministic fake backend. The supervisor is not yet installed as the boot-time service manager, and service entry points are not yet registered in the embedded init runtime.
+- A bounded window compositor that composes registered software surfaces into a validated display surface, presents through the existing display backend callback, and routes pointer focus to the topmost visible window. Host tests cover composition, backend presentation, hit testing and hidden-window handling. This is not yet connected to the kernel-owned VirtIO GPU framebuffer or a user display syscall.
+- A generation-safe device recovery coordinator with explicit quiesce, retry backoff, reset/reinitialization states, bounded retry budgets, fatal-fault handling and stale-generation rejection. Rust host tests exercise successful recovery, retry exhaustion, fatal faults and replacement-device safety. Concrete drivers still need to wire transport reset, queue teardown/rebuild and hardware validation into this policy.
+
+These components improve integration readiness but do not close the end-to-end service, display or hardware-recovery gates.
+
 ## Remaining K8 qualification gaps
 
 - VirtIO-MMIO v1 has bounded polling RX/TX queues, direction-checked kernel DMA buffers, and a QEMU DHCPDISCOVER/OFFER round trip on AArch64 and ARMv7-A. The validated lease reaches the Zig network interface registry through a read-only capability, but packet send/receive, sockets and TCP/UDP integration remain outstanding.
-- VirtIO GPU 2D presentation now runs through a live QEMU kernel driver with a DMA-authorized framebuffer and required boot marker. A userspace display submission API, compositor/window service integration and physical display qualification remain outstanding. VirtIO keyboard/pointer queues now deliver a QEMU KEY_A event through ABI v1 syscall 27 and the Zig input-service queue; interrupt-driven input, touch calibration, recovery and physical input devices remain outstanding.
-- The Zig service manager is a bounded dependency/restart state machine, not yet a kernel-backed process supervisor with service launch, monitoring and restart.
+- VirtIO GPU 2D presentation runs through a live QEMU kernel driver. A software window compositor now composes surfaces and calls a generic display backend, but that backend is not yet connected to the kernel-owned GPU framebuffer; a user display submission API, compositor/window service integration and physical display qualification remain outstanding. VirtIO keyboard/pointer queues now deliver a QEMU KEY_A event through ABI v1 syscall 27 and the Zig input-service queue; interrupt-driven input, touch calibration, recovery and physical input devices remain outstanding.
+- The new supervisor now invokes the existing kernel spawn/wait ABI through a backend and has host-tested PID/restart bookkeeping. It is not yet boot-integrated: no production service launch table is registered, and no QEMU run has demonstrated a supervised service restart.
 - The ABI has working process, IPC, block and file operations plus capability enumeration, inspection, close and restricted parent/child transfer. Kernel-controlled object creation/grant remains intentional; arbitrary userspace object creation and unrestricted service-channel creation are not exposed.
-- The 16-cycle IPC stress is a bounded regression, not a comprehensive long-duration, multi-process or adversarial stress campaign. Device reset/recovery and systematic fault injection remain incomplete.
+- The 16-cycle IPC stress is a bounded regression, not a comprehensive long-duration, multi-process or adversarial stress campaign. A generation-safe recovery policy is host-tested, but concrete VirtIO reset/queue recovery is not wired; systematic fault injection remains incomplete.
 - Physical-device/SoC qualification, power management, real radios, display/input hardware, and independent security review remain outside the QEMU evidence.
 - K7's software DMA guard is not an IOMMU; drivers remain trusted kernel code. SMP remains disabled.
 
-**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests, VirtIO network DHCP TX/RX plus userspace lease configuration, and kernel-owned VirtIO GPU 2D presentation are now covered by repeatable QEMU qualification. GPU presentation and QEMU keyboard input delivery are now exercised; a userspace display API/compositor, complete input stack, kernel-backed service supervision, broader stress/fault injection, recovery and physical-device qualification remain outstanding. No production-ready claim is made.
+**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests, VirtIO network DHCP TX/RX plus userspace lease configuration, kernel-owned VirtIO GPU 2D presentation, and QEMU keyboard input delivery are covered by repeatable QEMU qualification. This branch adds host-tested software composition, a spawn/wait-backed supervisor component, and a generation-safe recovery policy. Boot-time service registration, GPU framebuffer presentation from the compositor, general network sockets/TCP/UDP, complete input handling, concrete device reset integration, broader stress/fault injection, and physical-device qualification remain outstanding. No production-ready claim is made.
 
 ## CI evidence
 
