@@ -6,7 +6,7 @@ The Zig network foundation is deliberately split into small, host-testable modul
 
 - `types.zig`: MAC/IPv4/IPv6 values, interface registry, interface state and fixed-capacity route table.
 - `ethernet.zig`: Ethernet-II frame encode/decode with bounded frame sizes.
-- `arp.zig`: fixed-capacity IPv4 neighbour cache.
+- `arp.zig`: fixed-capacity IPv4 neighbour cache plus bounded ARP request encoding and reply validation.
 - `checksum.zig`: RFC 1071 one's-complement checksum.
 - `ipv4.zig` and `ipv6.zig`: validated base-header parsing.
 - `udp.zig` and `tcp.zig`: datagram/segment parsing and IPv4 pseudo-header checksum verification.
@@ -18,9 +18,11 @@ All registries have fixed capacities and do not allocate. Callers own packet buf
 
 ## Device boundary
 
-The Rust kernel discovers VirtIO-MMIO devices through the validated FDT path and now binds a polling VirtIO-MMIO v1 network transport on QEMU virt. It provisions bounded RX/TX queues with kernel-owned, direction-checked software DMA mappings and qualifies packet transmission/reception with a DHCPDISCOVER/OFFER exchange. The boot-time DHCP OFFER is now parsed into an address, prefix, gateway, DNS server and MAC address. A capability-checked ABI v1 syscall exposes this fixed-layout lease only to the embedded init process, which registers `eth0` and applies the lease to the Zig interface registry and default route. This bridges configuration state, not packet I/O: no general socket syscall, user packet-buffer mapping, or network-service IPC ABI exists.
+The Rust kernel discovers VirtIO-MMIO devices through the validated FDT path and binds a polling VirtIO-MMIO v1 network transport on QEMU virt. It provisions bounded RX/TX queues with kernel-owned, direction-checked software DMA mappings. Boot performs DHCPDISCOVER/OFFER and parses the lease into an address, prefix, gateway, DNS server and MAC address. The kernel grants embedded init a process-owned network capability with read/write rights for packet I/O and read access to the fixed-layout lease.
 
-The Zig-side packet backend callback remains an integration seam. The lease/configuration path is integrated, but Rust does not yet export packet buffers or a send/receive API to Zig. The userspace network service can register and configure the interface but cannot transmit arbitrary frames through it.
+ABI v1 syscalls 28 and 29 provide bounded Ethernet frame send and nonblocking receive. The kernel copies packet bytes through validated user ranges; user processes never receive DMA addresses or queue descriptors. Each frame is capped at 1518 bytes, RX descriptors are recycled by the kernel, and the driver remains serialized on the current single-core polling path. Zig init registers eth0, applies the DHCP lease, sends an ARP request for its gateway and validates the reply addressed to its own MAC/IP. The QEMU boot check requires the NEBULA-INIT: network packet TX/RX PASS marker on AArch64 and ARMv7-A.
+
+This proves bounded raw Ethernet packet I/O and one ARP round trip on QEMU user networking. It does not provide sockets, UDP/TCP connection or stream APIs, DNS query transport, Wi-Fi, firewall policy, interrupt-driven queues, arbitrary DMA mappings or physical NIC support. The software DMA domain is not an IOMMU.
 
 ## Routing and configuration
 

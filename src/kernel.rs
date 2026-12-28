@@ -66,6 +66,9 @@ pub const SYS_CAP_CLOSE: u64 = 24;
 pub const SYS_CAP_TRANSFER: u64 = 25;
 pub const SYS_NET_CONFIG: u64 = 26;
 pub const SYS_INPUT_READ: u64 = 27;
+pub const SYS_NET_SEND: u64 = 28;
+pub const SYS_NET_RECV: u64 = 29;
+const MAX_NETWORK_FRAME_BYTES: usize = crate::virtio_net::MAX_FRAME_BYTES;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
 
@@ -715,22 +718,27 @@ fn map_managed_user_page_locked(
     })
 }
 
-/// Create a managed process root and map its private one-page user stack.
+/// Create a managed process root and map its private four-page user stack.
 /// The page immediately below the stack remains an unmapped guard.
 fn initialize_user_stack_locked(slot: usize, owner: u64) -> Option<u64> {
+    const USER_STACK_PAGES: u64 = 4;
     let (base, top) = arch::user_stack(slot);
-    if !base.is_multiple_of(PAGE) || top.checked_sub(base) != Some(PAGE) {
+    if !base.is_multiple_of(PAGE) || top.checked_sub(base) != Some(USER_STACK_PAGES * PAGE) {
         return None;
     }
     create_user_address_space_locked(slot, owner).ok()?;
-    let lease = frames().alloc_owned(owner)?;
-    // SAFETY: this lease uniquely owns the stack page before it is installed.
-    unsafe { core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize) };
-    if map_managed_user_page_locked(slot, base, lease, Kind::UserData).is_err() {
-        if frames().release_lease(owner, lease).is_err() {
-            fatal("user stack frame rollback failed");
+    let mut virtual_address = base;
+    while virtual_address < top {
+        let lease = frames().alloc_owned(owner)?;
+        // SAFETY: this lease uniquely owns the stack page before it is installed.
+        unsafe { core::ptr::write_bytes(lease.address as usize as *mut u8, 0, PAGE as usize) };
+        if map_managed_user_page_locked(slot, virtual_address, lease, Kind::UserData).is_err() {
+            if frames().release_lease(owner, lease).is_err() {
+                fatal("user stack frame rollback failed");
+            }
+            return None;
         }
-        return None;
+        virtual_address += PAGE;
     }
     Some(top)
 }
@@ -2795,10 +2803,12 @@ fn build_two_page_failure_elf() -> [u8; 257] {
 /// All held frames are returned after the test; the complete process slot must be clean.
 fn failed_user_elf_spawn_rollback_self_test() -> bool {
     const HELD_RUNS: usize = 256;
+    // The four-page user stack and architecture-specific page-table roots must be
+    // established before the rollback probe can starve the second ELF image page.
     #[cfg(target_arch = "aarch64")]
-    const KEEP_FREE: usize = 10;
+    const KEEP_FREE: usize = 14;
     #[cfg(target_arch = "arm")]
-    const KEEP_FREE: usize = 12;
+    const KEEP_FREE: usize = 16;
 
     let baseline_active = process_table().active();
     let reservation = with_frames(|pool| {
@@ -3063,11 +3073,11 @@ pub fn spawn_embedded_init() -> Option<u64> {
             pid,
             NETWORK_DEVICE_OBJECT_ID,
             ObjectType::Device,
-            RIGHT_READ,
+            RIGHT_READ | RIGHT_WRITE,
         )
     });
     if network_grant.is_err() {
-        fatal("could not grant embedded init its network-configuration capability");
+        fatal("could not grant embedded init its network packet/configuration capability");
     }
     if crate::virtio_input::device_count() != 0 {
         let input_grant = locked(|| {
@@ -3078,7 +3088,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
         }
     }
     kprintln!(
-        "capability: granted block read/write, network-config read and available input-event read to init pid={:#x}",
+        "capability: granted block read/write, network packet/configuration read-write and available input-event read to init pid={:#x}",
         pid
     );
     Some(pid)
@@ -3770,6 +3780,64 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         } else {
             ERR
         });
+        return f;
+    }
+
+    if n == SYS_NET_SEND {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        if !process_has_network_right(slot, RIGHT_WRITE)
+            || a1 < 14
+            || a1 as usize > MAX_NETWORK_FRAME_BYTES
+        {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let allowed = readable_user_ranges(slot);
+        let mut packet = [0u8; MAX_NETWORK_FRAME_BYTES];
+        let length = a1 as usize;
+        if !copy_from_user(slot, a0, &mut packet[..length], &allowed) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let result = locked(|| crate::virtio_net::send_frame(&packet[..length]));
+        fr.set_ret(if result.is_ok() { length as u64 } else { ERR });
+        return f;
+    }
+
+    if n == SYS_NET_RECV {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        if !process_has_network_right(slot, RIGHT_READ)
+            || a1 < 14
+            || a1 as usize > MAX_NETWORK_FRAME_BYTES
+        {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let writable = writable_user_ranges(slot);
+        if !user_buffer_valid(slot, a0, a1, true, &writable) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let mut packet = [0u8; MAX_NETWORK_FRAME_BYTES];
+        match locked(|| crate::virtio_net::receive_frame(&mut packet[..a1 as usize])) {
+            Ok(Some(length)) => {
+                fr.set_ret(if copy_to_user(slot, a0, &packet[..length], &writable) {
+                    length as u64
+                } else {
+                    ERR
+                });
+            }
+            Ok(None) => fr.set_ret(0),
+            Err(_) => fr.set_ret(ERR),
+        }
         return f;
     }
 
