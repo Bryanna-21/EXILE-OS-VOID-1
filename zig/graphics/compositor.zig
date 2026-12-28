@@ -1,4 +1,3 @@
-const std = @import("std");
 const surface_mod = @import("surface.zig");
 const display_mod = @import("display.zig");
 const window_mod = @import("window.zig");
@@ -28,9 +27,9 @@ pub const Compositor = struct {
             index -= 1;
             const candidate = self.windows.windows[index] orelse continue;
             if (!candidate.visible) continue;
-            const right = @as(i64, candidate.x) + candidate.width;
-            const bottom = @as(i64, candidate.y) + candidate.height;
-            if (@as(i64, x) < candidate.x or @as(i64, y) < candidate.y or
+            const right = @as(i64, candidate.x) + @as(i64, candidate.width);
+            const bottom = @as(i64, candidate.y) + @as(i64, candidate.height);
+            if (@as(i64, x) < @as(i64, candidate.x) or @as(i64, y) < @as(i64, candidate.y) or
                 @as(i64, x) >= right or @as(i64, y) >= bottom)
             {
                 continue;
