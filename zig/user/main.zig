@@ -333,10 +333,14 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: network packet TX/RX FAIL\n") catch {};
     }
 
-    if (dnsTransportSelfTest()) {
-        _ = syscall.write("NEBULA-INIT: DNS UDP transport PASS\n") catch {};
-    } else {
-        _ = syscall.write("NEBULA-INIT: DNS UDP transport FAIL\n") catch {};
+    // Two identical init ELFs run for isolation tests. Designate one odd-PID instance
+    // as the sole consumer of the shared RX queue for the DNS round-trip qualification.
+    if ((syscall.currentPid() & 1) == 1) {
+        if (dnsTransportSelfTest()) {
+            _ = syscall.write("NEBULA-INIT: DNS UDP transport PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: DNS UDP transport FAIL\n") catch {};
+        }
     }
 
     if (inputEventSelfTest()) {
