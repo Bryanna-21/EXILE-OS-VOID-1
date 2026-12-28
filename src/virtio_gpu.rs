@@ -10,6 +10,7 @@ const WIDTH: usize = 640;
 const HEIGHT: usize = 480;
 const PIXELS: usize = WIDTH * HEIGHT;
 const FRAMEBUFFER_BYTES: usize = PIXELS * core::mem::size_of::<u32>();
+pub const FRAMEBUFFER_FRAMES: usize = FRAMEBUFFER_BYTES.div_ceil(PAGE_SIZE);
 const CONTROL_BYTES: usize = 512;
 const DESC_NEXT: u16 = 1;
 const DESC_WRITE: u16 = 2;
@@ -122,8 +123,6 @@ struct ControlBuffer {
     backing: [u8; 16],
     response: [u8; CONTROL_BYTES],
 }
-#[repr(C, align(4096))]
-struct Framebuffer([u32; PIXELS]);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -203,7 +202,6 @@ static mut CONTROL: ControlBuffer = ControlBuffer {
     backing: [0; 16],
     response: [0; CONTROL_BYTES],
 };
-static mut FRAMEBUFFER: Framebuffer = Framebuffer([0; PIXELS]);
 static mut DMA_DOMAIN: DmaDomain = DmaDomain::new();
 static mut DMA_QUEUE: Option<DmaMapping> = None;
 static mut DMA_CONTROL: Option<DmaMapping> = None;
@@ -351,7 +349,7 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
                     return Err(GpuError::InvalidResponse);
                 }
                 return Ok(u32::from_le_bytes(
-                    (*control).response[0..4]
+                    (&(*control).response)[0..4]
                         .try_into()
                         .map_err(|_| GpuError::InvalidResponse)?,
                 ));
@@ -383,8 +381,16 @@ unsafe fn send<T>(request: &T, attach_backing: bool) -> Result<u32, GpuError> {
 }
 
 /// Initialize the GPU, create a 2D resource and present a kernel-owned test pattern.
-pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
+pub fn initialize(
+    base: u64,
+    window_size: u64,
+    framebuffer_address: u64,
+) -> Result<(u32, u32), GpuError> {
     let base = usize::try_from(base).map_err(|_| GpuError::BadTransport)?;
+    let framebuffer = usize::try_from(framebuffer_address).map_err(|_| GpuError::DmaViolation)?;
+    if framebuffer_address == 0 || framebuffer_address & (PAGE_SIZE as u64 - 1) != 0 {
+        return Err(GpuError::DmaViolation);
+    }
     if base >= (1 << 30)
         || window_size < 0x200
         || mmio_read(base, REG_MAGIC) != 0x7472_6976
@@ -415,7 +421,6 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
 
         let queue = addr_of_mut!(QUEUE);
         let control = addr_of_mut!(CONTROL);
-        let framebuffer = addr_of_mut!(FRAMEBUFFER);
         (*queue).available.index = 0;
         (*queue).used.index = 0;
         (*control).request.fill(0);
@@ -446,7 +451,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
             (*domain)
                 .map(
                     GPU_DEVICE_ID,
-                    framebuffer as u64,
+                    framebuffer_address,
                     FRAMEBUFFER_BYTES as u64,
                     DmaDirection::ToDevice,
                 )
@@ -454,7 +459,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
         );
         if !authorized(
             DMA_FRAMEBUFFER,
-            framebuffer as u64,
+            framebuffer_address,
             FRAMEBUFFER_BYTES,
             DmaAccess::DeviceRead,
         ) {
@@ -496,7 +501,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
     // Draw a visible, deterministic color-bar pattern into the device-owned backing store.
     // SAFETY: this runs before userspace and the framebuffer is not concurrently shared.
     unsafe {
-        let pixels = &mut (*addr_of_mut!(FRAMEBUFFER)).0;
+        let pixels = core::slice::from_raw_parts_mut(framebuffer as *mut u32, PIXELS);
         for y in 0..height as usize {
             for x in 0..width as usize {
                 let band = (x * 6 / width as usize).min(5);
@@ -532,7 +537,7 @@ pub fn initialize(base: u64, window_size: u64) -> Result<(u32, u32), GpuError> {
     // SAFETY: the backing entry points only at the DMA-authorized framebuffer range.
     unsafe {
         let entry = BackingEntry {
-            address: addr_of!(FRAMEBUFFER) as u64,
+            address: framebuffer_address,
             length: FRAMEBUFFER_BYTES as u32,
         };
         core::ptr::copy_nonoverlapping(
