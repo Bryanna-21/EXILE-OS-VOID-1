@@ -84,9 +84,9 @@ pub fn gpuPresent(pixels: []const u32) abi.Error!void {
     const result = try abi.decode(invoke(
         abi.SYS_GPU_PRESENT,
         @intCast(@intFromPtr(pixels.ptr)),
-        abi.GPU_FRAME_BYTES,
+        @intCast(abi.GPU_FRAME_BYTES),
     ));
-    if (result != abi.GPU_FRAME_BYTES) return error.KernelRejected;
+    if (result != @as(u64, @intCast(abi.GPU_FRAME_BYTES))) return error.KernelRejected;
 }
 
 pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
