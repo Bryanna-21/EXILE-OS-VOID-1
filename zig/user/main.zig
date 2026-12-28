@@ -1,7 +1,6 @@
 const syscall = @import("syscall.zig");
 const abi = @import("abi.zig");
 const network_service = @import("network_service");
-const network_types = @import("network_types");
 
 fn isZeroAddress(address: [4]u8) bool {
     for (address) |octet| {
@@ -21,11 +20,11 @@ fn networkConfigSelfTest() bool {
         .mac = .{ .octets = config.mac },
     }) catch return false;
 
-    const gateway: ?network_types.IPv4 = if (isZeroAddress(config.gateway))
+    const gateway: ?network_service.types.IPv4 = if (isZeroAddress(config.gateway))
         null
     else
         .{ .octets = config.gateway };
-    const dns: ?network_types.IPv4 = if (isZeroAddress(config.dns))
+    const dns: ?network_service.types.IPv4 = if (isZeroAddress(config.dns))
         null
     else
         .{ .octets = config.dns };
@@ -39,7 +38,7 @@ fn networkConfigSelfTest() bool {
     const iface = manager.interfaces.get(1) catch return false;
     if (iface.state != .up or iface.address == null or
         !iface.address.?.eql(.{ .octets = config.address }) or
-        !network_types.MacAddress.eql(iface.mac, .{ .octets = config.mac }))
+        !network_service.types.MacAddress.eql(iface.mac, .{ .octets = config.mac }))
     {
         return false;
     }
