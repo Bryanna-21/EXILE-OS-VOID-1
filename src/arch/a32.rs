@@ -409,7 +409,7 @@ pub fn user_text() -> (u64, u64) {
 }
 /// One-page user stack in a private virtual region; the preceding page is a guard.
 pub fn user_stack(_slot: usize) -> (u64, u64) {
-    (USER_STACK_BASE, USER_STACK_BASE + PAGE)
+    (USER_STACK_BASE, USER_STACK_BASE + 4 * PAGE)
 }
 /// One-page private user-data mapping in the managed process address space.
 pub fn user_data_window() -> (u64, u64) {
