@@ -180,6 +180,8 @@ mod tests {
         let mut frame = [0u8; DHCP_FRAME_LEN];
         build_dhcp_discover([2, 0, 0, 0, 0, 1], 0x1020_3040, &mut frame).unwrap();
         frame[14 + 9] = 17;
+        frame[34..36].copy_from_slice(&67u16.to_be_bytes());
+        frame[36..38].copy_from_slice(&68u16.to_be_bytes());
         let dhcp = 14 + 20 + 8;
         frame[dhcp] = 2;
         frame[dhcp + 236..dhcp + 240].copy_from_slice(&[99, 130, 83, 99]);
