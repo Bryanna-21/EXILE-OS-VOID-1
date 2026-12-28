@@ -24,7 +24,7 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | Architectural timer | QEMU virt | 100-Hz scheduler tick plus earlier one-shot deadline interrupts | Operational |
 | VirtIO block read | QEMU virt | Sector read regression | Operational |
 | VirtIO block write | QEMU virt | Sector-1 write/read-back marker on AArch64 and ARMv7-A | Operational on QEMU virt |
-| VirtIO network | QEMU virt | Transport discovery | Discovery only |
+| VirtIO network | AArch64/ARMv7-A QEMU virt | DHCPDISCOVER/OFFER plus capability-checked ABI v1 frame send/receive and gateway ARP request/reply smoke test | Bounded polling packet I/O; QEMU-tested |
 | VirtIO GPU/display | QEMU virt | Transport discovery | Discovery only |
 | VirtIO input | QEMU virt | Device ID 18 registry binding; separate keyboard/pointer eight-entry event queues; validated used-ring completions | Operational polling event delivery on QEMU virt |
 | W^X and process permissions | Both | ELF validation, descriptor permissions and user-copy checks | Implemented in bounded address spaces |
@@ -33,7 +33,7 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | Filesystem reboot persistence | Both architectures | Zig creates and reads `/k6test`; same disk is rebooted and payload revalidated | K8 QEMU qualification |
 | Cross-architecture volume compatibility | AArch64 to ARMv7-A handoff | Same retained NebulaFS and FAT32 images mounted by both kernels; exact payload checked after each boot | K8 QEMU qualification |
 | Parent/child IPC process churn | Both architectures | 16 repeated user process/IPC/wait/reap cycles with frame-count restoration check | Implemented; bounded stress |
-| VirtIO network TX/RX | QEMU virt | Device discovery only | Not implemented |
+| VirtIO network TX/RX | AArch64/ARMv7-A QEMU virt | ABI v1 syscalls 28/29 copy bounded Ethernet frames through kernel-owned DMA queues; Zig init validates a gateway ARP reply | Implemented on QEMU virt; no sockets/TCP/UDP |
 | VirtIO GPU presentation | QEMU virt | Device discovery; Zig graphics model host-tested | Not hardware integrated |
 | VirtIO input delivery | AArch64/ARMv7-A QEMU virt | QEMU monitor injects KEY_A; kernel syscall 27 copies the validated event to init; Zig input service accepts and consumes it; boot requires explicit PASS marker | Hardware-backed QEMU path; bounded polling only |
 | Kernel-backed service supervision | Host tests + ABI v1 backend | Bounded supervisor calls spawn/wait, tracks child PIDs and applies restart policy with fake-backend tests | Software component implemented; boot service table and live QEMU restart not qualified |
