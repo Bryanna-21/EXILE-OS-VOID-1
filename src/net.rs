@@ -116,7 +116,12 @@ pub fn parse_dhcp_offer(frame: &[u8], transaction_id: u32) -> Option<DhcpConfigu
     {
         return None;
     }
-    let address = [frame[dhcp + 16], frame[dhcp + 17], frame[dhcp + 18], frame[dhcp + 19]];
+    let address = [
+        frame[dhcp + 16],
+        frame[dhcp + 17],
+        frame[dhcp + 18],
+        frame[dhcp + 19],
+    ];
     if address == [0, 0, 0, 0] || address[0] >= 224 {
         return None;
     }
@@ -256,11 +261,7 @@ mod tests {
         frame[dhcp + 16..dhcp + 20].copy_from_slice(&[10, 0, 2, 15]);
         frame[dhcp + 236..dhcp + 240].copy_from_slice(&[99, 130, 83, 99]);
         frame[dhcp + 240..dhcp + 262].copy_from_slice(&[
-            53, 1, 2,
-            1, 4, 255, 255, 255, 0,
-            3, 4, 10, 0, 2, 1,
-            6, 4, 10, 0, 2, 3,
-            255,
+            53, 1, 2, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 1, 6, 4, 10, 0, 2, 3, 255,
         ]);
         let offer = parse_dhcp_offer(&frame, 0x1020_3040).unwrap();
         assert_eq!(offer.address, [10, 0, 2, 15]);
