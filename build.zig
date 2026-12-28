@@ -29,6 +29,26 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     userspace.root_module.addImport("network_service", network_service_module);
+    const network_types_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/types.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    const ethernet_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/ethernet.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    ethernet_module.addImport("types", network_types_module);
+    const arp_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/arp.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    arp_module.addImport("types", network_types_module);
+    userspace.root_module.addImport("arp", arp_module);
+    userspace.root_module.addImport("ethernet", ethernet_module);
+    userspace.root_module.addImport("network_types", network_types_module);
     const input_service_module = b.createModule(.{
         .root_source_file = b.path("zig/input_service.zig"),
         .target = user_target,
