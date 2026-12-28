@@ -1103,6 +1103,15 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
             );
             fatal("could not register the VirtIO block driver");
         });
+    driver_registry()
+        .register_driver(DriverDescriptor::new("virtio-mmio-net", None, 1))
+        .unwrap_or_else(|error| {
+            kprintln!(
+                "driver registry: network driver registration failed: {:?}",
+                error
+            );
+            fatal("could not register the VirtIO network driver");
+        });
     for device in info.virtio.iter().flatten() {
         match crate::virtio::probe(device.base, device.size) {
             Ok(found) => {
@@ -1131,7 +1140,53 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                         );
                         fatal("device resource claim rejected");
                     });
-                if let crate::virtio::DeviceKind::Block = found.kind {
+                if let crate::virtio::DeviceKind::Network = found.kind {
+                    let driver = driver_registry().bind(handle).unwrap_or_else(|error| {
+                        kprintln!("driver registry: network device match failed: {:?}", error);
+                        fatal("no driver matched the VirtIO network device");
+                    });
+                    if driver_registry().begin_probe(handle).is_err() {
+                        fatal("invalid VirtIO network driver probe transition");
+                    }
+                    if driver_registry()
+                        .authorize_mmio(handle, found.base, device.size)
+                        .is_err()
+                    {
+                        let _ = driver_registry().fail_probe(handle);
+                        fatal("VirtIO network driver MMIO authorization failed");
+                    }
+                    match crate::virtio_net::initialize(found.base, device.size) {
+                        Ok(mac) => match crate::virtio_net::dhcp_smoke_test() {
+                            Ok(()) => {
+                                if driver_registry().activate(handle).is_err()
+                                    || driver_registry().snapshot(handle).map(|d| d.state)
+                                        != Ok(DeviceState::Active)
+                                {
+                                    fatal("VirtIO network driver activation transition failed");
+                                }
+                                kprintln!(
+                                    "driver: {} active; MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}; DHCP discover/offer PASS",
+                                    driver,
+                                    mac[0],
+                                    mac[1],
+                                    mac[2],
+                                    mac[3],
+                                    mac[4],
+                                    mac[5]
+                                );
+                                kprintln!("virtio-net: DHCP discover/offer PASS");
+                            }
+                            Err(error) => {
+                                let _ = driver_registry().fail_probe(handle);
+                                kprintln!("virtio-net: DHCP TX/RX smoke test failed: {:?}", error);
+                            }
+                        },
+                        Err(error) => {
+                            let _ = driver_registry().fail_probe(handle);
+                            kprintln!("virtio-net: initialization failed: {:?}", error);
+                        }
+                    }
+                } else if let crate::virtio::DeviceKind::Block = found.kind {
                     let driver = driver_registry().bind(handle).unwrap_or_else(|error| {
                         kprintln!("driver registry: block device match failed: {:?}", error);
                         fatal("no driver matched the discovered block device");

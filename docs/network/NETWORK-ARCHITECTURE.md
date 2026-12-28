@@ -18,9 +18,9 @@ All registries have fixed capacities and do not allocate. Callers own packet buf
 
 ## Device boundary
 
-The current Rust kernel has no network-device discovery, network driver, DMA interface, user packet-buffer mapping, interrupt delivery, socket syscall or IPC network-service ABI. The interface registry accepts descriptors from a future trusted enumerator; it does not probe hardware or fabricate a connected interface. No default interface is registered.
+The Rust kernel discovers VirtIO-MMIO devices through the validated FDT path and now binds a polling VirtIO-MMIO v1 network transport on QEMU virt. It provisions bounded RX/TX queues with kernel-owned, direction-checked software DMA mappings and qualifies packet transmission/reception with a DHCPDISCOVER/OFFER exchange. The Zig interface registry and protocol modules remain separate host-testable components; they are not yet wired to the kernel device backend. No general socket syscall, user packet-buffer mapping, or network-service IPC ABI exists.
 
-A backend callback is an integration seam, not proof of a device driver. Until a real backend is supplied, operations return an unavailable/error result.
+The Zig-side backend callback remains an integration seam: the Rust VirtIO transport is currently exercised by the kernel's DHCP smoke test, but it does not yet export packet buffers or interface registration to Zig. Zig network-service operations therefore cannot transmit through this transport and remain unavailable until that userspace integration is implemented.
 
 ## Routing and configuration
 

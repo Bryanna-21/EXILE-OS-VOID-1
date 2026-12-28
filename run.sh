@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the Rust kernel on QEMU virt with FDT-described virtio block, network, GPU and input devices.
-# The block path probes existing filesystem metadata without modifying unformatted media; other devices remain discovery-only.
+# The block path preserves unknown media; VirtIO network TX/RX is qualified with a QEMU DHCP exchange.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -74,6 +74,7 @@ grep -q "virtio-mmio: Block" "$log"
 grep -q "virtio-mmio: Network" "$log"
 grep -q "virtio-mmio: Gpu" "$log"
 grep -q "virtio-mmio: Input" "$log"
+grep -q "virtio-net: DHCP discover/offer PASS" "$log"
 if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
   grep -q "nebula-fs: existing volume mounted" "$log"
 else

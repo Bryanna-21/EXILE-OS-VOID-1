@@ -18,13 +18,19 @@ The K8 QEMU workflow now uses a single retained disk image for each filesystem a
 
 The sequence runs independently for NebulaFS v1 and FAT32. Every persistence boot must emit the explicit `NEBULA-INIT: file persistence PASS` marker. The disk images and per-boot serial logs are retained in the QEMU workflow artifact for 14 days. This validates orderly reboot persistence and cross-architecture filesystem compatibility on QEMU virt; it is not a power-loss, write-cache durability or physical-media guarantee.
 
+## VirtIO network TX/RX qualification
+
+The kernel now binds the QEMU VirtIO-MMIO v1 network device through the driver registry. It negotiates the MAC feature, provisions bounded polling RX queue 0 and TX queue 1, and uses kernel-owned packet buffers with direction-checked software DMA mappings. A DHCPDISCOVER is transmitted and a matching DHCP OFFER is required before the device is marked active. Host tests validate the bounded DHCP packet builder/parser, and the ARM/QEMU workflow requires the `virtio-net: DHCP discover/offer PASS` marker on both supported architectures.
+
+This is transport-level qualification only. It does not provide general userspace networking, sockets, TCP/UDP service integration, a network syscall/IPC contract, Wi-Fi, or physical NIC support. The Zig network modules are not yet connected to this kernel backend. The software DMA domain is not an IOMMU.
+
 ## Runtime stress
 
 The kernel self-test now repeats 16 parent/child IPC process lifecycles and checks that the free-frame count returns to its pre-test value. Existing 100-thread churn, user-copy fault containment, process isolation and QEMU acceptance checks remain enabled.
 
 ## Remaining K8 qualification gaps
 
-- VirtIO network TX/RX is not implemented; network devices are discovered but remain non-operational.
+- VirtIO-MMIO v1 now has bounded polling RX/TX queues, direction-checked kernel DMA buffers, and a QEMU DHCPDISCOVER/OFFER round trip on AArch64 and ARMv7-A. This qualifies the transport path only; the kernel has no general socket/IP service ABI, and the Zig network modules are not yet connected to the device backend.
 - VirtIO GPU presentation and input event delivery are not connected to live kernel device drivers. Zig graphics/input components currently have host-side service tests, not hardware-backed QEMU delivery.
 - The Zig service manager is a bounded dependency/restart state machine, not yet a kernel-backed process supervisor with service launch, monitoring and restart.
 - The ABI has working process, IPC, block and file operations plus capability enumeration, inspection, close and restricted parent/child transfer. Kernel-controlled object creation/grant remains intentional; arbitrary userspace object creation and unrestricted service-channel creation are not exposed.
@@ -32,7 +38,7 @@ The kernel self-test now repeats 16 parent/child IPC process lifecycles and chec
 - Physical-device/SoC qualification, power management, real radios, display/input hardware, and independent security review remain outside the QEMU evidence.
 - K7's software DMA guard is not an IOMMU; drivers remain trusted kernel code. SMP remains disabled.
 
-**Status:** Partially implemented. Persistent filesystem reboot and cross-architecture integration are now covered by repeatable QEMU acceptance tests. K8 is not complete and no production-ready or physical-device qualification claim is made.
+**Status:** Partially implemented. Persistent filesystem reboot/cross-architecture tests and VirtIO network DHCP TX/RX are now covered by repeatable QEMU qualification. GPU presentation, input delivery, kernel-backed service supervision, broader stress/fault injection, recovery and physical-device qualification remain outstanding. No production-ready claim is made.
 
 ## CI evidence
 

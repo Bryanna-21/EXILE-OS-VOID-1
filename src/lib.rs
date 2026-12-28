@@ -22,6 +22,7 @@ pub mod handles;
 pub mod heap;
 pub mod interrupt;
 pub mod ipc;
+pub mod net;
 pub mod partition;
 pub mod process;
 pub mod pt;
