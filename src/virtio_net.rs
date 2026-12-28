@@ -336,7 +336,7 @@ fn transmit(frame: &[u8]) -> Result<(), NetError> {
             return Err(NetError::BadTransport);
         }
         let queue = addr_of_mut!(TX_QUEUE);
-        let buffer = addr_of_mut!(TX_BUFFER);
+        let buffer = addr_of_mut!(TX_BUFFER) as *mut u8;
         if !dma_authorized(
             DMA_TX_QUEUE,
             queue as u64,
