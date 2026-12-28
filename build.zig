@@ -84,6 +84,7 @@ pub fn build(b: *std.Build) void {
     const run_runtime_tests = b.addRunArtifact(runtime_tests);
     b.step("runtime-tests", "Run U8 application metadata, package and lifecycle tests").dependOn(&run_runtime_tests.step);
     const app_tests = b.addTest(.{ .root_source_file = b.path("zig/apps_tests.zig"), .target = b.graph.host, .optimize = .Debug });
+    app_tests.root_module.addImport("types", network_types_host_module);
     const run_app_tests = b.addRunArtifact(app_tests);
     b.step("app-tests", "Run U9 system application service tests").dependOn(&run_app_tests.step);
     const integration_tests = b.addTest(.{ .root_source_file = b.path("zig/integration/tests.zig"), .target = b.graph.host, .optimize = .Debug });
