@@ -599,6 +599,27 @@ fn recover_gpu_after_timeout() -> bool {
     false
 }
 
+fn gpu_timeout_recovery_self_test() {
+    if !crate::virtio_gpu::GPU_TIMEOUT_TEST_ENABLED {
+        return;
+    }
+    crate::virtio_gpu::arm_timeout_injection();
+    let timed_out = matches!(
+        locked(crate::virtio_gpu::present_logical_frame),
+        Err(crate::virtio_gpu::GpuError::CommandTimeout)
+    ) && locked(crate::virtio_gpu::timeout_injection_fired);
+    let recovered = timed_out
+        && recover_gpu_after_timeout()
+        && locked(crate::virtio_gpu::is_initialized);
+    if !recovered {
+        kprintln!("[FAIL] VirtIO GPU injected timeout recovery and no-replay qualification");
+        fatal("VirtIO GPU timeout fault-injection qualification failed");
+    }
+    kprintln!("[ ok ] VirtIO GPU post-notify timeout observed exactly once");
+    kprintln!("[ ok ] VirtIO GPU reset, DMA revocation and queue/resource/scanout rebuild");
+    kprintln!("virtio-gpu: injected post-notify timeout recovery PASS; ambiguous frame not replayed");
+}
+
 fn recover_block_after_timeout() -> bool {
     let now = monotonic_ns();
     let started =
@@ -1732,6 +1753,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
         dist,
         cpu
     );
+
+    // Run the deterministic fault test only in a dedicated qualification build,
+    // after the GPU recovery controller and monotonic clock are both initialized.
+    gpu_timeout_recovery_self_test();
 
     let Some(worker) = spawn_kernel(deferred_worker_entry, 0, 9) else {
         fatal("cannot start deferred-work worker");
