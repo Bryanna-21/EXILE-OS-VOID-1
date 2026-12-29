@@ -1,35 +1,31 @@
 # Boot to Userspace
 
-**Verified target path: Rust kernel boot → validated Zig init ELF → real user-mode execution → kernel-mediated VirtIO block read → process exit and wait.** This does not yet start a persistent desktop system.
+**Verified target path:** Rust kernel boot → validated Zig init ELF → real user-mode execution → process operations and IPC → capability-checked device/file operations on QEMU AArch64 and ARMv7-A.
 
-## Startup path
+This is an integrated experimental system, not yet a persistent production desktop or handset environment.
+
+## Startup and qualification path
 
 1. QEMU virt enters the architecture assembly boot stub.
-2. Rust kernel initialization configures serial, parses FDT, enables the MMU, initializes frame allocation, GICv2 and the generic timer.
-3. The build compiles `zig/user/main.zig` as a freestanding ELF for the target architecture. The kernel build embeds the exact ELF bytes.
-4. The kernel validates ELF32/ELF64 headers and PT_LOAD segments, rejects W^X and overlapping page layouts, allocates private frames, copies file-backed data, zeroes BSS, and maps each page with its segment permissions.
+2. Rust kernel initialization configures serial, parses FDT, enables the MMU, initializes managed memory, GICv2 and the generic timer.
+3. The build compiles zig/user/main.zig as a freestanding ELF for the target architecture. The kernel build embeds the exact ELF bytes.
+4. The kernel validates ELF32/ELF64 headers and PT_LOAD segments, rejects W^X and invalid layouts, allocates private frames and maps each page with segment permissions.
 5. The scheduler starts the process in EL0 (AArch64) or PL0 (ARMv7-A).
-6. Zig init invokes syscall ABI v1 to write its entry marker.
-7. Zig init invokes syscall 13 to read sector 0 from the initialized VirtIO block device. The kernel checks the complete 512-byte destination against writable user mappings, reads into a kernel-owned buffer, then copies to userspace.
-8. Zig init validates the QEMU test marker and exits. The kernel supervisor waits for the process and verifies its exit result.
+6. Zig init exercises ABI v1 process, IPC, file and device operations.
+7. The QEMU qualification checks mounted NebulaFS v1/FAT32 persistence, DHCP and bounded packet I/O, GPU compositor presentation, keyboard event delivery and the supervised child lifecycle path.
+8. The kernel supervisor waits for process completion and verifies exit results.
 
-## QEMU evidence requirements
+## QEMU evidence
 
-The boot workflow requires:
-- `NEBULA-MOBILE SELFTEST: PASS`
-- `NEBULA-INIT: Zig userspace entered`
-- `NEBULA-INIT: validated block read`
-- `virtio-blk: sector 0 read OK`
+The workflows require kernel self-test and userspace markers for the relevant qualification paths, including file persistence, network packet TX/RX, GPU presentation, input event delivery and supervised services. The ARM/QEMU workflow also runs the configured acceptance matrix. Use the current PR head's run logs for exact evidence.
 
-The first line covers the kernel self-tests; the init markers prove the Zig executable ran and completed a block read through the user/kernel boundary.
+## Remaining integration gates
 
-## Not yet integrated
+- Persistent production service daemons, manifests and sustained crash/restart policy.
+- Storage flush barriers and crash/power-loss consistency.
+- General TCP networking, DHCP renewal, Wi-Fi and concurrent socket delivery.
+- Complete input stack, interrupt-driven input, gesture processing and physical touch/keyboard drivers.
+- Persistent window-management service, accelerated rendering, multiple displays and physical display support.
+- Broader adversarial stress, fuzzing, independent security review, performance baselines and physical-device qualification.
 
-- Persistent service manager and real independent service processes.
-- Mounted root filesystem and user-facing file APIs.
-- VirtIO network packet path.
-- VirtIO GPU framebuffer/display presentation.
-- Keyboard/mouse event delivery.
-- System UI and packaged application launch.
-
-Do not describe these components as running until their drivers, kernel interfaces, runtime integration and end-to-end tests exist.
+Do not describe host-tested models or QEMU-only paths as physical hardware support.
