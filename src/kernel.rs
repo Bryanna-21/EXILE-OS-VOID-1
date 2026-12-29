@@ -77,6 +77,7 @@ pub const SYS_NET_RECV: u64 = 29;
 pub const SYS_GPU_PRESENT: u64 = 31;
 pub const SYS_CAP_DEVICE_CLASS: u64 = 32;
 pub const SYS_CAP_DUPLICATE: u64 = 33;
+pub const SYS_TERMINATE_CHILD: u64 = 34;
 
 const DEVICE_CLASS_BLOCK: u64 = 1;
 const DEVICE_CLASS_NETWORK: u64 = 2;
@@ -3733,6 +3734,37 @@ fn process_id(slot: usize) -> u64 {
 
 /// Return Some(0) while a child is still running, its encoded exit result when reaped,
 /// and None when the PID is not a live child of this caller.
+fn terminate_child_locked(parent_slot: usize, pid: u64, code: u32) -> Option<usize> {
+    // SAFETY: caller holds the IRQ-masked single-core kernel lock.
+    unsafe {
+        let parent_pid = PROCESS_IDS[parent_slot];
+        for child in 1..MAX_THREADS {
+            if PROCESS_IDS[child] != pid
+                || PARENT_IDS[child] != parent_pid
+                || !IS_USER[child]
+                || matches!(
+                    sched().threads[child].state,
+                    ThreadState::Zombie | ThreadState::Dead | ThreadState::Free
+                )
+            {
+                continue;
+            }
+            if process_table()
+                .transition(pid, ProcessState::Exited(code as i32))
+                .is_err()
+            {
+                return None;
+            }
+            OUTCOME[child].store(EXITED | code as u64, SeqCst);
+            USER_DATA_MAPPED[child].store(false, SeqCst);
+            defer_release_user_image_locked(child);
+            sched().threads[child].state = ThreadState::Zombie;
+            return Some(child);
+        }
+    }
+    None
+}
+
 fn wait_child_locked(parent_slot: usize, pid: u64) -> Option<u64> {
     // SAFETY: caller holds the IRQ-masked single-CPU kernel lock.
     unsafe {
@@ -4048,6 +4080,21 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 }
             }
             _ => fr.set_ret(ERR),
+        }
+        return f;
+    }
+    if n == SYS_TERMINATE_CHILD {
+        if !from_user || a1 > u32::MAX as u64 || a0 == 0 {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let parent = sched().current;
+        let child = locked(|| terminate_child_locked(parent, a0, a1 as u32));
+        if let Some(child_slot) = child {
+            close_vfs_owner(child_slot);
+            fr.set_ret(0);
+        } else {
+            fr.set_ret(ERR);
         }
         return f;
     }
