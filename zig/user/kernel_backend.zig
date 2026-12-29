@@ -37,11 +37,20 @@ fn pollChild(_: *anyopaque, pid: u64) anyerror!?u64 {
     return error.UnsupportedHost;
 }
 
+fn terminateChild(_: *anyopaque, pid: u64, exit_code: u32) anyerror!void {
+    if (comptime builtin.cpu.arch == .aarch64 or builtin.cpu.arch == .arm) {
+        try syscall.terminateChild(pid, exit_code);
+        return;
+    }
+    return error.UnsupportedHost;
+}
+
 pub fn kernelBackend() supervisor.Backend {
     return .{
         .context = &backend_context,
         .spawn = spawnChild,
         .wait = waitChild,
         .poll = pollChild,
+        .terminate = terminateChild,
     };
 }
