@@ -193,6 +193,7 @@ fn startNextService(
     if (id == system_ui_id) status.ui_pid = pid;
     if (!delegateDeviceCapability(id, pid)) return false;
     status.ready[id] = false;
+    status.last_heartbeat[id] = syscall.ticks();
     if (!sendMessage(pid, 'S', id)) return false;
     if (!waitForReady(id, supervisor, backend, status)) return false;
     if (id == system_ui_id and status.key_event_seen) _ = sendMessage(pid, 'K', system_ui_id);
@@ -594,7 +595,7 @@ fn runQualificationAfterStart(
     _ = syscall.write("NEBULA-SERVICE: manifest and capability delegation PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: persistent heartbeat PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: crash restart PASS\n") catch {};
-    _ = syscall.write("NEBULA-SERVICE: hung worker watchdog restart PASS\\n") catch {};
+    _ = syscall.write("NEBULA-SERVICE: hung worker watchdog restart PASS\n") catch {};
     if ((supervisor.manager.getRestartCount(input_id) orelse 0) > 0) {
         _ = syscall.write("NEBULA-SERVICE: input worker restarted after device recovery PASS\n") catch {};
     }
