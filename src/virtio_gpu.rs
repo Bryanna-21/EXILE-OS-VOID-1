@@ -37,7 +37,8 @@ const REG_QUEUE_ALIGN: usize = 0x03c;
 const REG_QUEUE_PFN: usize = 0x040;
 const REG_QUEUE_NOTIFY: usize = 0x050;
 const REG_STATUS: usize = 0x070;
-const GPU_DEVICE_ID: u32 = 3;
+const GPU_DEVICE_ID: u32 = 3; // DMA-domain identity, not the VirtIO transport device type.
+const VIRTIO_GPU_DEVICE_TYPE: u32 = 16;
 
 const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
 const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
@@ -50,6 +51,9 @@ const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const FORMAT_B8G8R8X8_UNORM: u32 = 2;
 const RESOURCE_ID: u32 = 1;
 const POLL_LIMIT: usize = 50_000_000;
+
+/// Enabled only when the kernel is explicitly built for GPU recovery qualification.
+pub const GPU_TIMEOUT_TEST_ENABLED: bool = option_env!("NEBULA_GPU_TIMEOUT_TEST").is_some();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuError {
@@ -217,6 +221,8 @@ static mut LAST_USED: u16 = 0;
 static mut FRAMEBUFFER_ADDRESS: usize = 0;
 static mut DISPLAY_WIDTH: usize = 0;
 static mut DISPLAY_HEIGHT: usize = 0;
+static mut GPU_TIMEOUT_INJECTION_ARMED: bool = false;
+static mut GPU_TIMEOUT_INJECTION_FIRED: bool = false;
 
 #[inline]
 fn mmio_read(base: usize, offset: usize) -> u32 {
@@ -347,6 +353,18 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
         );
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
+        // Simulate a lost completion only after the command has been published and
+        // notified. Recovery must treat the operation as ambiguous and never replay it.
+        if GPU_TIMEOUT_TEST_ENABLED
+            && request.len() >= core::mem::size_of::<u32>()
+            && u32::from_ne_bytes([request[0], request[1], request[2], request[3]])
+                == CMD_TRANSFER_TO_HOST_2D
+            && GPU_TIMEOUT_INJECTION_ARMED
+        {
+            GPU_TIMEOUT_INJECTION_ARMED = false;
+            GPU_TIMEOUT_INJECTION_FIRED = true;
+            return Err(GpuError::CommandTimeout);
+        }
         for _ in 0..POLL_LIMIT {
             fence(Ordering::SeqCst);
             let used = read_volatile(addr_of!((*queue).used.index));
@@ -409,7 +427,7 @@ pub fn initialize(
     if base >= (1 << 30)
         || window_size < 0x200
         || mmio_read(base, REG_MAGIC) != 0x7472_6976
-        || mmio_read(base, REG_DEVICE_ID) != 16
+        || mmio_read(base, REG_DEVICE_ID) != VIRTIO_GPU_DEVICE_TYPE
     {
         return Err(GpuError::BadTransport);
     }
@@ -423,7 +441,7 @@ pub fn initialize(
     }
     // SAFETY: the queue, control buffer and framebuffer are static identity-mapped kernel RAM.
     unsafe {
-        crate::virtio::reset_transport(base as u64, window_size, 16)
+        crate::virtio::reset_transport(base as u64, window_size, VIRTIO_GPU_DEVICE_TYPE)
             .map_err(|_| GpuError::BadTransport)?;
         mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
         mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
@@ -622,6 +640,21 @@ pub fn initialize(
     Ok((width, height))
 }
 
+/// Arm a one-shot post-notify lost-completion injection in qualification builds only.
+pub fn arm_timeout_injection() {
+    if GPU_TIMEOUT_TEST_ENABLED {
+        unsafe {
+            GPU_TIMEOUT_INJECTION_ARMED = true;
+            GPU_TIMEOUT_INJECTION_FIRED = false;
+        }
+    }
+}
+
+/// Whether the one-shot post-notify completion loss was actually injected.
+pub fn timeout_injection_fired() -> bool {
+    unsafe { GPU_TIMEOUT_INJECTION_FIRED }
+}
+
 /// Quiesce the GPU before revoking queue, control and framebuffer DMA grants.
 /// If reset is not acknowledged, mappings remain intact and the device stays offline.
 pub fn quiesce_for_recovery() -> Result<(), GpuError> {
@@ -634,7 +667,7 @@ pub fn quiesce_for_recovery() -> Result<(), GpuError> {
         DISPLAY_WIDTH = 0;
         DISPLAY_HEIGHT = 0;
     }
-    crate::virtio::reset_transport(base as u64, size, GPU_DEVICE_ID)
+    crate::virtio::reset_transport(base as u64, size, VIRTIO_GPU_DEVICE_TYPE)
         .map_err(|_| GpuError::BadTransport)?;
     unsafe {
         let domain = addr_of_mut!(DMA_DOMAIN);

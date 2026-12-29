@@ -75,6 +75,13 @@ jobs:
           DNS_TRANSPORT_TEST: "1"
         run: ./run.sh armv7
 
+      - name: Qualify GPU post-notify timeout recovery on both architectures
+        run: |
+          NEBULA_GPU_TIMEOUT_TEST=1 ./build.sh all
+          GPU_TIMEOUT_TEST=1 QEMU_LOG_NAME=gpu-timeout-aarch64.log ./run.sh aarch64
+          GPU_TIMEOUT_TEST=1 QEMU_LOG_NAME=gpu-timeout-armv7.log ./run.sh armv7
+          ./build.sh all
+
       - name: Qualify NebulaFS writes across reboot and architecture handoff
         run: |
           mkdir -p dist/shared

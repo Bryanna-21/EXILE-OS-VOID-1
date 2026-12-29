@@ -109,6 +109,9 @@ grep -q "virtio-mmio: Input" "$log"
 grep -q "virtio-net: DHCP discover/offer PASS" "$log"
 grep -q "NEBULA-INIT: network config PASS" "$log"
 grep -q "virtio-gpu: 2D presentation PASS" "$log"
+if [[ "${GPU_TIMEOUT_TEST:-0}" == "1" ]]; then
+  grep -q "virtio-gpu: injected post-notify timeout recovery PASS; ambiguous frame not replayed" "$log"
+fi
 if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
   grep -q "nebula-fs: existing volume mounted" "$log"
 else
