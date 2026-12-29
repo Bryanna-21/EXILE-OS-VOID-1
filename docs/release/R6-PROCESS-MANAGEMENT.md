@@ -1,3 +1,5 @@
+> **Historical R6 implementation snapshot:** This report predates the later K7/K8 integration of capability syscalls, supervisor spawn/wait/IPC qualification and persistent filesystem support. Current status is in PROCESS-ABI.md, K8-INTEGRATION-AND-QUALIFICATION.md and RELEASE-READINESS.md.
+
 # R6 Process Management
 
 **Status: foundation implemented; kernel integration and end-to-end acceptance outstanding.**
