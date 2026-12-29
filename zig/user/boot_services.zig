@@ -5,7 +5,7 @@ const backend_mod = @import("kernel_backend.zig");
 const service_manifest = @import("service_manifest.zig");
 const service_manager = @import("service_manager.zig");
 const build_options = @import("build_options");
-const runtime_manifest = app_registry.manifest;
+const runtime_manifest = app_registry.manifest_parser;
 const app_registry = @import("app_registry");
 const input_service = @import("input_service");
 
