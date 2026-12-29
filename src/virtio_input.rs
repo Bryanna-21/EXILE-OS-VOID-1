@@ -176,11 +176,18 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u32, InputError> {
     }
     initialize_slot(base, window_size, slot, true)?;
     // SAFETY: the slot is published only after its queue is fully ready.
-    unsafe { DEVICE_COUNT = slot + 1; }
+    unsafe {
+        DEVICE_COUNT = slot + 1;
+    }
     Ok(slot as u32 + 1)
 }
 
-fn initialize_slot(base: usize, window_size: u64, slot: usize, reset: bool) -> Result<(), InputError> {
+fn initialize_slot(
+    base: usize,
+    window_size: u64,
+    slot: usize,
+    reset: bool,
+) -> Result<(), InputError> {
     if base >= (1 << 30)
         || base & 3 != 0
         || window_size < 0x200
@@ -353,7 +360,6 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
     Ok(None)
 }
 
-
 /// Stop one input device before revoking any memory it may still access.
 /// The MMIO identity is retained so a failed rebuild can be reset again.
 pub fn quiesce_for_recovery(device_id: u32) -> Result<(), InputError> {
@@ -368,7 +374,9 @@ pub fn quiesce_for_recovery(device_id: u32) -> Result<(), InputError> {
     }
     // Stop CPU-side polling immediately. If reset acknowledgement fails, keep
     // the DMA mapping pinned and authorized, but leave the device quarantined.
-    unsafe { DEVICE_BASES[slot] = 0; }
+    unsafe {
+        DEVICE_BASES[slot] = 0;
+    }
     crate::virtio::reset_transport(base as u64, size, 18)
         .map_err(|_| InputError::BadTransport)?;
     // Reset acknowledgement guarantees the device has stopped DMA.
