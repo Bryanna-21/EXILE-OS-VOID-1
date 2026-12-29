@@ -2,20 +2,18 @@
 
 ## Metadata and packages
 
-`zig/runtime/manifest.zig` parses a bounded UTF-8-like ASCII key/value manifest with required ID, name, semantic version and absolute executable path. Unknown keys, duplicate keys, traversal-like executable paths, invalid versions and unknown permission names are rejected.
+zig/runtime/manifest.zig parses bounded application metadata and validates identifiers, versions, executable paths and declared permissions. zig/runtime/package.zig validates the NBLPKG1 envelope, version, lengths and CRC32 trailer. CRC32 detects accidental corruption; it is not a signature and does not establish publisher identity or package authenticity.
 
-`zig/runtime/package.zig` validates the NBLPKG1 envelope, version, metadata/payload lengths and a CRC32 trailer. CRC32 detects accidental corruption; it is not a signature and does not establish publisher identity or package authenticity.
-
-`registry.zig` stores installed metadata in a fixed-capacity in-memory registry. The package parser does not extract or install executable files because the kernel/VFS has no userspace file API.
+The registry stores installed metadata in a fixed-capacity in-memory registry. The parser does not extract or install executable files. NBI v1 is a separate system-bundle format containing kernel/init payloads and an initramfs seed; the kernel does not yet mount that USTAR seed.
 
 ## Execution boundary
 
-`lifecycle.zig` requires an explicit launch/stop backend. With no backend attached, launch returns `ExecutionUnavailable`; it does not mark a process as running. The current Rust kernel has no independent ELF loader, process-create syscall, dynamic address spaces, process handles or wait API. The existing linked-in user test payload is not a general application loader.
+The Rust kernel validates and loads the embedded Zig init ELF, supports bounded parent/child process lifecycle and loads private child copies of the embedded init ELF for the boot supervisor. This is not a general executable-buffer or package-to-process loader. zig/runtime/lifecycle.zig still requires an explicit application launch/stop backend and returns ExecutionUnavailable when none is attached.
 
 ## Permissions
 
-Manifest permissions and the policy helper are userspace declarations/filters only. They are not enforced by the kernel and must not be described as an isolation or security boundary.
+Manifest permissions and the Zig policy helper are userspace declarations/filters only. They are not independently enforced by the kernel and must not be described as an application sandbox. Kernel-owned process capabilities protect the existing block/file/IPC/network/input/GPU syscall surfaces.
 
-## Next kernel work
+## Remaining work
 
-A real runtime depends on dynamic VM/address-space management, a versioned exec ABI, safe user-memory access, process IDs/handles, IPC, filesystem handles and kernel-enforced capabilities. These are tracked in issue #9.
+A real application installer requires package extraction, authenticated metadata, atomic filesystem updates and rollback. General package-to-ELF execution requires a versioned exec/launch ABI, executable file loading and process policy. These are separate from the currently qualified embedded-init supervisor path.
