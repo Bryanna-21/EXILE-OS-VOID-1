@@ -28,15 +28,15 @@ This is not a journaled, crash-atomic storage stack. VirtIO block requests use a
 
 The QEMU VirtIO network path performs DHCP discovery, bounded Ethernet frame send/receive through capability-checked syscalls, and a gateway ARP round trip. The Zig network layer includes IPv4/UDP/DNS parsing and a bounded UDP endpoint table; QEMU qualification exercises a single UDP/DNS transaction.
 
-TCP connection/stream support, Wi-Fi, DHCP renewal, a general concurrent network stack and physical NIC support are not implemented. Network timeout recovery is wired but deterministic transport fault-injection qualification remains open.
+TCP connection/stream support, Wi-Fi, DHCP renewal, a general concurrent network stack and physical NIC support are not implemented. Dedicated QEMU recovery builds inject a post-notify network TX timeout and block read timeout, then require checked reset, DMA revocation, queue rebuild and a successful new operation without replaying the ambiguous request.
 
 ## Graphics and input
 
 - VirtIO GPU 2D scanout is integrated with the Zig software compositor through capability-checked ABI v1 syscall 31. The kernel retains framebuffer and DMA ownership.
 - VirtIO input keyboard/pointer queues deliver validated events to Zig init through ABI v1 syscall 27.
-- The K8 input-recovery branch adds independent bounded reset/rebuild for a faulted input device; deterministic input fault injection and physical keyboard/touchscreen qualification remain open.
+- Input recovery is per-device: a dedicated QEMU qualification build injects one malformed used-ring completion after the real KEY_A event, then requires reset-before-DMA-revocation, queue rebuild and continued polling. Physical keyboard/touchscreen qualification remains open.
 
-There is no accelerated 3D, multiple-display support, complete gesture/layout/input stack or physical display/input qualification. GPU timeout recovery has a deterministic QEMU test; this does not establish physical hardware recovery.
+There is no accelerated 3D, multiple-display support, complete gesture/layout/input stack or physical display/input qualification. Dedicated QEMU builds deterministically exercise GPU, network TX, block read and input queue-fault recovery; this does not establish physical hardware recovery.
 
 ## Zig userspace
 

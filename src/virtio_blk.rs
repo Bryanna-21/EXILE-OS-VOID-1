@@ -32,6 +32,11 @@ const REQUEST_READ: u32 = 0;
 const SECTOR_BYTES: usize = 512;
 const POLL_LIMIT: usize = 20_000_000;
 
+/// Enabled only in the dedicated VirtIO recovery qualification build.
+pub const BLOCK_TIMEOUT_TEST_ENABLED: bool = option_env!("NEBULA_BLOCK_TIMEOUT_TEST").is_some();
+static mut BLOCK_TIMEOUT_INJECTION_ARMED: bool = false;
+static mut BLOCK_TIMEOUT_INJECTION_FIRED: bool = false;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockError {
     BadTransport,
@@ -437,6 +442,21 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
     Ok(())
 }
 
+/// Arm a one-shot post-notify block completion-loss injection in qualification builds.
+pub fn arm_timeout_injection() {
+    if BLOCK_TIMEOUT_TEST_ENABLED {
+        unsafe {
+            BLOCK_TIMEOUT_INJECTION_ARMED = true;
+            BLOCK_TIMEOUT_INJECTION_FIRED = false;
+        }
+    }
+}
+
+/// Whether the one-shot block completion-loss injection was fired.
+pub fn timeout_injection_fired() -> bool {
+    unsafe { BLOCK_TIMEOUT_INJECTION_FIRED }
+}
+
 /// Read one 512-byte sector through the configured polling virtqueue.
 pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), BlockError> {
     // SAFETY: this early boot driver is serialized on the single kernel core.
@@ -509,6 +529,14 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
         );
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
+
+        // The request is visible to the device. Suppress this completion
+        // observation once so callers must handle the result as ambiguous.
+        if BLOCK_TIMEOUT_TEST_ENABLED && BLOCK_TIMEOUT_INJECTION_ARMED {
+            BLOCK_TIMEOUT_INJECTION_ARMED = false;
+            BLOCK_TIMEOUT_INJECTION_FIRED = true;
+            return Err(BlockError::Timeout);
+        }
 
         let mut completed = false;
         for _ in 0..POLL_LIMIT {

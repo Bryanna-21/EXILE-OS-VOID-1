@@ -134,6 +134,10 @@ static mut DEVICE_MMIO_BASES: [usize; MAX_DEVICES] = [0; MAX_DEVICES];
 static mut DEVICE_WINDOW_SIZES: [u64; MAX_DEVICES] = [0; MAX_DEVICES];
 static mut FAULTED: [Option<InputError>; MAX_DEVICES] = [None; MAX_DEVICES];
 static mut LAST_USED: [u16; MAX_DEVICES] = [0; MAX_DEVICES];
+/// Enabled only in the dedicated VirtIO recovery qualification build.
+pub const INPUT_FAULT_TEST_ENABLED: bool = option_env!("NEBULA_INPUT_FAULT_TEST").is_some();
+static mut FAULT_INJECTION_ARMED: [bool; MAX_DEVICES] = [false; MAX_DEVICES];
+static mut FAULT_INJECTION_FIRED: [bool; MAX_DEVICES] = [false; MAX_DEVICES];
 static mut DEVICE_COUNT: usize = 0;
 
 #[inline]
@@ -324,6 +328,27 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
     } {
         return Err(InputError::DmaViolation);
     }
+    if unsafe { FAULT_INJECTION_ARMED[slot] } && INPUT_FAULT_TEST_ENABLED {
+        // Insert one malformed completion into the kernel-owned used ring.
+        // This exercises the same validation/error path as a corrupt device completion.
+        unsafe {
+            FAULT_INJECTION_ARMED[slot] = false;
+            FAULT_INJECTION_FIRED[slot] = true;
+            let used_index = read_volatile(addr_of!((*queue).used.index));
+            let ring_slot = used_index as usize & (QUEUE_SIZE - 1);
+            write_volatile(
+                addr_of_mut!((*queue).used.ring[ring_slot]),
+                UsedElement {
+                    id: QUEUE_SIZE as u32,
+                    length: core::mem::size_of::<InputEvent>() as u32,
+                },
+            );
+            write_volatile(
+                addr_of_mut!((*queue).used.index),
+                used_index.wrapping_add(1),
+            );
+        }
+    }
     fence(Ordering::SeqCst);
     let used = unsafe { read_volatile(addr_of!((*queue).used.index)) };
     let last = unsafe { LAST_USED[slot] };
@@ -402,6 +427,32 @@ pub fn reinitialize_after_recovery(device_id: u32) -> Result<(), InputError> {
         return Err(InputError::BadTransport);
     }
     initialize_slot(base, size, slot, false)
+}
+
+/// Arm a one-shot malformed used-ring completion for a specific input device.
+pub fn arm_fault_injection(device_id: u32) -> bool {
+    if !INPUT_FAULT_TEST_ENABLED {
+        return false;
+    }
+    let Some(slot) = device_id.checked_sub(1).map(|value| value as usize) else {
+        return false;
+    };
+    if slot >= MAX_DEVICES {
+        return false;
+    }
+    unsafe {
+        FAULT_INJECTION_ARMED[slot] = true;
+        FAULT_INJECTION_FIRED[slot] = false;
+    }
+    true
+}
+
+/// Whether the selected input device's malformed completion was injected.
+pub fn fault_injection_fired(device_id: u32) -> bool {
+    let Some(slot) = device_id.checked_sub(1).map(|value| value as usize) else {
+        return false;
+    };
+    slot < MAX_DEVICES && unsafe { FAULT_INJECTION_FIRED[slot] }
 }
 
 /// Retrieve one device fault recorded by polling. A fault on one device does

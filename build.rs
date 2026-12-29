@@ -6,6 +6,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NEBULA_GPU_TIMEOUT_TEST");
     if env::var("NEBULA_GPU_TIMEOUT_TEST").as_deref() == Ok("1") {
         println!("cargo:rustc-env=NEBULA_GPU_TIMEOUT_TEST=1");
+        println!("cargo:rustc-env=NEBULA_BLOCK_TIMEOUT_TEST=1");
+        println!("cargo:rustc-env=NEBULA_NET_TIMEOUT_TEST=1");
+        println!("cargo:rustc-env=NEBULA_INPUT_FAULT_TEST=1");
     }
     let init_path = match env::var_os("NEBULA_INIT_ELF") {
         Some(value) => {
