@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: quality-${{ github.ref }}
@@ -22,17 +22,6 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.13.0
-      - name: Apply canonical Zig formatting to K8 service supervisor
-        if: github.event_name == 'push'
-        run: |
-          zig fmt zig/user/boot_services.zig
-          if ! git diff --quiet -- zig/user/boot_services.zig; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add zig/user/boot_services.zig
-            git commit -m "Format K8 service supervisor with Zig 0.13"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
       - uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rustfmt
