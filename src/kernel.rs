@@ -4115,7 +4115,10 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             if recover_input_after_fault(device_id) {
                 kprintln!("virtio-input: device {} runtime recovery PASS", device_id);
             } else {
-                kprintln!("virtio-input: device {} recovery exhausted; device quarantined", device_id);
+                kprintln!(
+                    "virtio-input: device {} recovery exhausted; device quarantined",
+                    device_id
+                );
             }
         }
         let event = match event_result {
