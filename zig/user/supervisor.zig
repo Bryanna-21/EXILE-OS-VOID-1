@@ -8,11 +8,13 @@ pub const State = service_manager.State;
 pub const Error = error{ InvalidEntry, BackendFailure, UnknownService, NoProcess };
 pub const SpawnFn = *const fn (context: *anyopaque, entry: usize, argument: usize) anyerror!u64;
 pub const WaitFn = *const fn (context: *anyopaque, pid: u64) anyerror!u64;
+pub const PollFn = *const fn (context: *anyopaque, pid: u64) anyerror!?u64;
 
 pub const Backend = struct {
     context: *anyopaque,
     spawn: SpawnFn,
     wait: WaitFn,
+    poll: ?PollFn = null,
 };
 
 const Launch = struct {
@@ -80,6 +82,33 @@ pub const Supervisor = struct {
         return status;
     }
 
+    /// Observe a child without blocking. A completed child is reaped by the kernel
+    /// and the service state is advanced through the configured restart policy.
+    pub fn pollExit(
+        self: *Supervisor,
+        id: Id,
+        backend: Backend,
+    ) (service_manager.Error || Error)!?u64 {
+        if (@as(usize, id) >= self.manager.count) return error.UnknownService;
+        const pid = self.launches[id].pid orelse return error.NoProcess;
+        const poll = backend.poll orelse return error.BackendFailure;
+        const status = poll(backend.context, pid) catch {
+            self.launches[id].pid = null;
+            try self.manager.markFailed(id);
+            return error.BackendFailure;
+        };
+        if (status) |exit_status| {
+            self.launches[id].pid = null;
+            if (exit_status == 0) {
+                try self.manager.markStopped(id);
+            } else {
+                try self.manager.markFailed(id);
+            }
+            return exit_status;
+        }
+        return null;
+    }
+
     pub fn processId(self: *const Supervisor, id: Id) ?u64 {
         if (@as(usize, id) >= self.manager.count) return null;
         return self.launches[id].pid;
@@ -127,6 +156,43 @@ test "supervisor launches dependency-ready children and reaps them" {
     try t.expectEqual(State.restart_pending, supervisor.state(shell).?);
     try t.expectEqual(@as(usize, 2), fake.spawns);
     try t.expectEqual(@as(usize, 2), fake.waits);
+}
+
+test "supervisor polls crashed children without blocking and schedules bounded restart" {
+    const t = @import("std").testing;
+    const Fake = struct {
+        exited: bool = false,
+        spawns: usize = 0,
+        fn spawn(ctx: *anyopaque, _: usize, _: usize) anyerror!u64 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.spawns += 1;
+            return 100 + self.spawns;
+        }
+        fn wait(_: *anyopaque, _: u64) anyerror!u64 {
+            return 1;
+        }
+        fn poll(ctx: *anyopaque, _: u64) anyerror!?u64 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return if (self.exited) @as(?u64, 1) else null;
+        }
+    };
+    var fake = Fake{};
+    const backend = Backend{
+        .context = &fake,
+        .spawn = Fake.spawn,
+        .wait = Fake.wait,
+        .poll = Fake.poll,
+    };
+    var supervisor = Supervisor{};
+    const service = try supervisor.register("runtime", &.{}, .on_failure, 1, 0x1000, 0);
+    _ = try supervisor.startNext(backend);
+    try t.expectEqual(@as(?u64, null), try supervisor.pollExit(service, backend));
+    fake.exited = true;
+    try t.expectEqual(@as(?u64, 1), try supervisor.pollExit(service, backend));
+    try t.expectEqual(State.restart_pending, supervisor.state(service).?);
+    fake.exited = false;
+    _ = try supervisor.startNext(backend);
+    try t.expectEqual(@as(usize, 2), fake.spawns);
 }
 
 test "supervisor rejects invalid launch entries and records spawn failures" {
