@@ -22,6 +22,11 @@ const heartbeat_timeout: u64 = 40;
 const service_test_ticks: u64 = 500;
 
 var ui_pixels = [_]u32{0} ** abi.GPU_FRAME_PIXELS;
+var runtime_registry = app_registry.Registry{};
+var input_service_state = input_service.Service{};
+var network_arp_payload: [28]u8 = undefined;
+var network_frame_buffer: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+var network_received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
 
 const Status = struct {
     ready: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
@@ -225,15 +230,15 @@ fn runtimeRegistrySelfTest() bool {
         "id=org.nebula.settings\nname=Settings\nversion=1.0.0\nexecutable=/apps/settings.elf\npermissions=storage,display\n",
         "id=org.nebula.terminal\nname=Terminal\nversion=1.0.0\nexecutable=/apps/terminal.elf\npermissions=none\n",
     };
-    var registry = app_registry.Registry{};
+    runtime_registry = .{};
     for (manifests) |source| {
         const manifest = runtime_manifest.parse(source) catch return false;
-        registry.add(manifest) catch return false;
+        runtime_registry.add(manifest) catch return false;
     }
-    return registry.count() == manifests.len and
-        registry.find("org.nebula.launcher") != null and
-        registry.find("org.nebula.settings") != null and
-        registry.find("org.nebula.terminal") != null;
+    return runtime_registry.count() == manifests.len and
+        runtime_registry.find("org.nebula.launcher") != null and
+        runtime_registry.find("org.nebula.settings") != null and
+        runtime_registry.find("org.nebula.terminal") != null;
 }
 
 fn networkServiceProbe() bool {
@@ -245,20 +250,17 @@ fn networkServiceProbe() bool {
     const peer_ip = network_types.IPv4{ .octets = config.gateway };
     const broadcast = network_types.MacAddress{ .octets = .{ 255, 255, 255, 255, 255, 255 } };
 
-    var payload: [28]u8 = undefined;
-    arp.buildRequest(local_mac, local_ip, peer_ip, &payload);
-    var frame_buffer: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
-    const outbound = ethernet.encode(broadcast, local_mac, 0x0806, &payload, &frame_buffer) catch return false;
+    arp.buildRequest(local_mac, local_ip, peer_ip, &network_arp_payload);
+    const outbound = ethernet.encode(broadcast, local_mac, 0x0806, &network_arp_payload, &network_frame_buffer) catch return false;
     if ((syscall.networkSend(outbound) catch return false) != outbound.len) return false;
 
-    var received: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
     var attempt: usize = 0;
     while (attempt < 400) : (attempt += 1) {
-        const length = (syscall.networkReceive(&received) catch return false) orelse {
+        const length = (syscall.networkReceive(&network_received_frame) catch return false) orelse {
             syscall.sleep(1);
             continue;
         };
-        const parsed = ethernet.parse(received[0..length]) catch continue;
+        const parsed = ethernet.parse(network_received_frame[0..length]) catch continue;
         if (parsed.ether_type != 0x0806) continue;
         if (arp.isReply(parsed.payload, peer_ip, local_ip, local_mac)) |peer_mac| {
             return network_types.MacAddress.eql(parsed.source, peer_mac) and
@@ -331,14 +333,14 @@ fn runNetworkWorker(id: u8) noreturn {
 }
 
 fn runInputWorker(id: u8) noreturn {
-    var service = input_service.Service{};
-    if (!initializeInputService(&service)) {
+    input_service_state = .{};
+    if (!initializeInputService(&input_service_state)) {
         _ = sendParent('F', id);
         syscall.exit(44);
     }
     _ = sendParent('I', id);
     _ = sendParent('R', id);
-    runWorkerLoop(id, &service);
+    runWorkerLoop(id, &input_service_state);
 }
 
 fn runUiWorker(id: u8) noreturn {
