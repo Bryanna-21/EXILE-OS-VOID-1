@@ -181,7 +181,7 @@ pub fn capabilityInfo(handle: u64, output: *abi.CapabilityInfo) abi.Error!void {
     ));
 }
 
-/// Revoke a capability. Closing a file capability also closes its VFS descriptor.
+/// Return the public device class for a capability owned by the caller.
 pub fn capabilityDeviceClass(handle: u64) abi.Error!u32 {
     return @intCast(try abi.decode(invoke(abi.SYS_CAP_DEVICE_CLASS, handle, 0)));
 }
@@ -191,6 +191,7 @@ pub fn capabilityDuplicate(handle: u64, rights: u32) abi.Error!u64 {
     return try abi.decode(invoke(abi.SYS_CAP_DUPLICATE, handle, rights));
 }
 
+/// Revoke a capability. Closing a file capability also closes its VFS descriptor.
 pub fn capabilityClose(handle: u64) abi.Error!void {
     _ = try abi.decode(invoke(abi.SYS_CAP_CLOSE, handle, 0));
 }
