@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-**K8 roadmap snapshot:** updated for deterministic VirtIO recovery qualification  
-**Current K8 continuation branch:** `kernel/k8-deterministic-virtio-recovery-qualification-2026-12-29`
+**Roadmap revision:** 2026-12-29  
+**Active milestone:** one integrated K8 branch, followed by one integrated K9 branch. No numbered sub-milestones are used.
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -59,17 +59,58 @@ ELF W^X checks, page-kind permissions, private address spaces and stack guards, 
 
 See K7-SECURITY-AND-ISOLATION.md.
 
-## K8 — Integration and qualification (partially implemented)
+## K8 — Complete system integration and resident service supervision
 
-K8 validates user-mode file syscalls on retained NebulaFS v1 and FAT32 disk images through AArch64 first boot, AArch64 reboot, ARMv7-A cross-architecture mount, and ARMv7-A reboot. QEMU artifacts retain test volumes and per-boot serial logs. Kernel self-test repeats 16 parent/child IPC process lifecycles and checks frame reclamation; the 15-configuration QEMU acceptance matrix remains required.
+**Implementation scope:** one integrated branch. K8 is considered implemented for the supported QEMU virt system profile when the complete service graph and its recovery/shutdown behavior pass on both architectures.
 
-The QEMU VirtIO network path now performs DHCP discovery and hands a validated lease to Zig init. This continuation adds process-capability-checked ABI v1 Ethernet frame send/receive (syscalls 28/29), bounded kernel copy-in/copy-out and RX descriptor recycling. Zig init sends an ARP request for the configured gateway and validates the reply against its local MAC/IP. Both AArch64 and ARMv7-A boots must emit an explicit packet TX/RX PASS marker. This is raw packet I/O plus a bounded single-transaction UDP/DNS path, not a general socket API or complete TCP/IP stack.
+- Four resident, process-isolated workers are described by a fixed-capacity service manifest: runtime metadata registry, network service, input broker and system UI. Dependency order, required device class, rights attenuation and bounded restart budgets are declared once.
+- The designated init process starts services from the embedded ELF and retains original device grants. It duplicates transferable handles, classifies device grants through public device-class values and transfers only the required READ/WRITE rights to direct children. Device authority is not implicitly inherited.
+- Additive ABI v1 operations provide typed device-capability inspection, parent-owned capability duplication, nonblocking IPC receive, nonblocking child wait and direct-child termination. Existing blocking behavior remains unchanged when the optional flag is zero.
+- The network worker validates the DHCP configuration and performs a gateway ARP health probe. The input broker consumes real VirtIO keyboard/pointer events and routes the KEY_A event to the system UI. The system UI owns a kernel-authorized GPU capability and maintains scanout frames. The runtime worker owns the application-manifest registry.
+- Services send heartbeats. The supervisor polls child exit state, terminates a hung direct child after its heartbeat deadline, reaps resources, applies bounded restart policy and re-delegates a fresh attenuated device grant. Normal shutdown stops workers in reverse dependency order and reaps each child.
+- Production builds keep the service graph resident. The QEMU-only `NEBULA_SERVICE_TEST=1` build exercises service readiness, persistent heartbeats, abnormal-exit restart, hung-worker watchdog restart, real input delivery, GPU scanout and graceful shutdown, then exits so CI can complete.
+- Existing QEMU acceptance remains mandatory: host tests/Clippy, Zig userspace, AArch64 and ARMv7-A build/boot, GPU/network/block/input recovery injection, NebulaFS and FAT32 reboot/cross-architecture persistence, and the 15-configuration matrix.
 
-VirtIO GPU 2D scanout and input event delivery are QEMU-tested. The Zig software compositor is connected to kernel-owned VirtIO-GPU scanout through ABI v1 syscall 31. A bounded three-worker supervisor lifecycle is boot-qualified through child ELF loading, IPC handshakes and wait/reap; workers are short-lived qualification tasks, not persistent production daemons. Network, block, GPU and input recovery paths are wired. The dedicated `GPU_TIMEOUT_TEST=1` qualification build injects network and block post-notify completion loss, GPU post-notify completion loss, and a malformed input used-ring completion after the first real KEY_A press; the QEMU boot script requires explicit PASS markers on both architectures. UDP endpoint sockets exist in Zig, and QEMU validates one DNS-over-UDP transaction. Complete input handling, TCP, DHCP renewal, persistent service daemons, broader stress/security campaigns and physical-device qualification remain outstanding. K8 remains partial; no production-readiness claim is made.
+K8 does not claim a general application executable loader, complete desktop, TCP stack, DHCP renewal, flush-backed crash durability, SMP, IOMMU or physical-board qualification. The resident runtime validates and registers built-in app metadata; application launch/install is K9 work.
 
-See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
+See K8-INTEGRATION-AND-QUALIFICATION.md for the service graph, ABI semantics, production/test build behavior and evidence boundaries.
+
+## K9 — Application runtime, networking and release hardening
+
+**Next integrated milestone:** convert the K8 service foundation into a coherent QEMU release candidate. Build this as one complete branch rather than splitting it into numbered sub-milestones.
+
+### Application execution and desktop integration
+
+- Attach the runtime lifecycle manager to a real kernel process backend; connect manifest validation, process launch, stop, wait/reap and restart to a supported executable format.
+- Implement a bounded, authenticated package-install path with safe extraction, version/length/CRC validation, publisher-signature policy, atomic update/rollback and persistent registry metadata. CRC alone is not authenticity.
+- Wire launcher, settings, file manager, terminal, system monitor and network manager to kernel file/process/service APIs. Keep application permissions separate from kernel-enforced capabilities; never describe userspace manifest flags as a sandbox.
+- Route input-broker events through window focus and the compositor, present a persistent shell/launcher and exercise app launch/close/crash recovery from the UI.
+
+### Networking
+
+- Complete the bounded IPv4/UDP transport and socket syscalls needed by the runtime, with concurrent endpoint ownership and backpressure tests.
+- Add a bounded TCP state machine and end-to-end loopback/host-network tests, with explicit resource and timeout limits.
+- Add DHCP lease renewal and expiry handling, DNS retry/cache policy and network-service recovery tests. Do not claim Wi-Fi support without a real radio driver and hardware qualification.
+
+### Storage and reliability
+
+- Negotiate VirtIO block flush only when the device advertises it; submit a real flush request and propagate unsupported/error results. Never report durability for an unsupported operation.
+- Define the crash-consistency contract for NebulaFS and FAT32; add deterministic interruption/reboot tests around metadata and data writes. Do not claim journaled or power-loss-atomic behavior unless the implementation proves it.
+- Add storage pressure, process churn, service restart, queue saturation and long-duration QEMU soak tests with retained raw logs.
+
+### Release engineering and qualification
+
+- Make NBI/system-image construction reproducible and verify every bundle, kernel/init payload and filesystem seed. Mount or explicitly reject unsupported initramfs content; do not imply a seed is active if it is not.
+- Add reproducible performance benchmarks for boot, memory pressure, IPC, storage, network and graphics. Store measurements and define pass thresholds rather than using qualitative claims.
+- Add parser/protocol/property fuzz targets and adversarial process/capability lifecycle tests. Record remaining software-DMA limitations and independent-review requirements.
+- Produce a versioned QEMU release candidate with checksums, build metadata, architecture matrix, known limitations and rollback/recovery instructions.
+
+### Release boundary
+
+The two-week completion target is a QEMU-qualified release candidate for the stated ARM64/ARMv7-A virtual platform. Physical SoC support is a separate board-port and validation program requiring a named target board, boot firmware, memory map, device inventory, power/thermal policy and physical test evidence. A QEMU-green K9 branch must not be represented as physical-device-ready.
+
 ## CI and branch policy
 
-Historical K8 baseline validation on `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3` (not the current PR #90 head): Host checks **52133139141**, Quality **52133139067**, ARM build/QEMU **52133139131**, and Zig userspace U1 **52133139137** all passed. The ARM/QEMU run passed the persistent NebulaFS/FAT32 reboot and cross-architecture sequences, the 15-configuration acceptance matrix and artifact upload. Every subsequent code milestone must also pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
+Every milestone branch must be based on the live `main`, inspect current open PRs and CI, and preserve the Rust-kernel/Zig-userspace boundary. A pending, cancelled, skipped or incomplete workflow is not a pass. The merge handoff requires all current-head host tests/Clippy, formatting/quality, Zig userspace, AArch64 and ARMv7-A build/QEMU, required service/recovery markers, filesystem persistence and acceptance-matrix checks to complete successfully.
 
-K8 integration and qualification is the active milestone after K7. The current continuation integrates input-device runtime recovery; see K8-INTEGRATION-AND-QUALIFICATION.md for exact evidence and remaining fault-injection limits. Keep ABI v1 and the established AArch64/ARMv7-A boot contracts compatible; do not enable SMP or claim physical-device readiness from QEMU. Do not merge without explicit user authorization. Preserve the existing U-series/R-series work and report only tested functionality.
+Keep ABI v1 and the established AArch64/ARMv7-A boot contracts compatible. Additive syscall behavior must preserve the existing zero-flag blocking semantics. Do not enable SMP or claim physical-device readiness from QEMU. The user performs all merges; no branch is merged by the implementation agent. Preserve the existing U-series/R-series work and report only tested functionality.
