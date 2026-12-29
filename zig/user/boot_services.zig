@@ -473,7 +473,9 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
         if (!sendMessage(pid, 'X', id)) return false;
         var attempts: usize = 0;
         while (!status.stopped[index] and attempts < 2000) : (attempts += 1) {
-            if (!receiveOne(status, true)) return false;
+            if (!receiveOne(status, true)) {
+            return failQualification("NEBULA-SERVICE: IPC wait failed during runtime crash test\\n");
+        }
         }
         const exit_status = supervisor.reap(id, backend) catch return false;
         const final_state = supervisor.state(id) orelse return false;
@@ -559,6 +561,11 @@ pub fn run() ?bool {
     runProductionSupervisor(&supervisor, backend, &status);
 }
 
+fn failQualification(reason: []const u8) bool {
+    _ = syscall.write(reason) catch {};
+    return false;
+}
+
 fn qualificationFailureReason(
     status: *const Status,
     heartbeats_ok: bool,
@@ -582,13 +589,18 @@ fn runQualificationAfterStart(
     status: *Status,
 ) bool {
     status.crash_notice_seen = false;
-    const runtime_pid = supervisor.processId(runtime_id) orelse return false;
-    if (!sendMessage(runtime_pid, 'C', runtime_id)) return false;
+    const runtime_pid = supervisor.processId(runtime_id) orelse
+        return failQualification("NEBULA-SERVICE: runtime worker missing before crash test\\n");
+    if (!sendMessage(runtime_pid, 'C', runtime_id)) {
+        return failQualification("NEBULA-SERVICE: runtime crash command send failed\\n");
+    }
     var crash_wait: usize = 0;
     while (!status.crash_notice_seen and crash_wait < 2000) : (crash_wait += 1) {
         if (!receiveOne(status, true)) return false;
     }
-    if (!status.crash_notice_seen) return false;
+    if (!status.crash_notice_seen) {
+        return failQualification("NEBULA-SERVICE: runtime crash notice missing\\n");
+    }
 
     var reaped = false;
     var exit_wait: usize = 0;
@@ -598,11 +610,18 @@ fn runQualificationAfterStart(
         reaped = result != null or current_state == .restart_pending;
         if (!reaped) syscall.sleep(1);
     }
-    if (!reaped or (supervisor.state(runtime_id) orelse return false) != .restart_pending) return false;
-    if (!startNextService(supervisor, backend, runtime_id, status)) return false;
+    if (!reaped or (supervisor.state(runtime_id) orelse return false) != .restart_pending) {
+        return failQualification("NEBULA-SERVICE: runtime child was not reaped for restart\\n");
+    }
+    if (!startNextService(supervisor, backend, runtime_id, status)) {
+        return failQualification("NEBULA-SERVICE: runtime restart failed\\n");
+    }
 
-    const network_pid = supervisor.processId(network_id) orelse return false;
-    if (!sendMessage(network_pid, 'H', network_id)) return false;
+    const network_pid = supervisor.processId(network_id) orelse
+        return failQualification("NEBULA-SERVICE: network worker missing before watchdog test\\n");
+    if (!sendMessage(network_pid, 'H', network_id)) {
+        return failQualification("NEBULA-SERVICE: network hang command send failed\\n");
+    }
     const start_tick = syscall.ticks();
     while (syscall.ticks() -| start_tick < service_test_ticks) {
         while (receiveOne(status, false)) {}
