@@ -1085,7 +1085,7 @@ fn map_managed_user_page_locked(
 /// Create a managed process root and map its private four-page user stack.
 /// The page immediately below the stack remains an unmapped guard.
 fn initialize_user_stack_locked(slot: usize, owner: u64) -> Option<u64> {
-    const USER_STACK_PAGES: u64 = 4;
+    const USER_STACK_PAGES: u64 = 16;
     let (base, top) = arch::user_stack(slot);
     if !base.is_multiple_of(PAGE) || top.checked_sub(base) != Some(USER_STACK_PAGES * PAGE) {
         return None;
