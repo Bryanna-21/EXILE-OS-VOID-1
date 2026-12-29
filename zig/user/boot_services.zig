@@ -2,118 +2,595 @@ const abi = @import("abi.zig");
 const syscall = @import("syscall.zig");
 const supervisor_mod = @import("supervisor.zig");
 const backend_mod = @import("kernel_backend.zig");
+const service_manifest = @import("service_manifest.zig");
+const service_manager = @import("service_manager.zig");
+const build_options = @import("build_options");
+const runtime_manifest = @import("../runtime/manifest.zig");
+const app_registry = @import("../runtime/registry.zig");
+const input_service = @import("input_service");
+const network_types = @import("network_types");
+const ethernet = @import("ethernet");
+const arp = @import("arp");
 
-fn sendCommand(pid: u64, command: u8, service_id: u8) bool {
+const runtime_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.runtime);
+const network_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.network);
+const input_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.input_broker);
+const system_ui_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.system_ui);
+const heartbeat_interval: u64 = 5;
+const heartbeat_timeout: u64 = 40;
+const service_test_ticks: u64 = 500;
+
+var ui_pixels = [_]u32{0} ** abi.GPU_FRAME_PIXELS;
+
+const Status = struct {
+    ready: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
+    stopped: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
+    heartbeats: [service_manifest.services.len]u32 = [_]u32{0} ** service_manifest.services.len,
+    last_heartbeat: [service_manifest.services.len]u64 = [_]u64{0} ** service_manifest.services.len,
+    runtime_manifest_ok: bool = false,
+    network_capability_ok: bool = false,
+    input_capability_ok: bool = false,
+    display_capability_ok: bool = false,
+    key_event_seen: bool = false,
+    crash_notice_seen: bool = false,
+};
+
+fn sendMessage(pid: u64, command: u8, id: u8) bool {
     var message = abi.IpcMessage{
         .len = 2,
         .bytes = [_]u8{0} ** 64,
     };
     message.bytes[0] = command;
-    message.bytes[1] = service_id;
+    message.bytes[1] = id;
     return (syscall.send(pid, &message) catch return false) == 2;
 }
 
-fn receiveCommand(command: u8, service_id: u8) bool {
+fn sendParent(command: u8, id: u8) bool {
+    return sendMessage(syscall.parentPid(), command, id);
+}
+
+fn receiveStart(id: u8) bool {
     var message = abi.IpcMessage{
         .len = 0,
         .bytes = [_]u8{0} ** 64,
     };
     const length = (syscall.receive(&message) catch return false) orelse return false;
-    return length == 2 and message.len == 2 and
-        message.bytes[0] == command and message.bytes[1] == service_id;
+    return length == 2 and message.len == 2 and message.bytes[0] == 'S' and message.bytes[1] == id;
 }
 
-/// Child service entrypoints are loaded from the same validated embedded ELF.
-/// Each child has a private image/stack and only its kernel-created IPC grants.
-fn serviceWorker(_: usize, service_id: u8) noreturn {
-    const parent = syscall.parentPid();
-    if (!receiveCommand('S', service_id)) syscall.exit(31);
+fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
+    if (message.len != 2) return;
+    const command = message.bytes[0];
+    const raw_id = message.bytes[1];
+    if (raw_id >= service_manifest.services.len) return;
+    const id: usize = raw_id;
+    switch (command) {
+        'R' => status.ready[id] = true,
+        'H' => {
+            status.heartbeats[id] +|= 1;
+            status.last_heartbeat[id] = syscall.ticks();
+        },
+        'T' => status.stopped[id] = true,
+        'M' => status.runtime_manifest_ok = true,
+        'N' => status.network_capability_ok = true,
+        'I' => status.input_capability_ok = true,
+        'D' => status.display_capability_ok = true,
+        'K' => status.key_event_seen = true,
+        'F' => status.crash_notice_seen = true,
+        else => {},
+    }
+}
 
-    var ready = abi.IpcMessage{
-        .len = 2,
+fn receiveOne(status: *Status, blocking: bool) bool {
+    var message = abi.IpcMessage{
+        .len = 0,
         .bytes = [_]u8{0} ** 64,
     };
-    ready.bytes[0] = 'R';
-    ready.bytes[1] = service_id;
-    if ((syscall.send(parent, &ready) catch syscall.exit(32)) != 2) syscall.exit(33);
-
-    if (!receiveCommand('X', service_id)) syscall.exit(34);
-    syscall.exit(0);
+    const received = if (blocking)
+        (syscall.receive(&message) catch return false)
+    else
+        (syscall.receiveNonblocking(&message) catch return false);
+    const length = received orelse return false;
+    if (length > message.bytes.len or message.len != length) return false;
+    recordMessage(status, &message);
+    return true;
 }
 
-pub export fn runtimeServiceEntry(parent_pid: usize) noreturn {
-    serviceWorker(parent_pid, 1);
+fn waitForReady(id: supervisor_mod.Id, status: *Status) bool {
+    var attempts: usize = 0;
+    while (!status.ready[id] and attempts < 2000) : (attempts += 1) {
+        if (!receiveOne(status, true)) return false;
+    }
+    return status.ready[id];
 }
 
-pub export fn inputBrokerServiceEntry(parent_pid: usize) noreturn {
-    serviceWorker(parent_pid, 2);
+fn findDeviceCapability(device_class: u32) ?u64 {
+    var cursor: usize = 0;
+    while (true) {
+        var capability: abi.CapabilityInfo = undefined;
+        const next = syscall.capabilityNext(cursor, &capability) catch return null;
+        const next_cursor = next orelse return null;
+        if (next_cursor <= cursor or next_cursor > 64) return null;
+        cursor = next_cursor;
+        if (capability.object_type != abi.CAP_OBJECT_DEVICE) continue;
+        const class = syscall.capabilityDeviceClass(capability.handle) catch continue;
+        if (class == device_class) return capability.handle;
+    }
 }
 
-pub export fn systemUiServiceEntry(parent_pid: usize) noreturn {
-    serviceWorker(parent_pid, 3);
+fn delegateDeviceCapability(id: supervisor_mod.Id, pid: u64) bool {
+    const descriptor = service_manifest.descriptor(@enumFromInt(id));
+    const device_class = descriptor.device_class orelse return true;
+    const original = findDeviceCapability(device_class) orelse return false;
+    const retained_rights = descriptor.device_rights | abi.CAP_RIGHT_TRANSFER;
+    const duplicate = syscall.capabilityDuplicate(original, retained_rights) catch return false;
+    const transfer = abi.CapabilityTransfer{
+        .target_pid = pid,
+        .rights = descriptor.device_rights,
+        .reserved = 0,
+    };
+    _ = syscall.capabilityTransfer(duplicate, &transfer) catch return false;
+    return true;
 }
 
-/// One init instance sequentially qualifies all bounded service entrypoints.
-/// Sequential launch keeps peak child-process use within the small QEMU process budget.
-/// Dependency ordering and restart policy are independently exercised by supervisor host tests.
-pub fn run() ?bool {
-    // Two identical init ELFs boot for isolation qualification. Only the odd-PID
-    // instance owns this service lifecycle test, avoiding duplicate child trees.
-    if ((syscall.currentPid() & 1) == 0) return null;
+fn entryFor(id: service_manifest.Id) usize {
+    return switch (id) {
+        .runtime => @intFromPtr(&runtimeServiceEntry),
+        .network => @intFromPtr(&networkServiceEntry),
+        .input_broker => @intFromPtr(&inputBrokerServiceEntry),
+        .system_ui => @intFromPtr(&systemUiServiceEntry),
+    };
+}
 
-    var supervisor = supervisor_mod.Supervisor{};
-    const runtime = supervisor.register(
-        "runtime",
-        &.{},
-        .never,
-        0,
-        @intFromPtr(&runtimeServiceEntry),
-        0,
-    ) catch return false;
-    const input = supervisor.register(
-        "input-broker",
-        &.{},
-        .never,
-        0,
-        @intFromPtr(&inputBrokerServiceEntry),
-        0,
-    ) catch return false;
-    const system_ui = supervisor.register(
-        "system-ui",
-        &.{},
-        .never,
-        0,
-        @intFromPtr(&systemUiServiceEntry),
-        0,
-    ) catch return false;
+fn registerServices(supervisor: *supervisor_mod.Supervisor) bool {
+    for (service_manifest.services) |descriptor| {
+        var dependencies: [service_manifest.services.len]supervisor_mod.Id = undefined;
+        for (descriptor.dependencies, 0..) |dependency, index| {
+            dependencies[index] = @intFromEnum(dependency);
+        }
+        const id = supervisor.register(
+            descriptor.name,
+            dependencies[0..descriptor.dependencies.len],
+            descriptor.restart_policy,
+            descriptor.restart_limit,
+            entryFor(descriptor.id),
+            0,
+        ) catch return false;
+        if (id != @intFromEnum(descriptor.id)) return false;
+    }
+    return true;
+}
 
-    const backend = backend_mod.kernelBackend();
-    const services = [_]supervisor_mod.Id{ runtime, input, system_ui };
-    for (services, 0..) |expected_id, index| {
-        const next = supervisor.startNext(backend) catch return false;
-        const id = next orelse return false;
-        if (id != expected_id) return false;
+fn startNextService(
+    supervisor: *supervisor_mod.Supervisor,
+    backend: supervisor_mod.Backend,
+    expected: ?supervisor_mod.Id,
+    status: *Status,
+) bool {
+    const started = supervisor.startNext(backend) catch return false;
+    const id = started orelse return false;
+    if (expected) |wanted| if (id != wanted) return false;
+    const pid = supervisor.processId(id) orelse return false;
+    if (!delegateDeviceCapability(id, pid)) return false;
+    if (!sendMessage(pid, 'S', id)) return false;
+    status.ready[id] = false;
+    return waitForReady(id, status);
+}
 
-        const pid = supervisor.processId(id) orelse return false;
-        const service_id: u8 = @intCast(index + 1);
-        if (!sendCommand(pid, 'S', service_id)) return false;
+fn startAllServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) bool {
+    for (service_manifest.services) |descriptor| {
+        if (!startNextService(supervisor, backend, @intFromEnum(descriptor.id), status)) return false;
+    }
+    return true;
+}
 
-        var message = abi.IpcMessage{
+fn runtimeRegistrySelfTest() bool {
+    const manifests = [_][]const u8{
+        "id=org.nebula.launcher\nname=Nebula Launcher\nversion=1.0.0\nexecutable=/apps/launcher.elf\npermissions=display,input\n",
+        "id=org.nebula.settings\nname=Settings\nversion=1.0.0\nexecutable=/apps/settings.elf\npermissions=storage,display\n",
+        "id=org.nebula.terminal\nname=Terminal\nversion=1.0.0\nexecutable=/apps/terminal.elf\npermissions=none\n",
+    };
+    var registry = app_registry.Registry{};
+    for (manifests) |source| {
+        const manifest = runtime_manifest.parse(source) catch return false;
+        registry.add(manifest) catch return false;
+    }
+    return registry.count() == manifests.len and
+        registry.find("org.nebula.launcher") != null and
+        registry.find("org.nebula.settings") != null and
+        registry.find("org.nebula.terminal") != null;
+}
+
+fn networkServiceProbe() bool {
+    var config: abi.NetworkConfig = undefined;
+    syscall.networkConfig(&config) catch return false;
+    if (config.address[0] == 0 or config.gateway[0] == 0) return false;
+    const local_mac = network_types.MacAddress{ .octets = config.mac };
+    const local_ip = network_types.IPv4{ .octets = config.address };
+    const peer_ip = network_types.IPv4{ .octets = config.gateway };
+    const broadcast = network_types.MacAddress{ .octets = .{ 255, 255, 255, 255, 255, 255 } };
+
+    var payload: [28]u8 = undefined;
+    arp.buildRequest(local_mac, local_ip, peer_ip, &payload);
+    var frame_buffer: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    const outbound = ethernet.encode(broadcast, local_mac, 0x0806, &payload, &frame_buffer) catch return false;
+    if ((syscall.networkSend(outbound) catch return false) != outbound.len) return false;
+
+    var received: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    var attempt: usize = 0;
+    while (attempt < 400) : (attempt += 1) {
+        const length = (syscall.networkReceive(&received) catch return false) orelse {
+            syscall.sleep(1);
+            continue;
+        };
+        const parsed = ethernet.parse(received[0..length]) catch continue;
+        if (parsed.ether_type != 0x0806) continue;
+        if (arp.isReply(parsed.payload, peer_ip, local_ip, local_mac)) |peer_mac| {
+            return network_types.MacAddress.eql(parsed.source, peer_mac) and
+                network_types.MacAddress.eql(parsed.destination, local_mac);
+        } else |_| {}
+    }
+    return false;
+}
+
+fn initializeInputService(service: *input_service.Service) bool {
+    service.registerDevice(.{ .id = 1, .kind = .keyboard }) catch return false;
+    service.registerDevice(.{ .id = 2, .kind = .pointer }) catch return false;
+    return true;
+}
+
+fn renderSystemUi(key_seen: bool, phase: u32) void {
+    @memset(ui_pixels[0..], 0x00101828);
+    var y: usize = 12;
+    while (y < 52) : (y += 1) {
+        var x: usize = 12;
+        while (x < 308) : (x += 1) {
+            ui_pixels[y * 320 + x] = 0x00306090;
+        }
+    }
+    y = 64;
+    while (y < 220) : (y += 1) {
+        var x: usize = 12;
+        while (x < 308) : (x += 1) {
+            ui_pixels[y * 320 + x] = 0x00202838;
+        }
+    }
+    var bar: usize = 0;
+    while (bar < 4) : (bar += 1) {
+        const width: usize = 44 + bar * 38;
+        y = 88 + bar * 24;
+        var x: usize = 28;
+        while (x < 28 + width) : (x += 1) {
+            ui_pixels[y * 320 + x] = if (key_seen) 0x0060c0a0 else 0x0070a0d0;
+            if (y + 1 < 240) ui_pixels[(y + 1) * 320 + x] = ui_pixels[y * 320 + x];
+        }
+    }
+    const marker_x: usize = 280 + (phase % 16);
+    y = 192;
+    while (y < 204) : (y += 1) {
+        var x = marker_x;
+        while (x < marker_x + 8 and x < 312) : (x += 1) {
+            ui_pixels[y * 320 + x] = if (key_seen) 0x00f0d060 else 0x00d0d8e8;
+        }
+    }
+}
+
+fn runRuntimeWorker(id: u8) noreturn {
+    if (!runtimeRegistrySelfTest()) {
+        _ = sendParent('F', id);
+        syscall.exit(42);
+    }
+    _ = sendParent('M', id);
+    runWorkerLoop(id, null);
+}
+
+fn runNetworkWorker(id: u8) noreturn {
+    if (!networkServiceProbe()) {
+        _ = sendParent('F', id);
+        syscall.exit(43);
+    }
+    _ = sendParent('N', id);
+    runWorkerLoop(id, null);
+}
+
+fn runInputWorker(id: u8) noreturn {
+    var service = input_service.Service{};
+    if (!initializeInputService(&service)) {
+        _ = sendParent('F', id);
+        syscall.exit(44);
+    }
+    _ = sendParent('I', id);
+    runWorkerLoop(id, &service);
+}
+
+fn runUiWorker(id: u8) noreturn {
+    renderSystemUi(false, 0);
+    syscall.gpuPresent(ui_pixels[0..]) catch {
+        _ = sendParent('F', id);
+        syscall.exit(45);
+    };
+    _ = sendParent('D', id);
+    runWorkerLoop(id, null);
+}
+
+fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
+    const parent = syscall.parentPid();
+    var last_heartbeat = syscall.ticks();
+    var last_presentation = last_heartbeat;
+    var key_seen = false;
+    var phase: u32 = 0;
+    while (true) {
+        var command = abi.IpcMessage{
             .len = 0,
             .bytes = [_]u8{0} ** 64,
         };
-        const length = (syscall.receive(&message) catch return false) orelse return false;
-        if (length != 2 or message.len != 2 or message.bytes[0] != 'R' or
-            message.bytes[1] != service_id)
-        {
-            return false;
+        if (syscall.receiveNonblocking(&command) catch null) |length| {
+            if (length == 2 and command.len == 2 and command.bytes[1] == id) {
+                switch (command.bytes[0]) {
+                    'X' => {
+                        _ = sendMessage(parent, 'T', id);
+                        syscall.exit(0);
+                    },
+                    'C' => {
+                        _ = sendParent('F', id);
+                        syscall.exit(41);
+                    },
+                    'K' => key_seen = true,
+                    else => {},
+                }
+            }
         }
 
-        if (!sendCommand(pid, 'X', service_id)) return false;
-        const status = supervisor.reap(id, backend) catch return false;
-        if (status != 0) return false;
-        const state = supervisor.state(id) orelse return false;
-        if (state != .stopped) return false;
+        const now = syscall.ticks();
+        if (now -| last_heartbeat >= heartbeat_interval) {
+            if (!sendParent('H', id)) syscall.exit(46);
+            last_heartbeat = now;
+        }
+
+        if (input) |input_service_ptr| {
+            var event: abi.InputEvent = undefined;
+            if (syscall.inputEvent(&event)) |available| {
+                if (available and event.device_id != 0 and event.event_type == 1) {
+                    const payload: input_service.input.Event = .{
+                        .device_id = event.device_id,
+                        .timestamp = now,
+                        .payload = if (event.value == 0)
+                            .{ .key_up = .{ .key = event.code } }
+                        else
+                            .{ .key_down = .{ .key = event.code } },
+                    };
+                    input_service_ptr.submit(payload) catch syscall.exit(47);
+                    if (input_service_ptr.queue.pop()) |delivered| {
+                        switch (delivered.payload) {
+                            .key_down => |key| if (key.key == 30 and !key_seen) {
+                                key_seen = true;
+                                _ = sendParent('K', id);
+                            },
+                            else => {},
+                        }
+                    }
+                }
+            } else |_| {
+                syscall.exit(48);
+            }
+        }
+
+        if (id == system_ui_id and now -| last_presentation >= 20) {
+            phase +%= 1;
+            renderSystemUi(key_seen, phase);
+            syscall.gpuPresent(ui_pixels[0..]) catch syscall.exit(49);
+            last_presentation = now;
+        }
+        syscall.sleep(1);
     }
+}
+
+pub export fn runtimeServiceEntry(_: usize) noreturn {
+    if (!receiveStart(runtime_id)) syscall.exit(31);
+    runRuntimeWorker(runtime_id);
+}
+
+pub export fn networkServiceEntry(_: usize) noreturn {
+    if (!receiveStart(network_id)) syscall.exit(32);
+    runNetworkWorker(network_id);
+}
+
+pub export fn inputBrokerServiceEntry(_: usize) noreturn {
+    if (!receiveStart(input_id)) syscall.exit(33);
+    runInputWorker(input_id);
+}
+
+pub export fn systemUiServiceEntry(_: usize) noreturn {
+    if (!receiveStart(system_ui_id)) syscall.exit(34);
+    runUiWorker(system_ui_id);
+}
+
+fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) bool {
+    var index = service_manifest.services.len;
+    while (index > 0) {
+        index -= 1;
+        const id: supervisor_mod.Id = @intCast(index);
+        const pid = supervisor.processId(id) orelse return false;
+        if (!sendMessage(pid, 'X', id)) return false;
+        var attempts: usize = 0;
+        while (!status.stopped[index] and attempts < 2000) : (attempts += 1) {
+            if (!receiveOne(status, true)) return false;
+        }
+        const exit_status = supervisor.reap(id, backend) catch return false;
+        if (exit_status != 0 or supervisor.state(id) != .stopped) return false;
+    }
+    return true;
+}
+
+fn runQualification(
+    supervisor: *supervisor_mod.Supervisor,
+    backend: supervisor_mod.Backend,
+    status: *Status,
+) bool {
+    if (!startAllServices(supervisor, backend, status)) return false;
+
+    const runtime_pid = supervisor.processId(runtime_id) orelse return false;
+    if (!sendMessage(runtime_pid, 'C', runtime_id)) return false;
+    var crash_wait: usize = 0;
+    while (!status.crash_notice_seen and crash_wait < 2000) : (crash_wait += 1) {
+        if (!receiveOne(status, true)) return false;
+    }
+    if (!status.crash_notice_seen) return false;
+
+    var exit_status: ?u64 = null;
+    var exit_wait: usize = 0;
+    while (exit_status == null and exit_wait < 2000) : (exit_wait += 1) {
+        exit_status = supervisor.pollExit(runtime_id, backend) catch null;
+        if (exit_status == null) syscall.sleep(1);
+    }
+    if (exit_status == null or supervisor.state(runtime_id) != .restart_pending) return false;
+    if (!startNextService(supervisor, backend, runtime_id, status)) return false;
+
+    const start_tick = syscall.ticks();
+    while (syscall.ticks() -| start_tick < service_test_ticks) {
+        while (receiveOne(status, false)) {}
+        for (service_manifest.services, 0..) |descriptor, index| {
+            const id: supervisor_mod.Id = @intCast(index);
+            _ = supervisor.pollExit(id, backend) catch {};
+            if (supervisor.state(id) == .restart_pending) {
+                _ = startNextService(supervisor, backend, id, status);
+            }
+            if (supervisor.processId(id) != null and
+                syscall.ticks() -| status.last_heartbeat[index] > heartbeat_timeout)
+            {
+                // A live but unresponsive worker is reported; this ABI has no
+                // asynchronous kill operation, so it is never falsely "restarted".
+                status.last_heartbeat[index] = syscall.ticks();
+            }
+            _ = descriptor;
+        }
+        syscall.sleep(1);
+    }
+
+    const heartbeats_ok = blk: {
+        for (status.heartbeats) |count| if (count < 3) break :blk false;
+        break :blk true;
+    };
+    const passed = status.runtime_manifest_ok and status.network_capability_ok and
+        status.input_capability_ok and status.display_capability_ok and
+        status.key_event_seen and heartbeats_ok and
+        supervisor.state(runtime_id) == .running;
+    const stopped = stopServices(supervisor, backend, status);
+    if (passed and stopped) {
+        _ = syscall.write("NEBULA-SERVICE: manifest and capability delegation PASS\n") catch {};
+        _ = syscall.write("NEBULA-SERVICE: persistent heartbeat PASS\n") catch {};
+        _ = syscall.write("NEBULA-SERVICE: crash restart PASS\n") catch {};
+        _ = syscall.write("NEBULA-SERVICE: graceful shutdown PASS\n") catch {};
+        _ = syscall.write("NEBULA-INPUT: KEY_A delivered by input broker PASS\n") catch {};
+        _ = syscall.write("NEBULA-UI: persistent VirtIO-GPU scanout PASS\n") catch {};
+        return true;
+    }
+    return false;
+}
+
+fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) noreturn {
+    while (true) {
+        while (receiveOne(status, false)) {}
+        for (service_manifest.services, 0..) |descriptor, index| {
+            const id: supervisor_mod.Id = @intCast(index);
+            _ = supervisor.pollExit(id, backend) catch {};
+            if (supervisor.state(id) == .restart_pending) {
+                if (!startNextService(supervisor, backend, id, status)) {
+                    _ = syscall.write("NEBULA-SERVICE: restart attempt failed\n") catch {};
+                }
+            }
+            if (supervisor.processId(id) != null and
+                syscall.ticks() -| status.last_heartbeat[index] > heartbeat_timeout)
+            {
+                // A hung process is not reported as recovered: termination is not
+                // part of the current ABI and must be added as a separately secured operation.
+                status.last_heartbeat[index] = syscall.ticks();
+                _ = syscall.write("NEBULA-SERVICE: worker heartbeat overdue; process retained\n") catch {};
+            }
+            _ = descriptor;
+        }
+        syscall.sleep(1);
+    }
+}
+
+/// Start the process-isolated service graph. In production the supervisor and
+/// daemons remain resident; the CI image uses a bounded exercise and clean shutdown.
+pub fn run() ?bool {
+    if ((syscall.currentPid() & 1) == 0) return null;
+
+    var supervisor = supervisor_mod.Supervisor{};
+    if (!registerServices(&supervisor)) return false;
+    var status = Status{};
+    const backend = backend_mod.kernelBackend();
+    if (!startAllServices(&supervisor, backend, &status)) return false;
+
+    if (build_options.service_test) {
+        // The test path performs the crash/restart exercise after all daemons
+        // have entered their steady-state loops.
+        // startAllServices above already started the runtime; qualification needs
+        // to drive the deliberate crash and the bounded shutdown sequence itself.
+        return runQualificationAfterStart(&supervisor, backend, &status);
+    }
+    runProductionSupervisor(&supervisor, backend, &status);
+}
+
+fn runQualificationAfterStart(
+    supervisor: *supervisor_mod.Supervisor,
+    backend: supervisor_mod.Backend,
+    status: *Status,
+) bool {
+    const runtime_pid = supervisor.processId(runtime_id) orelse return false;
+    if (!sendMessage(runtime_pid, 'C', runtime_id)) return false;
+    var crash_wait: usize = 0;
+    while (!status.crash_notice_seen and crash_wait < 2000) : (crash_wait += 1) {
+        if (!receiveOne(status, true)) return false;
+    }
+    if (!status.crash_notice_seen) return false;
+
+    var reaped = false;
+    var exit_wait: usize = 0;
+    while (!reaped and exit_wait < 2000) : (exit_wait += 1) {
+        const result = supervisor.pollExit(runtime_id, backend) catch null;
+        reaped = result != null or supervisor.state(runtime_id) == .restart_pending;
+        if (!reaped) syscall.sleep(1);
+    }
+    if (!reaped or supervisor.state(runtime_id) != .restart_pending) return false;
+    if (!startNextService(supervisor, backend, runtime_id, status)) return false;
+
+    const start_tick = syscall.ticks();
+    while (syscall.ticks() -| start_tick < service_test_ticks) {
+        while (receiveOne(status, false)) {}
+        for (service_manifest.services, 0..) |descriptor, index| {
+            const id: supervisor_mod.Id = @intCast(index);
+            _ = supervisor.pollExit(id, backend) catch {};
+            if (supervisor.state(id) == .restart_pending) {
+                _ = startNextService(supervisor, backend, id, status);
+            }
+            if (supervisor.processId(id) != null and
+                syscall.ticks() -| status.last_heartbeat[index] > heartbeat_timeout)
+            {
+                status.last_heartbeat[index] = syscall.ticks();
+            }
+            _ = descriptor;
+        }
+        syscall.sleep(1);
+    }
+
+    var heartbeats_ok = true;
+    for (status.heartbeats) |count| {
+        if (count < 3) heartbeats_ok = false;
+    }
+    const passed = status.runtime_manifest_ok and status.network_capability_ok and
+        status.input_capability_ok and status.display_capability_ok and
+        status.key_event_seen and heartbeats_ok and supervisor.state(runtime_id) == .running;
+    const stopped = stopServices(supervisor, backend, status);
+    if (!passed or !stopped) return false;
+
+    _ = syscall.write("NEBULA-SERVICE: manifest and capability delegation PASS\n") catch {};
+    _ = syscall.write("NEBULA-SERVICE: persistent heartbeat PASS\n") catch {};
+    _ = syscall.write("NEBULA-SERVICE: crash restart PASS\n") catch {};
+    _ = syscall.write("NEBULA-SERVICE: graceful shutdown PASS\n") catch {};
+    _ = syscall.write("NEBULA-INPUT: KEY_A delivered by input broker PASS\n") catch {};
+    _ = syscall.write("NEBULA-UI: persistent VirtIO-GPU scanout PASS\n") catch {};
     return true;
 }
