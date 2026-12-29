@@ -388,10 +388,14 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: network config FAIL\n") catch {};
     }
 
-    if (networkPacketSelfTest()) {
-        _ = syscall.write("NEBULA-INIT: network packet TX/RX PASS\n") catch {};
-    } else {
-        _ = syscall.write("NEBULA-INIT: network packet TX/RX FAIL\n") catch {};
+    // Keep the odd-PID supervisor as the sole network RX consumer; the
+    // even init performs independent non-network boot and filesystem checks.
+    if ((syscall.currentPid() & 1) == 1) {
+        if (networkPacketSelfTest()) {
+            _ = syscall.write("NEBULA-INIT: network packet TX/RX PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: network packet TX/RX FAIL\n") catch {};
+        }
     }
 
     // The odd-PID init owns the process-scoped GPU write capability and is the
