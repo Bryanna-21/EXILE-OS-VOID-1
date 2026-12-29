@@ -8,6 +8,7 @@ const build_options = @import("build_options");
 const runtime_manifest = @import("../runtime/manifest.zig");
 const app_registry = @import("../runtime/registry.zig");
 const input_service = @import("input_service");
+const input_types = @import("../input/input.zig");
 const network_types = @import("network_types");
 const ethernet = @import("ethernet");
 const arp = @import("arp");
@@ -281,6 +282,7 @@ fn runRuntimeWorker(id: u8) noreturn {
         syscall.exit(42);
     }
     _ = sendParent('M', id);
+    _ = sendParent('R', id);
     runWorkerLoop(id, null);
 }
 
@@ -290,6 +292,7 @@ fn runNetworkWorker(id: u8) noreturn {
         syscall.exit(43);
     }
     _ = sendParent('N', id);
+    _ = sendParent('R', id);
     runWorkerLoop(id, null);
 }
 
@@ -300,6 +303,7 @@ fn runInputWorker(id: u8) noreturn {
         syscall.exit(44);
     }
     _ = sendParent('I', id);
+    _ = sendParent('R', id);
     runWorkerLoop(id, &service);
 }
 
@@ -310,6 +314,7 @@ fn runUiWorker(id: u8) noreturn {
         syscall.exit(45);
     };
     _ = sendParent('D', id);
+    _ = sendParent('R', id);
     runWorkerLoop(id, null);
 }
 
@@ -351,7 +356,7 @@ fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
             var event: abi.InputEvent = undefined;
             if (syscall.inputEvent(&event)) |available| {
                 if (available and event.device_id != 0 and event.event_type == 1) {
-                    const payload: input_service.input.Event = .{
+                    const payload: input_types.Event = .{
                         .device_id = event.device_id,
                         .timestamp = now,
                         .payload = if (event.value == 0)
@@ -420,72 +425,6 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
         if (exit_status != 0 or supervisor.state(id) != .stopped) return false;
     }
     return true;
-}
-
-fn runQualification(
-    supervisor: *supervisor_mod.Supervisor,
-    backend: supervisor_mod.Backend,
-    status: *Status,
-) bool {
-    if (!startAllServices(supervisor, backend, status)) return false;
-
-    const runtime_pid = supervisor.processId(runtime_id) orelse return false;
-    if (!sendMessage(runtime_pid, 'C', runtime_id)) return false;
-    var crash_wait: usize = 0;
-    while (!status.crash_notice_seen and crash_wait < 2000) : (crash_wait += 1) {
-        if (!receiveOne(status, true)) return false;
-    }
-    if (!status.crash_notice_seen) return false;
-
-    var exit_status: ?u64 = null;
-    var exit_wait: usize = 0;
-    while (exit_status == null and exit_wait < 2000) : (exit_wait += 1) {
-        exit_status = supervisor.pollExit(runtime_id, backend) catch null;
-        if (exit_status == null) syscall.sleep(1);
-    }
-    if (exit_status == null or supervisor.state(runtime_id) != .restart_pending) return false;
-    if (!startNextService(supervisor, backend, runtime_id, status)) return false;
-
-    const start_tick = syscall.ticks();
-    while (syscall.ticks() -| start_tick < service_test_ticks) {
-        while (receiveOne(status, false)) {}
-        for (service_manifest.services, 0..) |descriptor, index| {
-            const id: supervisor_mod.Id = @intCast(index);
-            _ = supervisor.pollExit(id, backend) catch {};
-            if (supervisor.state(id) == .restart_pending) {
-                _ = startNextService(supervisor, backend, id, status);
-            }
-            if (supervisor.processId(id) != null and
-                syscall.ticks() -| status.last_heartbeat[index] > heartbeat_timeout)
-            {
-                // A live but unresponsive worker is reported; this ABI has no
-                // asynchronous kill operation, so it is never falsely "restarted".
-                status.last_heartbeat[index] = syscall.ticks();
-            }
-            _ = descriptor;
-        }
-        syscall.sleep(1);
-    }
-
-    const heartbeats_ok = blk: {
-        for (status.heartbeats) |count| if (count < 3) break :blk false;
-        break :blk true;
-    };
-    const passed = status.runtime_manifest_ok and status.network_capability_ok and
-        status.input_capability_ok and status.display_capability_ok and
-        status.key_event_seen and heartbeats_ok and
-        supervisor.state(runtime_id) == .running;
-    const stopped = stopServices(supervisor, backend, status);
-    if (passed and stopped) {
-        _ = syscall.write("NEBULA-SERVICE: manifest and capability delegation PASS\n") catch {};
-        _ = syscall.write("NEBULA-SERVICE: persistent heartbeat PASS\n") catch {};
-        _ = syscall.write("NEBULA-SERVICE: crash restart PASS\n") catch {};
-        _ = syscall.write("NEBULA-SERVICE: graceful shutdown PASS\n") catch {};
-        _ = syscall.write("NEBULA-INPUT: KEY_A delivered by input broker PASS\n") catch {};
-        _ = syscall.write("NEBULA-UI: persistent VirtIO-GPU scanout PASS\n") catch {};
-        return true;
-    }
-    return false;
 }
 
 fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) noreturn {
