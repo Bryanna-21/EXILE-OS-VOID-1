@@ -4113,7 +4113,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         }
-        let event_result = crate::virtio_input::poll_event();
+        let event_result = locked(crate::virtio_input::poll_event);
         for _ in 0..2 {
             let fault = locked(crate::virtio_input::take_faulted_device);
             let Some((device_id, error)) = fault else {
