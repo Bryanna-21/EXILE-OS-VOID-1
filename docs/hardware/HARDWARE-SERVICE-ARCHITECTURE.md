@@ -1,19 +1,22 @@
 # U4 — Hardware service architecture
 
-## Implemented foundation
+## Implemented Zig foundation
 
-- `zig/hardware/device.zig` defines typed device descriptors, bounded registration/enumeration, MMIO and IRQ conflict checks, and explicit lifecycle transitions.
-- `zig/hardware/services.zig` defines fixed-capacity device-bound service registration and explicit dependency-ordered startup transitions.
+- `zig/hardware/device.zig` defines typed device descriptors, bounded registration/enumeration, MMIO and IRQ conflict checks, and lifecycle transitions.
+- `zig/hardware/services.zig` defines fixed-capacity device-bound service registration and dependency-ordered startup transitions.
 - `zig/hardware/console.zig` chunks diagnostics to the kernel's 128-byte SYS_WRITE limit and uses the existing UART syscall.
 - `zig/hardware/clock.zig` exposes scheduler ticks, sleep and cooperative yield from the U1 runtime.
-- Registration accepts descriptors from a platform enumerator; it does not probe hardware or invent devices.
 
-## Platform boundary
+These Zig registries are policy/metadata abstractions; they do not directly probe hardware or dereference MMIO addresses.
 
-The Rust kernel's FDT parser currently extracts RAM, CPU count, PSCI and GICv2 information only. It does not enumerate arbitrary platform nodes. The kernel initializes PL011 UART, GICv2 and the generic timer, but exposes no userspace device/resource handles, MMIO mapping, interrupt subscription or device-control syscalls.
+## Rust platform and driver boundary
 
-Consequently no Zig userspace code can currently discover or drive physical devices. A future Rust platform-discovery API must export validated descriptors and owned capabilities before a Zig service can claim a device. Serial output remains the existing kernel SYS_WRITE path, not a newly implemented userspace UART driver.
+The Rust kernel validates the boot DTB and discovers supported RAM, CPU, PSCI, GICv2, PL011 and VirtIO-MMIO resources. It initializes PL011, GICv2 and the architectural timer, and binds the supported QEMU VirtIO block, network, GPU and input transports through kernel-owned drivers and the bounded driver registry.
+
+Selected operations are exposed to init through ABI v1 syscalls and process-owned capabilities: block/file operations, input event reads, bounded Ethernet frame I/O, GPU compositor frame submission, process lifecycle and IPC. The kernel retains MMIO, queue descriptors and DMA backing; Zig userspace does not receive raw MMIO or DMA authority.
+
+This is not a generic userspace driver framework. Arbitrary platform-node discovery, general device-control syscalls, userspace MMIO mapping, interrupt subscription, IOMMU-backed isolation and physical-device/SoC support are not claimed.
 
 ## Resource policy
 
-MMIO ranges are half-open [start,end). Overlap and duplicate IRQ assignment are rejected conservatively. IRQ sharing is not supported by this initial registry. Resource values are metadata only; this module never dereferences MMIO addresses.
+MMIO ranges are half-open [start,end). The kernel driver registry validates resource claims and generation-tagged device lifecycle. The Zig hardware registry separately rejects overlapping ranges and duplicate IRQ assignments in its metadata model. IRQ sharing is not supported by that initial Zig registry.

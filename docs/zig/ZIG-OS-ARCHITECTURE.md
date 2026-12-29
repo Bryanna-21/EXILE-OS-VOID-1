@@ -2,46 +2,30 @@
 
 ## Language and privilege boundary
 
-The Rust `no_std` implementation remains the only privileged kernel. Zig is
-used for userspace programs and, in later milestones, userspace services,
-runtime libraries, applications, and supporting OS infrastructure. Assembly
-is limited to the architecture-specific SVC instruction emitted by the syscall
-wrapper.
+Rust no_std remains the only privileged kernel. Zig implements userspace programs, ABI wrappers, runtime libraries, service orchestration, graphics, input, networking, storage and application foundations. Assembly is restricted to architecture entry, exception vectors, context switching and privilege transitions.
 
 ## Current verified kernel/user boundary
 
-The merged Rust kernel currently provides a small, fixed user-task environment:
+The AArch64 and ARMv7-A kernel supports:
+- EL0/PL0 user-mode entry and validated ELF32/ELF64 loading.
+- Fixed-capacity process scheduling, parent/child spawn/wait/reap and bounded IPC.
+- Managed address spaces, page-backed process images/stacks and bounded user memory operations.
+- Versioned ABI v1 for process, IPC, file, block, capability, input, Ethernet and GPU compositor operations.
+- Process-owned capability grants; userspace does not receive raw MMIO addresses, queue descriptors or DMA mappings.
+- QEMU VirtIO block/filesystem, network, GPU and input paths described in the K8 qualification documentation.
 
-- AArch64 EL0 and ARMv7-A User mode entry frames.
-- Eight scheduler slots including the idle slot (therefore at most seven
-  non-idle tasks in the current scheduler).
-- Per-slot user stack mappings and a shared user-text region embedded in the
-  kernel image.
-- SVC calls for yield, sleep, exit, ticks, and bounded UART write.
-- The write syscall accepts at most 128 bytes and validates the supplied
-  address against the current task's user-text or user-stack ranges.
+The Zig init ELF is built separately and embedded by the Rust kernel build. The kernel validates and loads it into user mode. The QEMU supervisor path launches short-lived child workers from validated embedded ELF images and checks IPC handshakes and wait/reap.
 
-The kernel does **not** currently expose a general ELF loader, process-create
-syscall, dynamic address-space API, userspace heap syscall, file descriptors,
-filesystem, IPC, capabilities, device enumeration service, graphics API, or
-networking API. The Zig implementation must not pretend these facilities exist.
+## Zig subsystem layout
 
-## U1 layout
+- zig/user/abi.zig and syscall.zig: fixed ABI definitions and architecture syscall wrappers.
+- zig/user/runtime.zig: bounded caller-provided arena and runtime helpers.
+- zig/user/service_manager.zig and supervisor.zig: service lifecycle model and kernel-backed child-process orchestration.
+- zig/storage, zig/network, zig/graphics and zig/input: bounded subsystem contracts and implementations.
+- zig/apps: application foundations and registry models.
 
-- `zig/user/abi.zig`: syscall numbers, error sentinel, and ABI tests.
-- `zig/user/syscall.zig`: AArch64 and ARMv7-A SVC wrappers.
-- `zig/user/runtime.zig`: bounded caller-provided arena and runtime helpers.
-- `zig/user/main.zig`: minimal freestanding ELF entry point.
-- `zig/user/tests.zig`: host-run ABI/runtime tests.
-
-The arena only manages memory supplied by a future loader. It does not request
-memory from the kernel. The executable is a build/link validation artifact,
-not yet a runnable application: the kernel has no ELF loader or syscall to
-create a user process.
+Many subsystem modules remain host-tested abstractions and are not all persistent independent service processes. The supervisor qualification workers are short-lived. This architecture is not a claim of a production desktop or handset OS.
 
 ## Architecture targets
 
-AArch64 is the primary target and uses the AAPCS64 syscall register convention
-already implemented by the kernel. ARMv7-A compatibility uses the ARM EABI
-register convention already implemented by the kernel. No x86 userspace target
-is part of this OS target matrix.
+AArch64 is primary and ARMv7-A is compatibility. No x86 OS target is part of this target matrix. SMP remains disabled and GICv3 is unsupported.

@@ -189,6 +189,7 @@ static mut IRQ_TABLE: InterruptTable = InterruptTable::new();
 static mut NETWORK_RECOVERY: RecoveryController<1> = RecoveryController::new();
 static mut BLOCK_RECOVERY: RecoveryController<1> = RecoveryController::new();
 static mut GPU_RECOVERY: RecoveryController<1> = RecoveryController::new();
+static mut INPUT_RECOVERY: RecoveryController<2> = RecoveryController::new();
 const NETWORK_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
     slot: 0,
     generation: 1,
@@ -201,6 +202,16 @@ const GPU_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
     slot: 0,
     generation: 1,
 };
+const INPUT_RECOVERY_KEYS: [RecoveryDeviceKey; 2] = [
+    RecoveryDeviceKey {
+        slot: 0,
+        generation: 1,
+    },
+    RecoveryDeviceKey {
+        slot: 1,
+        generation: 1,
+    },
+];
 static mut DEFERRED_WORK: DeferredWorkQueue = DeferredWorkQueue::new();
 static mut TIMEKEEPER: Option<Timekeeper> = None;
 static mut DEADLINES: DeadlineQueue = DeadlineQueue::new();
@@ -413,6 +424,11 @@ fn gpu_recovery() -> &'static mut RecoveryController<1> {
     unsafe { &mut *(&raw mut GPU_RECOVERY) }
 }
 
+fn input_recovery() -> &'static mut RecoveryController<2> {
+    // SAFETY: all controller transitions are serialized by the kernel lock.
+    unsafe { &mut *(&raw mut INPUT_RECOVERY) }
+}
+
 fn irq_table() -> &'static mut InterruptTable {
     // SAFETY: registration is IRQ-serialized; dispatch runs with IRQs masked.
     unsafe { &mut *(&raw mut IRQ_TABLE) }
@@ -590,6 +606,48 @@ fn recover_gpu_after_timeout() -> bool {
         let reset = locked(crate::virtio_gpu::reinitialize_after_recovery);
         let now = monotonic_ns();
         let state = locked(|| gpu_recovery().finish_reset(GPU_RECOVERY_KEY, reset.is_ok(), now, 0));
+        match state {
+            Ok(RecoveryState::Active) => return true,
+            Ok(RecoveryState::ResetPending) => continue,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Recover only the input device whose queue faulted. A failed keyboard
+/// remains quarantined without disabling a healthy pointer, and vice versa.
+fn recover_input_after_fault(device_id: u32) -> bool {
+    let index = match device_id.checked_sub(1) {
+        Some(index) if (index as usize) < INPUT_RECOVERY_KEYS.len() => index as usize,
+        _ => return false,
+    };
+    let key = INPUT_RECOVERY_KEYS[index];
+    let now = monotonic_ns();
+    let started = locked(|| input_recovery().begin_fault(key, FaultClass::Transient, now, 0));
+    if started != Ok(RecoveryState::Quiescing) {
+        return false;
+    }
+
+    // Two bounded reset/rebuild attempts. Input events are never synthesized
+    // or replayed; the queue is reconstructed empty after reset acknowledgement.
+    for attempt in 0..2 {
+        if locked(|| crate::virtio_input::quiesce_for_recovery(device_id)).is_err() {
+            let _ = locked(|| input_recovery().fail(key));
+            return false;
+        }
+        if attempt == 0 && locked(|| input_recovery().mark_quiesced(key)).is_err() {
+            let _ = locked(|| input_recovery().fail(key));
+            return false;
+        }
+        let now = monotonic_ns();
+        if locked(|| input_recovery().begin_reset(key, now)).is_err() {
+            let _ = locked(|| input_recovery().fail(key));
+            return false;
+        }
+        let rebuilt = locked(|| crate::virtio_input::reinitialize_after_recovery(device_id));
+        let now = monotonic_ns();
+        let state = locked(|| input_recovery().finish_reset(key, rebuilt.is_ok(), now, 0));
         match state {
             Ok(RecoveryState::Active) => return true,
             Ok(RecoveryState::ResetPending) => continue,
@@ -1565,6 +1623,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                 device_id
                             );
                             kprintln!("virtio-input: device {} event queue ready", device_id);
+                            let key = INPUT_RECOVERY_KEYS[(device_id - 1) as usize];
+                            if locked(|| input_recovery().register(key, 2)).is_err() {
+                                fatal("VirtIO input recovery registration failed");
+                            }
                         }
                         Err(error) => {
                             if driver_registry().fail_probe(handle).is_err() {
@@ -4051,7 +4113,27 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         }
-        let event = match crate::virtio_input::poll_event() {
+        let event_result = locked(crate::virtio_input::poll_event);
+        for _ in 0..2 {
+            let fault = locked(crate::virtio_input::take_faulted_device);
+            let Some((device_id, error)) = fault else {
+                break;
+            };
+            kprintln!(
+                "virtio-input: device {} queue fault: {:?}",
+                device_id,
+                error
+            );
+            if recover_input_after_fault(device_id) {
+                kprintln!("virtio-input: device {} runtime recovery PASS", device_id);
+            } else {
+                kprintln!(
+                    "virtio-input: device {} recovery exhausted; device quarantined",
+                    device_id
+                );
+            }
+        }
+        let event = match event_result {
             Ok(Some((device_id, event))) => UserInputEvent {
                 device_id,
                 event_type: event.event_type,

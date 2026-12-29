@@ -3121,6 +3121,10 @@ mod tests {
                 .copy_from_slice(data);
             Ok(())
         }
+
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
     }
 
     struct FaultDisk {
@@ -3147,6 +3151,10 @@ mod tests {
                 self.writes_before_failure -= 1;
             }
             self.inner.write(sector, data)
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            self.inner.flush()
         }
     }
 
@@ -3177,6 +3185,14 @@ mod tests {
             }
             self.writes_before_loss -= 1;
             self.inner.write(sector, data)
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            if self.power_lost {
+                Err(KernelError::Io)
+            } else {
+                self.inner.flush()
+            }
         }
     }
 

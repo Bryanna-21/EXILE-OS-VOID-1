@@ -130,6 +130,9 @@ static mut REGIONS: [DmaRegion; MAX_DEVICES] = [const { EMPTY_REGION }; MAX_DEVI
 static mut DMA_DOMAIN: DmaDomain = DmaDomain::new();
 static mut DMA_MAPPINGS: [Option<DmaMapping>; MAX_DEVICES] = [None; MAX_DEVICES];
 static mut DEVICE_BASES: [usize; MAX_DEVICES] = [0; MAX_DEVICES];
+static mut DEVICE_MMIO_BASES: [usize; MAX_DEVICES] = [0; MAX_DEVICES];
+static mut DEVICE_WINDOW_SIZES: [u64; MAX_DEVICES] = [0; MAX_DEVICES];
+static mut FAULTED: [Option<InputError>; MAX_DEVICES] = [None; MAX_DEVICES];
 static mut LAST_USED: [u16; MAX_DEVICES] = [0; MAX_DEVICES];
 static mut DEVICE_COUNT: usize = 0;
 
@@ -166,6 +169,25 @@ unsafe fn dma_authorized(slot: usize, address: u64, length: usize, access: DmaAc
 /// Initialize one VirtIO input event queue. QEMU exposes separate keyboard and pointer devices.
 pub fn initialize(base: u64, window_size: u64) -> Result<u32, InputError> {
     let base = usize::try_from(base).map_err(|_| InputError::BadTransport)?;
+    // SAFETY: initialization is serialized during boot.
+    let slot = unsafe { DEVICE_COUNT };
+    if slot >= MAX_DEVICES {
+        return Err(InputError::TooManyDevices);
+    }
+    initialize_slot(base, window_size, slot, true)?;
+    // SAFETY: the slot is published only after its queue is fully ready.
+    unsafe {
+        DEVICE_COUNT = slot + 1;
+    }
+    Ok(slot as u32 + 1)
+}
+
+fn initialize_slot(
+    base: usize,
+    window_size: u64,
+    slot: usize,
+    reset: bool,
+) -> Result<(), InputError> {
     if base >= (1 << 30)
         || base & 3 != 0
         || window_size < 0x200
@@ -178,14 +200,10 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u32, InputError> {
         return Err(InputError::UnsupportedVersion);
     }
 
-    // SAFETY: initialization is single-threaded during boot.
-    let slot = unsafe { DEVICE_COUNT };
-    if slot >= MAX_DEVICES {
-        return Err(InputError::TooManyDevices);
+    if reset {
+        crate::virtio::reset_transport(base as u64, window_size, 18)
+            .map_err(|_| InputError::BadTransport)?;
     }
-
-    crate::virtio::reset_transport(base as u64, window_size, 18)
-        .map_err(|_| InputError::BadTransport)?;
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
@@ -263,7 +281,10 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u32, InputError> {
         mmio_write(base, REG_QUEUE_ALIGN, PAGE_SIZE as u32);
         mmio_write(base, REG_QUEUE_PFN, (queue_address >> 12) as u32);
         DEVICE_BASES[slot] = base;
+        DEVICE_MMIO_BASES[slot] = base;
+        DEVICE_WINDOW_SIZES[slot] = window_size;
         LAST_USED[slot] = 0;
+        FAULTED[slot] = None;
         fence(Ordering::SeqCst);
         mmio_write(
             base,
@@ -271,9 +292,8 @@ pub fn initialize(base: u64, window_size: u64) -> Result<u32, InputError> {
             STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
         );
         mmio_write(base, REG_QUEUE_NOTIFY, 0);
-        DEVICE_COUNT += 1;
     }
-    Ok(slot as u32 + 1)
+    Ok(())
 }
 
 /// Number of successfully initialized keyboard/pointer devices.
@@ -340,16 +360,81 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
     Ok(None)
 }
 
+/// Stop one input device before revoking any memory it may still access.
+/// The MMIO identity is retained so a failed rebuild can be reset again.
+pub fn quiesce_for_recovery(device_id: u32) -> Result<(), InputError> {
+    let slot = device_id.checked_sub(1).ok_or(InputError::BadTransport)? as usize;
+    if slot >= MAX_DEVICES {
+        return Err(InputError::BadTransport);
+    }
+    // SAFETY: recovery is serialized by the kernel lock.
+    let (base, size) = unsafe { (DEVICE_MMIO_BASES[slot], DEVICE_WINDOW_SIZES[slot]) };
+    if base == 0 || size < 0x200 {
+        return Err(InputError::BadTransport);
+    }
+    // Stop CPU-side polling immediately. If reset acknowledgement fails, keep
+    // the DMA mapping pinned and authorized, but leave the device quarantined.
+    unsafe {
+        DEVICE_BASES[slot] = 0;
+    }
+    crate::virtio::reset_transport(base as u64, size, 18).map_err(|_| InputError::BadTransport)?;
+    // Reset acknowledgement guarantees the device has stopped DMA.
+    // SAFETY: no queue memory is revoked before the checked reset succeeds.
+    unsafe {
+        let domain = addr_of_mut!(DMA_DOMAIN);
+        (*domain).revoke_device(INPUT_DEVICE_ID_BASE + slot as u32);
+        DMA_MAPPINGS[slot] = None;
+        DEVICE_BASES[slot] = 0;
+        LAST_USED[slot] = 0;
+    }
+    Ok(())
+}
+
+/// Rebuild the selected device's queue after a successful checked reset.
+pub fn reinitialize_after_recovery(device_id: u32) -> Result<(), InputError> {
+    let slot = device_id.checked_sub(1).ok_or(InputError::BadTransport)? as usize;
+    if slot >= MAX_DEVICES {
+        return Err(InputError::BadTransport);
+    }
+    // SAFETY: recovery is serialized by the kernel lock; identity is retained.
+    let (base, size) = unsafe { (DEVICE_MMIO_BASES[slot], DEVICE_WINDOW_SIZES[slot]) };
+    if base == 0 || size < 0x200 {
+        return Err(InputError::BadTransport);
+    }
+    initialize_slot(base, size, slot, false)
+}
+
+/// Retrieve one device fault recorded by polling. A fault on one device does
+/// not prevent polling the other device during the same syscall.
+pub fn take_faulted_device() -> Option<(u32, InputError)> {
+    // SAFETY: fault slots are consumed under the serialized kernel lock.
+    unsafe {
+        for slot in 0..MAX_DEVICES {
+            if let Some(error) = FAULTED[slot].take() {
+                return Some((slot as u32 + 1, error));
+            }
+        }
+    }
+    None
+}
+
 /// Poll each active device once and return one validated Linux input event, if available.
 pub fn poll_event() -> Result<Option<(u32, InputEvent)>, InputError> {
     let count = device_count();
     for slot in 0..count {
         // SAFETY: queue state is serialized by the kernel's IRQ-masked single-core lock.
-        if let Some(event) = unsafe { poll_slot(slot)? } {
-            if event.event_type == 0 {
-                continue; // EV_SYN is framing metadata, not a user action.
+        match unsafe { poll_slot(slot) } {
+            Ok(Some(event)) if event.event_type != 0 => {
+                return Ok(Some((slot as u32 + 1, event)));
             }
-            return Ok(Some((slot as u32 + 1, event)));
+            Ok(Some(_)) | Ok(None) => {}
+            Err(error) => {
+                // Preserve the other device's availability even when this
+                // queue reports a malformed completion or DMA authorization fault.
+                unsafe {
+                    FAULTED[slot] = Some(error);
+                }
+            }
         }
     }
     Ok(None)

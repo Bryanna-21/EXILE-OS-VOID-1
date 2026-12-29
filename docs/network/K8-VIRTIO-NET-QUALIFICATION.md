@@ -1,3 +1,5 @@
+> **Historical K8 network bring-up snapshot:** This document records the first DHCP TX/RX milestone. Later K8 work adds capability-checked Ethernet frame syscalls, ARP/DNS qualification, bounded UDP endpoints and network timeout recovery. See NETWORK-ARCHITECTURE.md and K8-INTEGRATION-AND-QUALIFICATION.md for current limits.
+
 # K8 VirtIO network TX/RX qualification
 
 ## Scope

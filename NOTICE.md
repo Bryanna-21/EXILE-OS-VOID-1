@@ -1,9 +1,13 @@
 # Provenance
 
-Nebula Mobile is a new, self-contained kernel written for EXILE-OS-MOBILE, under Apache-2.0.
+Nebula Mobile is developed for EXILE-OS-VOID-1 and is licensed under Apache-2.0.
 
-Its starting point was the small AArch64 entry stub in EXILE-OS
-(`Nebula-Kernel/Source/EUK/src/arch/aarch64/`, Apache-2.0): the EL2 to EL1 drop and the
-PL011 console follow that design. The rest was written fresh. It is **not** a port of the
-EUK or OMNI subsystems in EXILE-OS (capabilities, IPC, Guardian, native services and so on
-are not included).
+The initial AArch64 entry stub was informed by the small entry stub in EXILE-OS
+(`Nebula-Kernel/Source/EUK/src/arch/aarch64/`, Apache-2.0): the EL2-to-EL1
+transition and PL011 console follow that design. The rest of the kernel and
+userspace implementation was written independently.
+
+This repository does not import or port EUK/OMNI subsystem implementations.
+That is a statement about code provenance, not feature absence: capabilities,
+IPC, process services, storage, networking and device policy in Nebula Mobile
+are independently implemented in this repository.

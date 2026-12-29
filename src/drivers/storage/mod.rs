@@ -7,8 +7,10 @@ pub trait BlockDevice {
     fn sector_count(&self) -> u64;
     fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()>;
     fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()>;
+    /// Request a best-effort flush. Unsupported by default; callers must not
+    /// infer a persistence barrier from an implementation that does not opt in.
     fn flush(&mut self) -> Result<()> {
-        Ok(())
+        Err(KernelError::Unsupported)
     }
 
     /// Absolute LBA represented by this device's relative sector zero.
@@ -40,4 +42,31 @@ pub fn checked_range<D: BlockDevice>(device: &D, start: u64, count: u64) -> Resu
         return Err(KernelError::Io);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod flush_tests {
+    use super::*;
+
+    struct NoFlush;
+
+    impl BlockDevice for NoFlush {
+        fn sector_count(&self) -> u64 {
+            1
+        }
+
+        fn read(&mut self, _sector: u64, _out: &mut [u8; SECTOR]) -> Result<()> {
+            Ok(())
+        }
+
+        fn write(&mut self, _sector: u64, _data: &[u8; SECTOR]) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn default_flush_does_not_claim_durability() {
+        let mut device = NoFlush;
+        assert_eq!(device.flush(), Err(KernelError::Unsupported));
+    }
 }

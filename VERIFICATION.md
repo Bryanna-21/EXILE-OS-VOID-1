@@ -1,4 +1,6 @@
-# Verification report (22 December 2026)
+# Historical Verification Report (22 December 2026)
+
+> This report records an earlier K0/K1-era validation snapshot. Its toolchain versions, test counts, QEMU matrix size and feature gaps are not current. For current capabilities and acceptance evidence, use README.md, docs/kernel/K8-INTEGRATION-AND-QUALIFICATION.md, docs/kernel/KERNEL-VALIDATION-MATRIX.md and the GitHub Actions runs attached to the exact current PR head.
 
 Everything below ran in QEMU 8.2.2 with rustc 1.97.0. **Nothing was run on physical
 hardware.**

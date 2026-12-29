@@ -1,28 +1,19 @@
 # Process ABI
 
-**ABI status: existing ABI v1 remains unchanged; R6 process extensions are not yet published.**
+**ABI status: ABI v1 remains stable and includes additive process, capability and device-service syscalls.**
 
-Existing syscall numbers are defined in src/kernel.rs and mirrored in zig/user/abi.zig:
+The syscall numbers and fixed request layouts are defined in src/kernel.rs and mirrored in zig/user/abi.zig. Current ABI v1 surfaces include:
+- ABI version, yield/sleep/exit/ticks and bounded UART output.
+- Parent/child spawn, blocking wait/reap, PID and parent-PID queries.
+- Bounded parent/child IPC and a bounded user mapping interface.
+- Process-owned block and file operations, including open/read/write/seek/close/directory enumeration.
+- Capability enumeration, inspection, close/revoke and restricted rights-attenuating transfer (syscalls 22–25).
+- DHCP/network lease query (26), input event read (27), Ethernet frame send/receive (28/29), full-width parent PID query (30) and GPU compositor frame submission (31).
 
-| Number | Operation | Current contract |
-|---:|---|---|
-| 0 | ABI version | Returns v1 |
-| 3 | Exit | Terminates the calling user task |
-| 6 | Spawn | Starts an entry in the embedded user-text region |
-| 7 | Wait | Blocks until the direct child exits, then returns its encoded outcome |
-| 10 | Get PID | Returns the caller's PID |
+Syscall 6 retains the built-in kernel-resident user-text self-test path. Other supported child entries must resolve inside an executable segment of the embedded init ELF; the kernel loads a private child image and stack. Spawn does not accept an arbitrary usersupplied ELF buffer or install/run arbitrary package payloads.
 
-SYS_SPAWN does not yet accept a user-supplied ELF buffer. The current spawn_user interface accepts an entry address inside the linked user-text region; spawn_user_elf is a kernel-side facility used for the embedded image.
+## Process identity and lifecycle
 
-## R6 kernel-core process registry
-src/process.rs adds a bounded process table with generation-tagged identities. PIDs are not scheduler slot numbers. The table enforces valid state transitions, direct-child wait/reap, stale-ID rejection and bounded resource accounting.
+src/process.rs provides bounded generation-tagged process identities and lifecycle state. PIDs are not scheduler slot numbers. The live kernel path synchronizes process creation, exit, direct-child wait/reap and resource cleanup with scheduler lifecycle. Parent/child IPC endpoints and device/file grants are kernel-created under explicit policy.
 
-The registry is wired into kernel-side user-process creation, scheduler lifecycle synchronization, parent wait/reap and resource cleanup. It is not exposed as a new syscall ABI. Do not consume its internal representation as a stable userspace ABI. Any published extension must be versioned, mirrored in Zig and tested for layout and error compatibility on both supported ABIs.
-
-
-## K4 blocking behavior
-SYS_WAIT and SYS_RECV preserve their syscall numbers, argument registers and message-buffer layout. SYS_WAIT now blocks the caller while its direct child is live and resumes transparently when that child exits or faults. SYS_RECV blocks when the destination queue is empty and resumes when a related process sends a message. The Zig syscall wrappers retain optional return types for source compatibility; normal successful blocking calls return a completed child outcome or message length rather than a polling-empty result.
-
-
-## K5 capability policy
-K5 does not change syscall numbers, register assignments or ABI version. The block sector syscalls retain their v1 arguments, but the kernel now authorizes them against process-owned device capabilities before accessing the device. The embedded init process receives the initial VirtIO block read/write grant. Child processes do not inherit device grants implicitly. Process exit and user faults revoke all capabilities owned by that process. These grants remain kernel-managed; no userspace capability-creation or transfer syscall is published by this milestone.
+The ABI is intentionally narrow. It does not expose arbitrary process creation, arbitrary service-channel creation, unrestricted capability minting or a general-purpose executable loader. Any future extension must preserve ABI v1 compatibility and be mirrored/tested on AArch64 and ARMv7-A.

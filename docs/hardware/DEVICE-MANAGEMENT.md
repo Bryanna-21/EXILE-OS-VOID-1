@@ -1,7 +1,7 @@
 # U4 — Device management
 
-Device descriptors carry stable IDs, names, compatible strings, type, optional MMIO range and IRQ. The registry enforces unique IDs, valid non-empty identity, non-empty MMIO ranges and non-conflicting MMIO/IRQ claims. Enumeration copies the registered view into caller-provided storage.
+The Zig device registry defines typed descriptors, bounded registration/enumeration, MMIO/IRQ conflict checks and explicit lifecycle transitions. The Zig service registry models device-bound services and dependency-ordered startup. These are userspace metadata/policy abstractions; they do not directly probe or dereference hardware.
 
-Lifecycle transitions are checked: registered → initializing → ready → stopping → offline, with failure/offline recovery paths. Hardware service startup honors dependencies and waits for an associated device to be ready.
+The Rust kernel validates the boot DTB, discovers supported platform resources and binds the QEMU VirtIO block, network, GPU and input devices through kernel-owned drivers and a bounded driver registry. Device operations exposed to Zig init use capability-checked ABI v1 syscalls. Raw MMIO, queue descriptors and DMA addresses remain kernel-owned.
 
-The registry is currently an in-process Zig service primitive. No actual FDT node discovery, interrupt binding, driver loading, process isolation or physical device initialization is implemented because the kernel does not expose those facilities.
+The Zig registry is not a generic driver loader. Arbitrary userspace MMIO mapping, interrupt subscription, general device-control syscalls, IOMMU-backed isolation and physical-device initialization are not implemented.

@@ -3,7 +3,7 @@
 Audit base: main at 024e2463e93d2b19d42f6c87e620748598336457 (K1 branch starting point)
 Assessment branch: kernel/k0-rust-gap-assessment
 Scope: complete recursive tree, Rust source, assembly, linkers, scripts, workflows, tests and documentation.
-This is a source and CI-record audit, not a fresh local build or physical-device validation.
+This is an archival K0/K1 baseline audit with later historical update notes, not a current source-of-truth inventory. It is superseded by the K2–K8 implementation roadmap, K8 qualification report and current-head CI. It is a source and CI-record audit, not a fresh local build or physical-device validation.
 
 ## 1. Executive summary
 

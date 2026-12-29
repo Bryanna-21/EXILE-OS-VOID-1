@@ -1,3 +1,5 @@
+> **Historical R7 storage snapshot:** This report predates the later K6 storage/VFS integration, FAT32 support, partition discovery and QEMU reboot/cross-architecture persistence qualification. Current status is in FILESYSTEM-FORMATS.md, VFS-DESIGN.md and K8-INTEGRATION-AND-QUALIFICATION.md.
+
 # R7 — Storage and Filesystem Implementation Status
 
 ## Implemented in this branch

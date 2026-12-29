@@ -1,3 +1,5 @@
+> **Historical K5 milestone snapshot:** This document records the original block-device-only K5 capability integration. Later K7 work adds capability syscalls and extends process-owned policy to file, IPC and selected VirtIO devices. See K7-SECURITY-AND-ISOLATION.md, PROCESS-ABI.md and the current K8 qualification report.
+
 # K5 — Process Capability Enforcement
 
 ## Scope
