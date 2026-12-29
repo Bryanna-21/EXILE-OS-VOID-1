@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The QEMU harness expects a NEBULA_SERVICE_TEST=1 image; production images keep services resident.
+# Kernel-only matrix profiles omit VirtIO devices and intentionally skip the resident service graph.
 # Boot the Rust kernel on QEMU virt with FDT-described virtio block, network, GPU and input devices.
 # The block path preserves unknown media; VirtIO network TX/RX is qualified with DHCP, ARP and a userspace UDP/DNS query.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
