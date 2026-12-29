@@ -34,6 +34,7 @@ const Status = struct {
     display_capability_ok: bool = false,
     key_event_seen: bool = false,
     crash_notice_seen: bool = false,
+    ui_pid: u64 = 0,
 };
 
 fn sendMessage(pid: u64, command: u8, id: u8) bool {
@@ -81,7 +82,10 @@ fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
         'N' => status.network_capability_ok = true,
         'I' => status.input_capability_ok = true,
         'D' => status.display_capability_ok = true,
-        'K' => status.key_event_seen = true,
+        'K' => {
+            status.key_event_seen = true;
+            if (status.ui_pid != 0) _ = sendMessage(status.ui_pid, 'K', system_ui_id);
+        },
         'F' => status.crash_notice_seen = true,
         else => {},
     }
@@ -185,10 +189,13 @@ fn startNextService(
     const id = started orelse return false;
     if (expected) |wanted| if (id != wanted) return false;
     const pid = supervisor.processId(id) orelse return false;
+    if (id == system_ui_id) status.ui_pid = pid;
     if (!delegateDeviceCapability(id, pid)) return false;
     status.ready[id] = false;
     if (!sendMessage(pid, 'S', id)) return false;
-    return waitForReady(id, supervisor, backend, status);
+    if (!waitForReady(id, supervisor, backend, status)) return false;
+    if (id == system_ui_id and status.key_event_seen) _ = sendMessage(pid, 'K', system_ui_id);
+    return true;
 }
 
 fn startAllServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) bool {
