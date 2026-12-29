@@ -4084,7 +4084,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         return f;
     }
     if n == SYS_TERMINATE_CHILD {
-        if !from_user || a1 > u32::MAX as u64 || a0 == 0 {
+        if !from_user || a1 > i32::MAX as u64 || a0 == 0 {
             fr.set_ret(ERR);
             return f;
         }
