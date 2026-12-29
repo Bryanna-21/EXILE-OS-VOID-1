@@ -56,4 +56,4 @@ The K8 QEMU acceptance matrix passed **15/15 configurations** on code commit `cb
 A queued, pending, cancelled or in-progress workflow is not a pass. GICv3, SMP execution and physical-device support are not implied by these QEMU results.
 
 
-| VirtIO GPU timeout recovery | AArch64/ARMv7-A QEMU virt | Command timeout enters generation-safe recovery; reset precedes DMA revocation; queue/resource/scanout rebuilt; ambiguous frame is not replayed | Passed: deterministic post-notify timeout injection and recovery on AArch64 and ARMv7-A |
+| VirtIO GPU timeout recovery | AArch64/ARMv7-A QEMU virt | Command timeout enters generation-safe recovery; reset precedes DMA revocation; queue/resource/scanout rebuilt; ambiguous frame is not replayed | Qualification added; exact-head AArch64/ARMv7-A fault-injection CI pending |
