@@ -73,7 +73,10 @@ fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
     if (raw_id >= service_manifest.services.len) return;
     const id: usize = raw_id;
     switch (command) {
-        'R' => status.ready[id] = true,
+        'R' => {
+            status.ready[id] = true;
+            status.last_heartbeat[id] = syscall.ticks();
+        },
         'H' => {
             status.heartbeats[id] +|= 1;
             status.last_heartbeat[id] = syscall.ticks();
@@ -534,6 +537,7 @@ fn runQualificationAfterStart(
     backend: supervisor_mod.Backend,
     status: *Status,
 ) bool {
+    status.crash_notice_seen = false;
     const runtime_pid = supervisor.processId(runtime_id) orelse return false;
     if (!sendMessage(runtime_pid, 'C', runtime_id)) return false;
     var crash_wait: usize = 0;
