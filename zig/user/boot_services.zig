@@ -35,6 +35,7 @@ const Status = struct {
     key_event_seen: bool = false,
     crash_notice_seen: bool = false,
     ui_pid: u64 = 0,
+    watchdog_recovered: bool = false,
 };
 
 fn sendMessage(pid: u64, command: u8, id: u8) bool {
@@ -369,6 +370,7 @@ fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
                         _ = sendParent('F', id);
                         syscall.exit(41);
                     },
+                    'H' => while (true) syscall.sleep(1),
                     'K' => key_seen = true,
                     else => {},
                 }
@@ -484,10 +486,17 @@ fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supe
             if (supervisor.processId(id) != null and
                 syscall.ticks() -| status.last_heartbeat[index] > heartbeat_timeout)
             {
-                // A hung process is not reported as recovered: termination is not
-                // part of the current ABI and must be added as a separately secured operation.
-                status.last_heartbeat[index] = syscall.ticks();
-                _ = syscall.write("NEBULA-SERVICE: worker heartbeat overdue; process retained\n") catch {};
+                if (supervisor.terminate(id, backend, 137)) |_| {
+                    _ = syscall.write("NEBULA-SERVICE: hung worker terminated and reaped\n") catch {};
+                    if ((supervisor.state(id) orelse .failed) == .restart_pending) {
+                        if (!startNextService(supervisor, backend, id, status)) {
+                            _ = syscall.write("NEBULA-SERVICE: watchdog restart failed\n") catch {};
+                        }
+                    }
+                } else |_| {
+                    status.last_heartbeat[index] = syscall.ticks();
+                    _ = syscall.write("NEBULA-SERVICE: watchdog termination failed\n") catch {};
+                }
             }
             _ = descriptor;
         }
@@ -543,6 +552,8 @@ fn runQualificationAfterStart(
     if (!reaped or (supervisor.state(runtime_id) orelse return false) != .restart_pending) return false;
     if (!startNextService(supervisor, backend, runtime_id, status)) return false;
 
+    const network_pid = supervisor.processId(network_id) orelse return false;
+    if (!sendMessage(network_pid, 'H', network_id)) return false;
     const start_tick = syscall.ticks();
     while (syscall.ticks() -| start_tick < service_test_ticks) {
         while (receiveOne(status, false)) {}
@@ -555,7 +566,14 @@ fn runQualificationAfterStart(
             if (supervisor.processId(id) != null and
                 syscall.ticks() -| status.last_heartbeat[index] > heartbeat_timeout)
             {
-                status.last_heartbeat[index] = syscall.ticks();
+                if (supervisor.terminate(id, backend, 137)) |_| {
+                    status.watchdog_recovered = true;
+                    if ((supervisor.state(id) orelse .failed) == .restart_pending) {
+                        _ = startNextService(supervisor, backend, id, status);
+                    }
+                } else |_| {
+                    status.last_heartbeat[index] = syscall.ticks();
+                }
             }
             _ = descriptor;
         }
@@ -568,13 +586,15 @@ fn runQualificationAfterStart(
     }
     const passed = status.runtime_manifest_ok and status.network_capability_ok and
         status.input_capability_ok and status.display_capability_ok and
-        status.key_event_seen and heartbeats_ok and (supervisor.state(runtime_id) orelse .failed) == .running;
+        status.key_event_seen and status.watchdog_recovered and heartbeats_ok and
+        (supervisor.state(runtime_id) orelse .failed) == .running;
     const stopped = stopServices(supervisor, backend, status);
     if (!passed or !stopped) return false;
 
     _ = syscall.write("NEBULA-SERVICE: manifest and capability delegation PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: persistent heartbeat PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: crash restart PASS\n") catch {};
+    _ = syscall.write("NEBULA-SERVICE: hung worker watchdog restart PASS\\n") catch {};
     if ((supervisor.manager.getRestartCount(input_id) orelse 0) > 0) {
         _ = syscall.write("NEBULA-SERVICE: input worker restarted after device recovery PASS\n") catch {};
     }
