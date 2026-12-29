@@ -167,7 +167,6 @@ unsafe fn dma_authorized(slot: usize, address: u64, length: usize, access: DmaAc
 }
 
 /// Initialize one VirtIO input event queue. QEMU exposes separate keyboard and pointer devices.
-/// Initialize one VirtIO input event queue. QEMU exposes separate keyboard and pointer devices.
 pub fn initialize(base: u64, window_size: u64) -> Result<u32, InputError> {
     let base = usize::try_from(base).map_err(|_| InputError::BadTransport)?;
     // SAFETY: initialization is serialized during boot.
