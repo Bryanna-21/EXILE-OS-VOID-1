@@ -135,7 +135,7 @@ fn waitForReady(
     return status.ready[id];
 }
 
-fn findDeviceCapability(device_class: u32, required_rights: u16) ?u64 {
+fn findDeviceCapability(device_class: u32, required_rights: u32) ?u64 {
     var cursor: usize = 0;
     while (true) {
         var capability: abi.CapabilityInfo = undefined;
