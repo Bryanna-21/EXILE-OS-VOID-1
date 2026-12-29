@@ -341,8 +341,14 @@ mod tests {
     #[test]
     fn failure_of_one_device_does_not_change_another_device_slot() {
         let mut recovery = RecoveryController::<2>::new();
-        let keyboard = DeviceKey { slot: 0, generation: 1 };
-        let pointer = DeviceKey { slot: 1, generation: 1 };
+        let keyboard = DeviceKey {
+            slot: 0,
+            generation: 1,
+        };
+        let pointer = DeviceKey {
+            slot: 1,
+            generation: 1,
+        };
         recovery.register(keyboard, 2).unwrap();
         recovery.register(pointer, 2).unwrap();
 
