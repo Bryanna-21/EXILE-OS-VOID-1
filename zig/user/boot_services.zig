@@ -230,7 +230,6 @@ fn runtimeRegistrySelfTest() bool {
         "id=org.nebula.settings\nname=Settings\nversion=1.0.0\nexecutable=/apps/settings.elf\npermissions=storage,display\n",
         "id=org.nebula.terminal\nname=Terminal\nversion=1.0.0\nexecutable=/apps/terminal.elf\npermissions=none\n",
     };
-    runtime_registry = .{};
     for (manifests) |source| {
         const manifest = runtime_manifest.parse(source) catch return false;
         runtime_registry.add(manifest) catch return false;
@@ -333,7 +332,6 @@ fn runNetworkWorker(id: u8) noreturn {
 }
 
 fn runInputWorker(id: u8) noreturn {
-    input_service_state = .{};
     if (!initializeInputService(&input_service_state)) {
         _ = sendParent('F', id);
         syscall.exit(44);
