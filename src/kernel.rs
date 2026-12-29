@@ -4068,6 +4068,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         match result {
             Some(value @ 1..=u64::MAX) => fr.set_ret(value),
+            Some(0) if (a1 & 1) != 0 => fr.set_ret(0),
             Some(0) => fr.set_ret(ERR),
             None => {
                 kprintln!(
