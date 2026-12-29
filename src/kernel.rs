@@ -608,16 +608,17 @@ fn gpu_timeout_recovery_self_test() {
         locked(crate::virtio_gpu::present_logical_frame),
         Err(crate::virtio_gpu::GpuError::CommandTimeout)
     ) && locked(crate::virtio_gpu::timeout_injection_fired);
-    let recovered = timed_out
-        && recover_gpu_after_timeout()
-        && locked(crate::virtio_gpu::is_initialized);
+    let recovered =
+        timed_out && recover_gpu_after_timeout() && locked(crate::virtio_gpu::is_initialized);
     if !recovered {
         kprintln!("[FAIL] VirtIO GPU injected timeout recovery and no-replay qualification");
         fatal("VirtIO GPU timeout fault-injection qualification failed");
     }
     kprintln!("[ ok ] VirtIO GPU post-notify timeout observed exactly once");
     kprintln!("[ ok ] VirtIO GPU reset, DMA revocation and queue/resource/scanout rebuild");
-    kprintln!("virtio-gpu: injected post-notify timeout recovery PASS; ambiguous frame not replayed");
+    kprintln!(
+        "virtio-gpu: injected post-notify timeout recovery PASS; ambiguous frame not replayed"
+    );
 }
 
 fn recover_block_after_timeout() -> bool {
