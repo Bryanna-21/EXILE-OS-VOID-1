@@ -6,7 +6,7 @@ const Entry = struct { manifest: manifest_mod.Manifest, installed: bool = true }
 pub const Registry = struct {
     entries: [max_apps]?Entry = [_]?Entry{null} ** max_apps,
     pub fn add(self: *Registry, manifest: manifest_mod.Manifest) Error!void {
-        for (&self.entries) |entry_ptr| if (entry_ptr.*) |old| {
+        for (&self.entries) |*entry_ptr| if (entry_ptr.*) |old| {
             if (old.installed and @import("std").mem.eql(u8, old.manifest.idSlice(), manifest.idSlice())) return error.DuplicateApp;
         };
         for (&self.entries) |*entry| if (entry.* == null) {
