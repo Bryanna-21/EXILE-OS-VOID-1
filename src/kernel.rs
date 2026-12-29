@@ -3498,7 +3498,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
             pid,
             NETWORK_DEVICE_OBJECT_ID,
             ObjectType::Device,
-            RIGHT_READ | RIGHT_WRITE,
+            RIGHT_READ | RIGHT_WRITE | RIGHT_TRANSFER,
         )
     });
     if network_grant.is_err() {
