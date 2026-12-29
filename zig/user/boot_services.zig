@@ -474,8 +474,8 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
         var attempts: usize = 0;
         while (!status.stopped[index] and attempts < 2000) : (attempts += 1) {
             if (!receiveOne(status, true)) {
-            return failQualification("NEBULA-SERVICE: IPC wait failed during runtime crash test\\n");
-        }
+                return failQualification("NEBULA-SERVICE: IPC wait failed during runtime crash test\\n");
+            }
         }
         const exit_status = supervisor.reap(id, backend) catch return false;
         const final_state = supervisor.state(id) orelse return false;
