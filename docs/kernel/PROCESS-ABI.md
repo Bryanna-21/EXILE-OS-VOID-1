@@ -4,8 +4,8 @@
 
 The syscall numbers and fixed request layouts are defined in src/kernel.rs and mirrored in zig/user/abi.zig. Current ABI v1 surfaces include:
 - ABI version, yield/sleep/exit/ticks and bounded UART output.
-- Parent/child spawn, blocking or nonblocking wait/reap, PID and parent-PID queries. SYS_WAIT (7) argument bit 0 selects nonblocking polling; zero preserves blocking wait.
-- Bounded parent/child IPC and a bounded user mapping interface. SYS_RECV (9) argument bit 0 selects nonblocking receive; zero preserves blocking receive.
+- Parent/child spawn, blocking wait/reap, nonblocking child-status polling (35), PID and parent-PID queries. SYS_WAIT (7) argument bit 0 selects nonblocking polling; zero preserves blocking wait.
+- Bounded parent/child IPC and a bounded user mapping interface. SYS_RECV (9) remains blocking; SYS_RECV_NONBLOCK (36) polls the queue without blocking.
 - Process-owned block and file operations, including open/read/write/seek/close/directory enumeration.
 - Capability enumeration, inspection, close/revoke and restricted rights-attenuating transfer (syscalls 22–25); public device-class query (32), owner-local duplicate (33) and direct-child termination (34).
 - DHCP/network lease query (26), input event read (27), Ethernet frame send/receive (28/29), full-width parent PID query (30) and GPU compositor frame submission (31).
