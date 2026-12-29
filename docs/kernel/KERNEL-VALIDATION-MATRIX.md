@@ -21,8 +21,9 @@ This matrix distinguishes code presence from verified runtime behavior. QEMU evi
 | VirtIO GPU/display | AArch64/ARMv7-A QEMU virt | 2D resource/scanout, kernel-owned backing, Zig compositor frame through ABI v1 syscall 31 | QEMU-tested; no 3D/multiple displays |
 | GPU timeout recovery | AArch64/ARMv7-A QEMU virt | Injected post-notify timeout; checked reset, DMA revocation, queue/resource/scanout rebuild; no ambiguous frame replay | Deterministic QEMU fault-injection qualification |
 | VirtIO input delivery | AArch64/ARMv7-A QEMU virt | Separate keyboard/pointer queues; injected KEY_A event copied through ABI v1 syscall 27 to Zig init | QEMU-tested; bounded polling |
-| Input runtime recovery | Host + AArch64/ARMv7-A build/QEMU | Per-device fault recording, checked reset before DMA revocation, queue rebuild, bounded retries and quarantine; isolation host test | Implemented on PR #90 branch; deterministic input fault injection pending |
-| Network/block timeout recovery | QEMU virt | Bounded controller paths, reset-before-DMA-revoke and no replay of ambiguous operations | Wired; deterministic transport fault injection pending |
+| Input runtime recovery | AArch64/ARMv7-A QEMU virt | Injected malformed used-ring completion after real KEY_A delivery; invalid descriptor rejected, device reset before DMA revocation, queue rebuilt | Deterministic QEMU fault-injection qualification |
+| Network timeout recovery | AArch64/ARMv7-A QEMU virt | Injected post-notify TX completion loss; checked reset, DMA revocation, queue rebuild and successful distinct new frame | Deterministic QEMU fault-injection qualification |
+| Block timeout recovery | AArch64/ARMv7-A QEMU virt | Injected post-notify sector-read completion loss; caller buffer unchanged, checked reset, DMA revocation, queue rebuild and fresh read | Deterministic QEMU fault-injection qualification |
 | Boot-time service supervisor | Host + QEMU | Three sequential worker lifecycles, child ELF loading, IPC handshake and wait/reap | Qualified lifecycle path; workers are not persistent daemons |
 | Driver sandbox/DMA policy | Host + QEMU | Process-bound resource authorization and direction-checked software DMA mappings | Software policy only; no IOMMU enforcement |
 | SMP | QEMU/physical | Secondary CPU execution disabled | Not implemented |
