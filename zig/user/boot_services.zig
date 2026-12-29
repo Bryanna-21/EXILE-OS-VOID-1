@@ -41,6 +41,7 @@ const Status = struct {
     crash_notice_seen: bool = false,
     ui_pid: u64 = 0,
     watchdog_recovered: bool = false,
+    input_heartbeats_after_key: u32 = 0,
 };
 
 fn sendMessage(pid: u64, command: u8, id: u8) bool {
@@ -85,6 +86,9 @@ fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
         'H' => {
             status.heartbeats[id] +|= 1;
             status.last_heartbeat[id] = syscall.ticks();
+            if (id == input_service_id and status.key_event_seen) {
+                status.input_heartbeats_after_key +|= 1;
+            }
         },
         'T' => status.stopped[id] = true,
         'M' => status.runtime_manifest_ok = true,
@@ -592,7 +596,8 @@ fn runQualificationAfterStart(
     }
     const passed = status.runtime_manifest_ok and status.network_capability_ok and
         status.input_capability_ok and status.display_capability_ok and
-        status.key_event_seen and status.watchdog_recovered and heartbeats_ok and
+        status.key_event_seen and status.watchdog_recovered and
+        status.input_heartbeats_after_key > 0 and heartbeats_ok and
         (supervisor.state(runtime_id) orelse .failed) == .running;
     const stopped = stopServices(supervisor, backend, status);
     if (!passed or !stopped) return false;
@@ -601,9 +606,7 @@ fn runQualificationAfterStart(
     _ = syscall.write("NEBULA-SERVICE: persistent heartbeat PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: crash restart PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: hung worker watchdog restart PASS\n") catch {};
-    if ((supervisor.manager.getRestartCount(input_id) orelse 0) > 0) {
-        _ = syscall.write("NEBULA-SERVICE: input worker restarted after device recovery PASS\n") catch {};
-    }
+    _ = syscall.write("NEBULA-SERVICE: input broker healthy after recovery PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: graceful shutdown PASS\n") catch {};
     _ = syscall.write("NEBULA-INPUT: KEY_A delivered by input broker PASS\n") catch {};
     _ = syscall.write("NEBULA-UI: persistent VirtIO-GPU scanout PASS\n") catch {};
