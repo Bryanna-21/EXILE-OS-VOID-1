@@ -63,7 +63,7 @@ pub const MAX_RAM: u64 = 2 << 30;
 pub const MMU_BLOCK_SIZE: u64 = 2 << 20;
 const PAGE: u64 = 4096;
 const USER_IMAGE_BASE: u64 = 0x6000_0000;
-const USER_STACK_BASE: u64 = 0xcfff_1000;
+const USER_STACK_BASE: u64 = 0xcfff_d000;
 const USER_DATA_BASE: u64 = 0xd000_1000;
 const MAX_GRANULAR_TABLES: usize = 512;
 const GRANULAR_TABLE_OWNER: u64 = u64::MAX - 31;
@@ -370,7 +370,7 @@ pub fn user_text() -> (u64, u64) {
 }
 /// One-page user stack in a private virtual region; the preceding page is a guard.
 pub fn user_stack(_slot: usize) -> (u64, u64) {
-    (USER_STACK_BASE, USER_STACK_BASE + 16 * PAGE)
+    (USER_STACK_BASE, USER_STACK_BASE + 4 * PAGE)
 }
 /// One-page private user-data mapping in the managed process address space.
 pub fn user_data_window() -> (u64, u64) {
