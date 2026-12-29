@@ -46,6 +46,11 @@ impl BlockDevice for RamDisk<'_> {
         self.bytes[range].copy_from_slice(data);
         Ok(())
     }
+
+    fn flush(&mut self) -> Result<()> {
+        // Writes are immediately visible in the borrowed memory image.
+        Ok(())
+    }
 }
 
 impl FlushableBlockDevice for RamDisk<'_> {
