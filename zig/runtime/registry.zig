@@ -1,5 +1,5 @@
 const manifest_mod = @import("manifest.zig");
-pub const manifest = manifest_mod;
+pub const manifest_parser = manifest_mod;
 pub const max_apps: usize = 32;
 pub const Error = error{ CapacityExceeded, DuplicateApp, AppNotFound };
 const Entry = struct { manifest: manifest_mod.Manifest, installed: bool = true };
