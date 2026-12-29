@@ -204,7 +204,7 @@ impl HandleTable {
         if owner_pid == 0 || rights == 0 || rights & !RIGHTS_ALL != 0 {
             return Err(HandleError::Invalid);
         }
-        let (object_id, object_type, source_rights) = {
+        let (object_id, object_type) = {
             let (_, entry) = self.find(handle)?;
             if entry.owner_pid != owner_pid {
                 return Err(HandleError::WrongOwner);
@@ -215,9 +215,8 @@ impl HandleTable {
             if rights & !entry.rights != 0 {
                 return Err(HandleError::Unauthorized);
             }
-            (entry.object_id, entry.object_type, entry.rights)
+            (entry.object_id, entry.object_type)
         };
-        let _ = source_rights;
         self.insert(owner_pid, object_id, object_type, rights)
     }
 
