@@ -642,17 +642,37 @@ fn runQualificationAfterStart(
         status.input_capability_ok and status.display_capability_ok and
         status.key_event_seen and status.watchdog_recovered and
         status.input_heartbeats_after_key > 0 and heartbeats_ok and runtime_running;
-    if (!status.runtime_manifest_ok) _ = syscall.write("NEBULA-SERVICE: runtime manifest check missing\n") catch {};
-    if (!status.network_capability_ok) _ = syscall.write("NEBULA-SERVICE: network capability check missing\n") catch {};
-    if (!status.input_capability_ok) _ = syscall.write("NEBULA-SERVICE: input capability check missing\n") catch {};
-    if (!status.display_capability_ok) _ = syscall.write("NEBULA-SERVICE: display capability check missing\n") catch {};
-    if (!status.key_event_seen) _ = syscall.write("NEBULA-SERVICE: KEY_A event not observed\n") catch {};
-    if (!status.watchdog_recovered) _ = syscall.write("NEBULA-SERVICE: network watchdog did not recover worker\n") catch {};
-    if (status.input_heartbeats_after_key == 0) _ = syscall.write("NEBULA-SERVICE: input broker heartbeat after KEY_A missing\n") catch {};
-    if (!heartbeats_ok) _ = syscall.write("NEBULA-SERVICE: one or more services missed heartbeat minimum\n") catch {};
-    if (!runtime_running) _ = syscall.write("NEBULA-SERVICE: runtime service not running after restart\n") catch {};
+    if (!status.runtime_manifest_ok) {
+        _ = syscall.write("NEBULA-SERVICE: runtime manifest check missing\n") catch {};
+    }
+    if (!status.network_capability_ok) {
+        _ = syscall.write("NEBULA-SERVICE: network capability check missing\n") catch {};
+    }
+    if (!status.input_capability_ok) {
+        _ = syscall.write("NEBULA-SERVICE: input capability check missing\n") catch {};
+    }
+    if (!status.display_capability_ok) {
+        _ = syscall.write("NEBULA-SERVICE: display capability check missing\n") catch {};
+    }
+    if (!status.key_event_seen) {
+        _ = syscall.write("NEBULA-SERVICE: KEY_A event not observed\n") catch {};
+    }
+    if (!status.watchdog_recovered) {
+        _ = syscall.write("NEBULA-SERVICE: network watchdog did not recover worker\n") catch {};
+    }
+    if (status.input_heartbeats_after_key == 0) {
+        _ = syscall.write("NEBULA-SERVICE: input broker heartbeat after KEY_A missing\n") catch {};
+    }
+    if (!heartbeats_ok) {
+        _ = syscall.write("NEBULA-SERVICE: one or more services missed heartbeat minimum\n") catch {};
+    }
+    if (!runtime_running) {
+        _ = syscall.write("NEBULA-SERVICE: runtime service not running after restart\n") catch {};
+    }
     const stopped = stopServices(supervisor, backend, status);
-    if (!stopped) _ = syscall.write("NEBULA-SERVICE: graceful shutdown failed\n") catch {};
+    if (!stopped) {
+        _ = syscall.write("NEBULA-SERVICE: graceful shutdown failed\n") catch {};
+    }
     if (!passed or !stopped) return false;
 
     _ = syscall.write("NEBULA-SERVICE: manifest and capability delegation PASS\n") catch {};
