@@ -4,7 +4,7 @@
 
 The kernel exposes ABI version 1 and fixed syscall numbers for yield, sleep, exit, ticks, UART write, process spawn/wait, bounded IPC, PID query, bounded user mapping, block sector read/write and file open/read/write/seek/close/directory-read (syscalls 16–21). Additive ABI v1 operations include capability enumeration/inspection/close/transfer (22–25), DHCP/network lease query (26), input event read (27), Ethernet frame send/receive (28/29), full-width parent-PID query (30), GPU compositor frame submission (31), typed device-capability class query (32), owner-local capability duplication (33) and direct-child termination (34). Architecture-specific entry paths use the established AArch64 SVC and ARMv7 SVC conventions.
 
-Syscall 6 retains the trusted kernel-resident user-text path for built-in selftests; other supported entries must resolve inside an executable segment of the embedded init ELF before the kernel loads a private child image. Parent/child wait and receive block and resume through the saved architecture trap frame by default. Bit 0 of argument 1 to SYS_WAIT (7) or SYS_RECV (9) requests a nonblocking poll; zero preserves the existing blocking behavior. IPC remains bounded and restricted to related processes.
+Syscall 6 retains the trusted kernel-resident user-text path for built-in selftests; other supported entries must resolve inside an executable segment of the embedded init ELF before the kernel loads a private child image. Parent/child wait and receive block and resume through the saved architecture trap frame by default. SYS_WAIT_NONBLOCK (35) and SYS_RECV_NONBLOCK (36) are separate nonblocking polling operations. The original SYS_WAIT (7) and SYS_RECV (9) retain their original blocking behavior and argument semantics. IPC remains bounded and restricted to related processes.
 
 ## User-memory enforcement
 
@@ -21,7 +21,7 @@ The kernel exposes a bounded capability syscall family for enumeration, inspecti
 - ABI v1 is a narrow service surface, not a complete process/thread/time/memory/device API.
 - Userspace cannot mint arbitrary handles or create unrestricted channels; grants remain kernel-controlled.
 - IPC has bounded queues and parent/child endpoints; cancellation and broader message-passing policy remain incomplete.
-- Nonblocking wait/receive are polling interfaces; they do not provide event multiplexing or a general asynchronous I/O reactor.
+- Nonblocking wait/receive are separate polling syscalls; they do not provide event multiplexing or a general asynchronous I/O reactor.
 - The network lease query returns a fixed-layout structure; broader ABI structure-size negotiation and comprehensive conformance coverage remain outstanding.
 
 ## Validation
