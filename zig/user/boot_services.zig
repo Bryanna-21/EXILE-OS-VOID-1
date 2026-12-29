@@ -516,6 +516,7 @@ fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supe
 
 /// Start the process-isolated service graph. In production the supervisor and
 /// daemons remain resident; the CI image uses a bounded exercise and clean shutdown.
+// Avoid partial child trees on kernel-only profiles without the full device grant set.
 fn requiredServiceDevicesAvailable() bool {
     const network = findDeviceCapability(
         abi.DEVICE_CLASS_NETWORK,
