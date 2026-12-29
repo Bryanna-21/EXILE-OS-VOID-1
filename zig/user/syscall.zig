@@ -106,7 +106,7 @@ pub fn wait(pid: u64) abi.Error!?u64 {
 
 /// Poll a direct child without blocking; null means the child is still running.
 pub fn waitNonblocking(pid: u64) abi.Error!?u64 {
-    const result = try abi.decode(invoke(abi.SYS_WAIT, pid, 1));
+    const result = try abi.decode(invoke(abi.SYS_WAIT_NONBLOCK, pid, 0));
     return if (result == 0) null else result;
 }
 
@@ -236,7 +236,7 @@ pub fn receive(message: *abi.IpcMessage) abi.Error!?usize {
 
 /// Poll the direct-child IPC queue without blocking the calling service.
 pub fn receiveNonblocking(message: *abi.IpcMessage) abi.Error!?usize {
-    const result = try abi.decode(invoke(abi.SYS_RECV, @intCast(@intFromPtr(message)), 1));
+    const result = try abi.decode(invoke(abi.SYS_RECV_NONBLOCK, @intCast(@intFromPtr(message)), 0));
     return if (result == 0) null else @as(usize, @intCast(result));
 }
 
