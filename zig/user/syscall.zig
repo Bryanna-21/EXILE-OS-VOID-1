@@ -186,6 +186,11 @@ pub fn capabilityDeviceClass(handle: u64) abi.Error!u32 {
     return @intCast(try abi.decode(invoke(abi.SYS_CAP_DEVICE_CLASS, handle, 0)));
 }
 
+/// Duplicate a transferable capability while retaining the caller's original grant.
+pub fn capabilityDuplicate(handle: u64, rights: u32) abi.Error!u64 {
+    return try abi.decode(invoke(abi.SYS_CAP_DUPLICATE, handle, rights));
+}
+
 pub fn capabilityClose(handle: u64) abi.Error!void {
     _ = try abi.decode(invoke(abi.SYS_CAP_CLOSE, handle, 0));
 }
