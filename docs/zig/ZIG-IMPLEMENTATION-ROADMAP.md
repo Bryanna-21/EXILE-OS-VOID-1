@@ -1,40 +1,20 @@
-# Zig OS implementation roadmap
+# Zig OS Implementation Roadmap
 
-This roadmap is gated by actual kernel capabilities and executable validation.
-A source directory or successful cross-link alone is not evidence that a
-service runs on the device.
+This roadmap records current integration state, not just source-file presence. A host-tested module or successful cross-link is not evidence of a persistent service running on a device.
 
-| Milestone | Scope | Gate / dependency |
+| Milestone | Current state | Remaining gate |
 |---|---|---|
-| U1 | Zig userspace startup, syscall wrappers, bounded runtime arena, cross-architecture ELF build | Existing SVC ABI; ELF remains unloadable until kernel loader exists |
-| U2 | Init and service management | Service orchestration core is implemented; process launch, wait/status, IPC and isolation require kernel support |
-| U3 | VFS, file descriptors, storage | Kernel VFS/block interfaces and real device discovery |
-| U4 | Device services and diagnostics | Device-tree handoff to userspace and driver ownership contract |
-| U5 | Framebuffer, renderer, compositor | Framebuffer/display driver and mapping API |
-| U6 | Input events and touch abstraction | Interrupt dispatch and input-device drivers |
-| U7 | Network interfaces, TCP/IP, DNS, sockets | DMA/network drivers and socket or packet interface |
-| U8 | Executable loader, application lifecycle and permissions | ELF loader, address spaces, capabilities and process creation |
-| U9 | Terminal, settings, file manager, monitor, launcher | Stable runtime, filesystem, graphics, input and service APIs |
-| U10 | Integrated system image and end-to-end validation | All prior gates; QEMU and hardware-specific evidence kept distinct |
+| U1 — Userspace ABI/runtime | Implemented; Zig init ELF is loaded and executed by the Rust kernel on AArch64/ARMv7-A | Broader ABI conformance and runtime stress |
+| U2 — Init/service manager | Bounded service manager and kernel-backed supervisor path; three short-lived workers are QEMU-qualified | Persistent production daemons, manifests and sustained restart policy |
+| U3 — Storage/VFS | Rust kernel mounts NebulaFS v1/FAT32 and exposes file syscalls; Zig storage/VFS modules provide additional abstractions | Crash consistency, flush semantics and full Zig app integration |
+| U4 — Hardware services | Zig device/service metadata registries; Rust kernel owns actual QEMU device discovery/drivers | Generic userspace device/resource API and physical drivers |
+| U5 — Graphics | Software compositor connected to VirtIO-GPU 2D scanout through ABI v1 syscall 31 | Persistent window server, acceleration and physical display |
+| U6 — Input | QEMU VirtIO keyboard/pointer event delivery through ABI v1 syscall 27; bounded per-device recovery on PR #90 branch | Deterministic input fault injection, complete input stack and physical devices |
+| U7 — Networking | DHCP, raw Ethernet/ARP and one DNS-over-UDP QEMU transaction; bounded Zig UDP endpoint table | TCP, concurrent sockets, DHCP renewal, Wi-Fi and physical NICs |
+| U8 — Application runtime | Manifest/package validation and in-memory registry | General app installer, arbitrary executable loading and process launch backend |
+| U9 — System applications | Launcher/settings/file-manager/terminal/monitor/network-manager foundations | Wire apps to live APIs and persistent graphical environment |
+| U10 — System image | NBI v1 deterministic bundle packaging and integrity verification | Boot-time NBI loading and mounted initramfs/rootfs |
 
-## U1 status
+## Qualification policy
 
-Merged U1 mirrors the existing kernel syscall ABI without inventing calls;
-Zig SVC wrappers target AArch64 and ARMv7-A; the runtime has a bounded arena
-over caller-owned memory; and a minimal freestanding ELF can be cross-linked.
-Host tests cover ABI constants and arena behavior.
-
-The current kernel cannot load that ELF or create a user process. U1 validates
-the user binary and ABI boundary but does not claim runtime execution.
-
-## U2 status
-
-The U2 service-orchestration core is implemented in
-zig/user/service_manager.zig. It provides bounded service registration,
-dependency ordering, lifecycle transitions and restart policy decisions,
-with host-side tests.
-
-U2 is not complete: the kernel does not yet expose userspace process creation,
-executable loading, wait/status retrieval or IPC. The service manager therefore
-does not claim to launch or supervise independent processes. Those operations
-must be integrated only after the kernel ABI and backing implementations exist.
+The Rust kernel remains authoritative; Zig remains userspace and service infrastructure. Keep AArch64 primary and ARMv7-A compatibility. SMP stays disabled. QEMU evidence does not establish physical-device support. A queued, pending, cancelled or stale workflow is not a pass.
