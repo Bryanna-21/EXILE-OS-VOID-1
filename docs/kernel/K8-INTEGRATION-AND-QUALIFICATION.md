@@ -109,3 +109,8 @@ Validated K8 code commit: `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`.
 | Zig userspace U1 | `52133139137` | Passed: both architectures, U1–U10 host checks, ABI validation and ELF inspection |
 
 The QEMU workflow artifact is `nebula-mobile-arm-qemu-52133139131`; it contains the retained test volumes and per-boot serial logs and expires after 14 days.
+
+
+## Bounded VirtIO GPU command-timeout recovery
+
+The GPU driver now retains its validated MMIO window and kernel-owned framebuffer identity so a command timeout can enter the shared generation-safe recovery controller. Recovery makes the scanout unavailable, performs the checked VirtIO-MMIO status-zero reset, and revokes queue/control/framebuffer DMA grants only after reset acknowledgement. It then rebuilds the control queue, re-creates the 2D resource, reattaches the backing store, restores scanout and validates transfer/flush before returning the device to Active. The ambiguous timed-out presentation is never replayed; the syscall returns failure, and a later independent frame may be submitted after recovery. Reset or rebuild failure leaves the device unavailable. The path is wired for the single boot-discovered QEMU VirtIO GPU. Deterministic GPU command-timeout injection and forced QEMU recovery qualification remain outstanding.
