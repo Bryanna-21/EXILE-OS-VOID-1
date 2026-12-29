@@ -18,7 +18,7 @@ The supported boot contract remains:
 
 ## Resident service graph
 
-The designated odd-PID init process registers and starts four direct-child services from the validated init ELF. The graph is fixed-capacity and topologically ordered.
+The designated odd-PID init process first preflights transferable network READ/WRITE, input READ and GPU WRITE grants. It starts no workers unless all three device classes are available; kernel-only acceptance profiles without VirtIO devices skip the graph cleanly rather than partially launching children. When the grants are present, init registers and starts four direct-child services from the validated init ELF. The graph is fixed-capacity and topologically ordered.
 
 | Service | Dependency | Device authority | Work performed |
 |---|---|---|---|
@@ -41,7 +41,7 @@ Device authority is never inherited implicitly. The kernel grants initial capabi
 | `SYS_RECV` | 9 | Existing blocking receive, unchanged |
 | `SYS_WAIT_NONBLOCK` | 35 | Poll child status without blocking |
 | `SYS_RECV_NONBLOCK` | 36 | Poll the caller's IPC queue without blocking |
-| `SYS_WAIT` | 7 | Argument bit 0 selects nonblocking child-status polling; zero preserves blocking wait/reap |
+| `SYS_WAIT` | 7 | Existing blocking wait/reap, unchanged |
 | `SYS_CAP_DEVICE_CLASS` | 32 | Return a public device class for a caller-owned device capability without exposing its kernel object ID |
 | `SYS_CAP_DUPLICATE` | 33 | Duplicate a transferable handle while retaining the parent's original authority |
 | `SYS_TERMINATE_CHILD` | 34 | Let a parent terminate only its own live direct child after a watchdog deadline |
