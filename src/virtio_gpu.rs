@@ -51,6 +51,10 @@ const FORMAT_B8G8R8X8_UNORM: u32 = 2;
 const RESOURCE_ID: u32 = 1;
 const POLL_LIMIT: usize = 50_000_000;
 
+/// Enabled only when the kernel is explicitly built for GPU recovery qualification.
+pub const GPU_TIMEOUT_TEST_ENABLED: bool =
+    matches!(option_env!("NEBULA_GPU_TIMEOUT_TEST"), Some("1"));
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuError {
     BadTransport,
@@ -217,6 +221,8 @@ static mut LAST_USED: u16 = 0;
 static mut FRAMEBUFFER_ADDRESS: usize = 0;
 static mut DISPLAY_WIDTH: usize = 0;
 static mut DISPLAY_HEIGHT: usize = 0;
+static mut GPU_TIMEOUT_INJECTION_ARMED: bool = false;
+static mut GPU_TIMEOUT_INJECTION_FIRED: bool = false;
 
 #[inline]
 fn mmio_read(base: usize, offset: usize) -> u32 {
@@ -347,6 +353,18 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
         );
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
+        // Simulate a lost completion only after the command has been published and
+        // notified. Recovery must treat the operation as ambiguous and never replay it.
+        if GPU_TIMEOUT_TEST_ENABLED
+            && request.len() >= core::mem::size_of::<u32>()
+            && u32::from_ne_bytes([request[0], request[1], request[2], request[3]])
+                == CMD_TRANSFER_TO_HOST_2D
+            && GPU_TIMEOUT_INJECTION_ARMED
+        {
+            GPU_TIMEOUT_INJECTION_ARMED = false;
+            GPU_TIMEOUT_INJECTION_FIRED = true;
+            return Err(GpuError::CommandTimeout);
+        }
         for _ in 0..POLL_LIMIT {
             fence(Ordering::SeqCst);
             let used = read_volatile(addr_of!((*queue).used.index));
@@ -620,6 +638,21 @@ pub fn initialize(
         DISPLAY_HEIGHT = height as usize;
     }
     Ok((width, height))
+}
+
+/// Arm a one-shot post-notify lost-completion injection in qualification builds only.
+pub fn arm_timeout_injection() {
+    if GPU_TIMEOUT_TEST_ENABLED {
+        unsafe {
+            GPU_TIMEOUT_INJECTION_ARMED = true;
+            GPU_TIMEOUT_INJECTION_FIRED = false;
+        }
+    }
+}
+
+/// Whether the one-shot post-notify completion loss was actually injected.
+pub fn timeout_injection_fired() -> bool {
+    unsafe { GPU_TIMEOUT_INJECTION_FIRED }
 }
 
 /// Quiesce the GPU before revoking queue, control and framebuffer DMA grants.
