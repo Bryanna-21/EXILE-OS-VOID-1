@@ -73,6 +73,12 @@ pub const SYS_INPUT_READ: u64 = 27;
 pub const SYS_NET_SEND: u64 = 28;
 pub const SYS_NET_RECV: u64 = 29;
 pub const SYS_GPU_PRESENT: u64 = 31;
+pub const SYS_CAP_DEVICE_CLASS: u64 = 32;
+
+const DEVICE_CLASS_BLOCK: u64 = 1;
+const DEVICE_CLASS_NETWORK: u64 = 2;
+const DEVICE_CLASS_INPUT: u64 = 3;
+const DEVICE_CLASS_GPU: u64 = 4;
 const MAX_NETWORK_FRAME_BYTES: usize = crate::virtio_net::MAX_FRAME_BYTES;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
@@ -3883,6 +3889,7 @@ fn send_message(sender_slot: usize, destination_pid: u64, payload: &[u8]) -> boo
 fn receive_message_or_block(
     slot: usize,
     frame: *mut Frame,
+    block_if_empty: bool,
 ) -> Result<Option<nebula_core::ipc::Message>, ()> {
     locked(|| unsafe {
         let receiver_pid = PROCESS_IDS[slot];
@@ -3900,6 +3907,9 @@ fn receive_message_or_block(
         }
         if let Some(message) = IPC_QUEUES[slot].dequeue() {
             return Ok(Some(message));
+        }
+        if !block_if_empty {
+            return Ok(None);
         }
         let key = sched().thread_key(slot).ok_or(())?;
         IPC_WAITERS[slot].enqueue(key).map_err(|_| ())?;
@@ -4036,6 +4046,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let parent = sched().current;
         let (result, blocked) = locked(|| unsafe {
             match wait_child_locked(parent, a0) {
+                Some(0) if (a1 & 1) != 0 => (Some(0), false),
                 Some(0) => {
                     let Some(key) = sched().thread_key(parent) else {
                         return (None, false);
@@ -4658,6 +4669,28 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         );
         return f;
     }
+    if n == SYS_CAP_DEVICE_CLASS {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let owner = process_id(sched().current);
+        let class = locked(|| {
+            let entry = handle_table().lookup(owner, a0).ok()?;
+            if entry.object_type != ObjectType::Device {
+                return None;
+            }
+            match entry.object_id {
+                BLOCK_DEVICE_OBJECT_ID => Some(DEVICE_CLASS_BLOCK),
+                NETWORK_DEVICE_OBJECT_ID => Some(DEVICE_CLASS_NETWORK),
+                INPUT_DEVICE_OBJECT_ID => Some(DEVICE_CLASS_INPUT),
+                GPU_DEVICE_OBJECT_ID => Some(DEVICE_CLASS_GPU),
+                _ => None,
+            }
+        });
+        fr.set_ret(class.unwrap_or(ERR));
+        return f;
+    }
     if n == SYS_CAP_INFO {
         if !from_user {
             fr.set_ret(ERR);
@@ -4837,7 +4870,8 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         }
-        match receive_message_or_block(slot, f) {
+        let block_if_empty = (a1 & 1) == 0;
+        match receive_message_or_block(slot, f, block_if_empty) {
             Ok(Some(message)) => {
                 let mut user_message = UserIpcMessage {
                     len: message.len as u32,
@@ -4857,7 +4891,8 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                     ERR
                 });
             }
-            Ok(None) => return reschedule(f),
+            Ok(None) if block_if_empty => return reschedule(f),
+            Ok(None) => fr.set_ret(0),
             Err(()) => fr.set_ret(ERR),
         }
         return f;
