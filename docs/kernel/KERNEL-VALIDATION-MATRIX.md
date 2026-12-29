@@ -54,3 +54,6 @@ Validated K8 code commit: `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`.
 The K8 QEMU acceptance matrix passed **15/15 configurations** on code commit `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`; every case reached `SELFTEST: PASS` with no `[FAIL]`, `FATAL` or `PANIC` marker. The subsequent input-delivery milestone adds a separate explicit Zig userspace marker for a QEMU-injected KEY_A event; its final CI evidence is recorded in the pull request. Coverage includes AArch64 and ARMv7-A, multiple CPU models, 64/65-MiB and 65,540-KiB partial-memory cases, 1-GiB and 2-GiB RAM, and multi-vCPU/virtualization configurations. Default boots on both architectures also passed the 16-cycle parent/child IPC lifecycle and frame-reclamation regression.
 
 A queued, pending, cancelled or in-progress workflow is not a pass. GICv3, SMP execution and physical-device support are not implied by these QEMU results.
+
+
+| VirtIO GPU timeout recovery | AArch64/ARMv7-A QEMU virt | Command timeout enters generation-safe recovery; reset precedes DMA revocation; queue/resource/scanout rebuilt; ambiguous frame is not replayed | Wired; deterministic timeout injection and QEMU fault qualification pending |
