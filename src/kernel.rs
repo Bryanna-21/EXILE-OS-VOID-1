@@ -187,7 +187,12 @@ static mut ACTIVE_SPACE: usize = 0;
 static mut GIC: Option<Gic> = None;
 static mut IRQ_TABLE: InterruptTable = InterruptTable::new();
 static mut NETWORK_RECOVERY: RecoveryController<1> = RecoveryController::new();
+static mut BLOCK_RECOVERY: RecoveryController<1> = RecoveryController::new();
 const NETWORK_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
+    slot: 0,
+    generation: 1,
+};
+const BLOCK_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
     slot: 0,
     generation: 1,
 };
@@ -393,6 +398,11 @@ fn network_recovery() -> &'static mut RecoveryController<1> {
     unsafe { &mut *(&raw mut NETWORK_RECOVERY) }
 }
 
+fn block_recovery() -> &'static mut RecoveryController<1> {
+    // SAFETY: all controller transitions are serialized by the kernel lock.
+    unsafe { &mut *(&raw mut BLOCK_RECOVERY) }
+}
+
 fn irq_table() -> &'static mut InterruptTable {
     // SAFETY: registration is IRQ-serialized; dispatch runs with IRQs masked.
     unsafe { &mut *(&raw mut IRQ_TABLE) }
@@ -533,6 +543,46 @@ fn recover_network_after_timeout() -> bool {
         let now = monotonic_ns();
         let state =
             locked(|| network_recovery().finish_reset(NETWORK_RECOVERY_KEY, reset.is_ok(), now, 0));
+        match state {
+            Ok(RecoveryState::Active) => return true,
+            Ok(RecoveryState::ResetPending) => continue,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Recover the single boot-discovered VirtIO block device after a request timeout.
+/// The request is never replayed: a timed-out write may already have reached media.
+fn recover_block_after_timeout() -> bool {
+    let now = monotonic_ns();
+    let started =
+        locked(|| block_recovery().begin_fault(BLOCK_RECOVERY_KEY, FaultClass::Timeout, now, 0));
+    if started != Ok(RecoveryState::Quiescing) {
+        return false;
+    }
+
+    // A completion timeout leaves the request outcome ambiguous. Reset first,
+    // then rebuild the queue; never issue the original read or write again.
+    for attempt in 0..2 {
+        let quiesce = locked(crate::virtio_blk::quiesce_for_recovery);
+        if quiesce.is_err() {
+            let _ = locked(|| block_recovery().fail(BLOCK_RECOVERY_KEY));
+            return false;
+        }
+        if attempt == 0 && locked(|| block_recovery().mark_quiesced(BLOCK_RECOVERY_KEY)).is_err() {
+            let _ = locked(|| block_recovery().fail(BLOCK_RECOVERY_KEY));
+            return false;
+        }
+        let now = monotonic_ns();
+        if locked(|| block_recovery().begin_reset(BLOCK_RECOVERY_KEY, now)).is_err() {
+            let _ = locked(|| block_recovery().fail(BLOCK_RECOVERY_KEY));
+            return false;
+        }
+        let reset = locked(crate::virtio_blk::reinitialize_after_recovery);
+        let now = monotonic_ns();
+        let state =
+            locked(|| block_recovery().finish_reset(BLOCK_RECOVERY_KEY, reset.is_ok(), now, 0));
         match state {
             Ok(RecoveryState::Active) => return true,
             Ok(RecoveryState::ResetPending) => continue,
@@ -1374,6 +1424,10 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                     != Ok(DeviceState::Active)
                             {
                                 fatal("VirtIO block driver activation transition failed");
+                            }
+                            if locked(|| block_recovery().register(BLOCK_RECOVERY_KEY, 2)).is_err()
+                            {
+                                fatal("VirtIO block recovery registration failed");
                             }
                             kprintln!(
                                 "driver: {} active; MMIO {:#x}+{:#x}, IRQ {:?}, capacity {} sectors",
@@ -3859,6 +3913,13 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         let mut sector = [0u8; 512];
         let read = locked(|| crate::virtio_blk::read_sector(a0, &mut sector));
+        if matches!(read, Err(crate::virtio_blk::BlockError::Timeout)) {
+            if recover_block_after_timeout() {
+                kprintln!("virtio-blk: read timeout recovery PASS; request not replayed");
+            } else {
+                kprintln!("virtio-blk: read timeout recovery FAILED; device unavailable");
+            }
+        }
         if read.is_ok() {
             kprintln!("syscall: block-read completed");
             fr.set_ret(if copy_to_user(slot, a1, &sector, &writable) {
@@ -3895,6 +3956,13 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let written = locked(|| crate::virtio_blk::write_sector(a0, &sector));
+        if matches!(written, Err(crate::virtio_blk::BlockError::Timeout)) {
+            if recover_block_after_timeout() {
+                kprintln!("virtio-blk: write timeout recovery PASS; uncertain write not replayed");
+            } else {
+                kprintln!("virtio-blk: write timeout recovery FAILED; device unavailable");
+            }
+        }
         fr.set_ret(if written.is_ok() { sector_bytes } else { ERR });
         return f;
     }
