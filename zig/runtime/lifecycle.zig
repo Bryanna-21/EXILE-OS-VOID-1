@@ -6,7 +6,7 @@ pub const ProcessHandle = u32;
 pub const LaunchFn = *const fn (context: *anyopaque, manifest: *const manifest_mod.Manifest) anyerror!ProcessHandle;
 pub const StopFn = *const fn (context: *anyopaque, process: ProcessHandle) anyerror!void;
 pub const Backend = struct { context: *anyopaque, launch_fn: LaunchFn, stop_fn: StopFn };
-const Entry = struct { id: []const u8, manifest: manifest_mod.Manifest, state: State = .registered, process: ?ProcessHandle = null, restarts: u8 = 0 };
+const Entry = struct { manifest: manifest_mod.Manifest, state: State = .registered, process: ?ProcessHandle = null, restarts: u8 = 0 };
 pub const Manager = struct {
     entries: [max_running]Entry = undefined,
     count: usize = 0,
@@ -15,10 +15,10 @@ pub const Manager = struct {
         self.backend = backend;
     }
     pub fn register(self: *Manager, manifest: manifest_mod.Manifest) Error!u8 {
-        for (self.entries[0..self.count]) |entry| if (@import("std").mem.eql(u8, entry.id, manifest.idSlice())) return error.DuplicateApp;
+        for (self.entries[0..self.count]) |entry| if (@import("std").mem.eql(u8, entry.manifest.idSlice(), manifest.idSlice())) return error.DuplicateApp;
         if (self.count == max_running) return error.CapacityExceeded;
         const id: u8 = @intCast(self.count);
-        self.entries[self.count] = .{ .id = manifest.idSlice(), .manifest = manifest };
+        self.entries[self.count] = .{ .manifest = manifest };
         self.count += 1;
         return id;
     }
