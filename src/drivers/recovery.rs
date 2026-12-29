@@ -336,5 +336,31 @@ mod tests {
             Ok(RecoveryState::Failed)
         );
         assert_eq!(recovery.attempts(DEVICE), Ok(0));
+    } 
+    #[test]
+    fn failure_of_one_device_does_not_change_another_device_slot() {
+        let mut recovery = RecoveryController::<2>::new();
+        let keyboard = DeviceKey { slot: 0, generation: 1 };
+        let pointer = DeviceKey { slot: 1, generation: 1 };
+        recovery.register(keyboard, 2).unwrap();
+        recovery.register(pointer, 2).unwrap();
+
+        recovery
+            .begin_fault(keyboard, FaultClass::Transient, 0, 0)
+            .unwrap();
+        assert_eq!(recovery.fail(keyboard), Ok(RecoveryState::Failed));
+        assert_eq!(recovery.state(pointer), Ok(RecoveryState::Active));
+
+        recovery
+            .begin_fault(pointer, FaultClass::Timeout, 1, 0)
+            .unwrap();
+        recovery.mark_quiesced(pointer).unwrap();
+        recovery.begin_reset(pointer, 1).unwrap();
+        assert_eq!(
+            recovery.finish_reset(pointer, true, 2, 0),
+            Ok(RecoveryState::Active)
+        );
+        assert_eq!(recovery.state(keyboard), Ok(RecoveryState::Failed));
     }
+
 }
