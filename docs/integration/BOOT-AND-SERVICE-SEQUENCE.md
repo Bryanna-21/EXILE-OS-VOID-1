@@ -1,9 +1,53 @@
-# K8 — Boot and Service Sequence
+# K8 — Boot and Resident Service Sequence
 
-The Zig boot plan retains the intended dependency sequence: kernel handoff, userspace init, service manager, device services, storage/graphics/input/network, application runtime, system UI and initial applications.
+## Boot ownership
 
-The Rust boot path starts the embedded Zig init ELF. During QEMU qualification, the designated odd-PID init instance uses the Zig supervisor and ABI v1 to launch three child lifecycle workers sequentially from private copies of the validated embedded ELF. The workers exchange bounded start/readiness/stop messages over kernel-created parent/child IPC channels; init waits for and reaps each child before starting the next. AArch64 and ARMv7-A runs require the supervised-services PASS marker.
+The Rust kernel remains the authoritative boot and process-control layer. It validates FDT and memory/device handoff, initializes the scheduler and supported VirtIO devices, mounts an existing validated filesystem when present, and loads the embedded Zig init ELF into user mode. The kernel does not delegate MMIO, DMA or framebuffer mappings to userspace.
 
-The Zig compositor is connected to kernel-owned VirtIO-GPU scanout through ABI v1 syscall 31. The QEMU input path delivers an injected KEY_A event through syscall 27. Network and block timeout recovery are wired; GPU timeout recovery has deterministic QEMU fault-injection coverage; this continuation adds bounded independent input-device queue-fault recovery.
+The designated odd-PID init process is the service supervisor. The even-PID init instance performs its independent bounded boot/file checks and exits; it does not consume input events. This leaves the input broker as the single userspace consumer of keyboard/pointer events.
 
-The workers are short-lived qualification processes, not persistent production daemons. Deterministic network/block/input recovery fault injection, complete input handling, long-lived service policy, physical-device support and production display/window-server integration remain open. No production-ready service, display or recovery claim is made.
+## Service dependency graph
+
+| Order | Service | Dependency | Delegated authority |
+|---:|---|---|---|
+| 1 | Runtime registry | None | None |
+| 2 | Network | Runtime | Network READ/WRITE |
+| 3 | Input broker | Runtime | Input READ |
+| 4 | System UI | Runtime and input broker | GPU WRITE |
+
+The fixed manifest is topologically ordered. Each child is launched from the validated embedded init ELF, receives a kernel-created parent/child IPC channel, receives only its declared device authority, and completes a readiness handshake before the next dependent service starts.
+
+## Startup and steady state
+
+1. Init runs its existing block, network, DNS, graphics and filesystem checks before transferring device authority.
+2. The supervisor registers the four service descriptors and validates their dependencies.
+3. Init enumerates its own capabilities, obtains a public device-class value, duplicates a transferable handle and transfers a rights-attenuated copy to the target direct child. The parent's original handle remains available for restart.
+4. Runtime validates and registers the built-in application manifests. Network validates the DHCP configuration and probes the gateway. Input broker registers keyboard/pointer devices and begins polling. System UI renders and presents an initial scanout frame.
+5. Each service emits readiness and then periodic heartbeats. The supervisor polls IPC and child status without blocking on one worker.
+6. The input broker queues a validated key event and sends it to the supervisor. The supervisor forwards the event to system UI, which updates its next GPU frame.
+
+## Failure and shutdown
+
+Abnormal exit and missed-heartbeat deadlines are separate failure modes. The supervisor polls for exit, and it can terminate only a live direct child it owns. It then waits/reaps through the ordinary kernel lifecycle path, applies the bounded restart budget and delegates a fresh duplicate of the required device capability.
+
+Shutdown proceeds in reverse dependency order: system UI, input broker, network, runtime. Each worker acknowledges stop and is waited/reaped. The parent does not report a clean shutdown until every started service has been handled through this path.
+
+## Production and QEMU modes
+
+Production builds keep the service graph resident. The CI image is built with `NEBULA_SERVICE_TEST=1`; the same worker loops run for a bounded interval, exercise abnormal-exit restart and hung-worker watchdog recovery, verify real KEY_A delivery and GPU scanout, then stop and reap every worker so QEMU can exit.
+
+Use:
+
+```bash
+NEBULA_SERVICE_TEST=1 ./build.sh all
+./run.sh aarch64
+./run.sh armv7
+```
+
+Omit `NEBULA_SERVICE_TEST` for a production-resident image. The finite QEMU harness is not expected to terminate a production-resident service graph by itself.
+
+## Evidence and limitations
+
+AArch64 and ARMv7-A QEMU runs require service manifest/capability delegation, heartbeat, crash restart, hung-worker watchdog restart, graceful shutdown, input-broker KEY_A and system-UI scanout markers. The broader workflow also checks GPU/network/block/input recovery, filesystem persistence and the 15-configuration acceptance matrix.
+
+The runtime registry does not yet load arbitrary installed executables. The UI is a resident scanout service, not a complete desktop/window manager. The network service does not imply TCP or DHCP renewal. QEMU evidence does not establish physical-board support, SMP or IOMMU isolation.
