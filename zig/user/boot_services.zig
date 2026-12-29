@@ -135,7 +135,7 @@ fn waitForReady(
     return status.ready[id];
 }
 
-fn findDeviceCapability(device_class: u32) ?u64 {
+fn findDeviceCapability(device_class: u32, required_rights: u16) ?u64 {
     var cursor: usize = 0;
     while (true) {
         var capability: abi.CapabilityInfo = undefined;
@@ -145,15 +145,15 @@ fn findDeviceCapability(device_class: u32) ?u64 {
         cursor = next_cursor;
         if (capability.object_type != abi.CAP_OBJECT_DEVICE) continue;
         const class = syscall.capabilityDeviceClass(capability.handle) catch continue;
-        if (class == device_class) return capability.handle;
+        if (class == device_class and capability.rights & required_rights == required_rights) return capability.handle;
     }
 }
 
 fn delegateDeviceCapability(id: supervisor_mod.Id, pid: u64) bool {
     const descriptor = service_manifest.descriptor(@enumFromInt(id));
     const device_class = descriptor.device_class orelse return true;
-    const original = findDeviceCapability(device_class) orelse return false;
     const retained_rights = descriptor.device_rights | abi.CAP_RIGHT_TRANSFER;
+    const original = findDeviceCapability(device_class, retained_rights) orelse return false;
     const duplicate = syscall.capabilityDuplicate(original, retained_rights) catch return false;
     const transfer = abi.CapabilityTransfer{
         .target_pid = pid,
@@ -515,8 +515,27 @@ fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supe
 
 /// Start the process-isolated service graph. In production the supervisor and
 /// daemons remain resident; the CI image uses a bounded exercise and clean shutdown.
+fn requiredServiceDevicesAvailable() bool {
+    return findDeviceCapability(
+        abi.DEVICE_CLASS_NETWORK,
+        abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
+    ) != null and
+        findDeviceCapability(
+            abi.DEVICE_CLASS_INPUT,
+            abi.CAP_RIGHT_READ | abi.CAP_RIGHT_TRANSFER,
+        ) != null and
+        findDeviceCapability(
+            abi.DEVICE_CLASS_GPU,
+            abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
+        ) != null;
+}
+
 pub fn run() ?bool {
     if ((syscall.currentPid() & 1) == 0) return null;
+    // Kernel-only acceptance profiles intentionally boot without VirtIO devices.
+    // Do not partially start services or retain children when the required device
+    // capabilities are absent; those profiles still exercise the kernel selftests.
+    if (!requiredServiceDevicesAvailable()) return null;
 
     var supervisor = supervisor_mod.Supervisor{};
     if (!registerServices(&supervisor)) return false;
