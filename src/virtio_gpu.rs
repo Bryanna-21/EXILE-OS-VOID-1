@@ -211,6 +211,8 @@ static mut DMA_QUEUE: Option<DmaMapping> = None;
 static mut DMA_CONTROL: Option<DmaMapping> = None;
 static mut DMA_FRAMEBUFFER: Option<DmaMapping> = None;
 static mut DEVICE_BASE: usize = 0;
+static mut DEVICE_MMIO_BASE: usize = 0;
+static mut DEVICE_WINDOW_SIZE: u64 = 0;
 static mut LAST_USED: u16 = 0;
 static mut FRAMEBUFFER_ADDRESS: usize = 0;
 static mut DISPLAY_WIDTH: usize = 0;
@@ -414,6 +416,11 @@ pub fn initialize(
     if mmio_read(base, REG_VERSION) != 1 {
         return Err(GpuError::UnsupportedVersion);
     }
+    unsafe {
+        DEVICE_MMIO_BASE = base;
+        DEVICE_WINDOW_SIZE = window_size;
+        FRAMEBUFFER_ADDRESS = framebuffer;
+    }
     // SAFETY: the queue, control buffer and framebuffer are static identity-mapped kernel RAM.
     unsafe {
         crate::virtio::reset_transport(base as u64, window_size, 16)
@@ -613,6 +620,42 @@ pub fn initialize(
         DISPLAY_HEIGHT = height as usize;
     }
     Ok((width, height))
+}
+
+/// Quiesce the GPU before revoking queue, control and framebuffer DMA grants.
+/// If reset is not acknowledged, mappings remain intact and the device stays offline.
+pub fn quiesce_for_recovery() -> Result<(), GpuError> {
+    let (base, size) = unsafe { (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE) };
+    if base == 0 || size == 0 {
+        return Err(GpuError::BadTransport);
+    }
+    unsafe {
+        DEVICE_BASE = 0;
+        DISPLAY_WIDTH = 0;
+        DISPLAY_HEIGHT = 0;
+    }
+    crate::virtio::reset_transport(base as u64, size, GPU_DEVICE_ID)
+        .map_err(|_| GpuError::BadTransport)?;
+    unsafe {
+        let domain = addr_of_mut!(DMA_DOMAIN);
+        (*domain).revoke_device(GPU_DEVICE_ID);
+        DMA_QUEUE = None;
+        DMA_CONTROL = None;
+        DMA_FRAMEBUFFER = None;
+    }
+    Ok(())
+}
+
+/// Recreate the 2D resource and scanout after the recovery controller has
+/// observed a successful reset. The old frame is not automatically replayed.
+pub fn reinitialize_after_recovery() -> Result<(), GpuError> {
+    let (base, size, framebuffer) = unsafe {
+        (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE, FRAMEBUFFER_ADDRESS)
+    };
+    if base == 0 || size == 0 || framebuffer == 0 {
+        return Err(GpuError::BadTransport);
+    }
+    initialize(base as u64, size, framebuffer as u64).map(|_| ())
 }
 
 /// Whether a complete kernel-owned scanout resource is initialized and DMA-authorized.
