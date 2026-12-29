@@ -135,6 +135,7 @@ static mut WAIT_SYSCALL_FRAMES: [*mut Frame; MAX_THREADS] = [core::ptr::null_mut
 static USER_DATA_MAPPED: [AtomicBool; MAX_THREADS] =
     [const { AtomicBool::new(false) }; MAX_THREADS];
 static USER_STACK_ISOLATION_TESTED: AtomicBool = AtomicBool::new(false);
+static INPUT_TIMEOUT_TEST_DONE: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -676,6 +677,97 @@ fn gpu_timeout_recovery_self_test() {
     kprintln!("[ ok ] VirtIO GPU reset, DMA revocation and queue/resource/scanout rebuild");
     kprintln!(
         "virtio-gpu: injected post-notify timeout recovery PASS; ambiguous frame not replayed"
+    );
+}
+
+fn network_timeout_recovery_self_test() {
+    if !crate::virtio_net::NET_TIMEOUT_TEST_ENABLED {
+        return;
+    }
+    let Some(configuration) = locked(crate::virtio_net::configuration) else {
+        fatal("VirtIO network timeout qualification has no DHCP configuration");
+    };
+    // A private experimental EtherType avoids eliciting a response from the
+    // QEMU user network. The injected TX is intentionally never replayed.
+    let mut frame = [0u8; 60];
+    frame[..6].fill(0xff);
+    frame[6..12].copy_from_slice(&configuration.mac);
+    frame[12..14].copy_from_slice(&[0x88, 0xb5]);
+    frame[14..18].copy_from_slice(b"NEB1");
+
+    crate::virtio_net::arm_timeout_injection();
+    let timed_out = matches!(
+        locked(|| crate::virtio_net::send_frame(&frame)),
+        Err(crate::virtio_net::NetError::TxTimeout)
+    ) && locked(crate::virtio_net::timeout_injection_fired);
+    let recovered = timed_out && recover_network_after_timeout();
+    // This is a new independent frame, not a replay of the ambiguous TX.
+    frame[14..18].copy_from_slice(b"NEB2");
+    let usable = recovered && locked(|| crate::virtio_net::send_frame(&frame)).is_ok();
+    if !usable {
+        kprintln!("[FAIL] VirtIO network injected TX timeout recovery");
+        fatal("VirtIO network timeout fault-injection qualification failed");
+    }
+    kprintln!(
+        "virtio-net: injected post-notify TX timeout recovery PASS; uncertain frame not replayed"
+    );
+}
+
+fn block_timeout_recovery_self_test() {
+    if !crate::virtio_blk::BLOCK_TIMEOUT_TEST_ENABLED {
+        return;
+    }
+    let mut sector = [0xa5u8; 512];
+    crate::virtio_blk::arm_timeout_injection();
+    let timed_out = matches!(
+        locked(|| crate::virtio_blk::read_sector(0, &mut sector)),
+        Err(crate::virtio_blk::BlockError::Timeout)
+    ) && locked(crate::virtio_blk::timeout_injection_fired)
+        && sector.iter().all(|byte| *byte == 0xa5);
+    let recovered = timed_out && recover_block_after_timeout();
+    // A fresh read after queue reconstruction proves the device is usable;
+    // the ambiguous request itself is never reissued by the recovery path.
+    let usable = recovered && locked(|| crate::virtio_blk::read_sector(0, &mut sector)).is_ok();
+    if !usable {
+        kprintln!("[FAIL] VirtIO block injected read timeout recovery");
+        fatal("VirtIO block timeout fault-injection qualification failed");
+    }
+    kprintln!(
+        "virtio-blk: injected post-notify read timeout recovery PASS; original request not replayed"
+    );
+}
+
+fn input_timeout_recovery_self_test(event: &UserInputEvent) {
+    if !crate::virtio_input::INPUT_FAULT_TEST_ENABLED
+        || event.event_type != 1
+        || event.code != 30
+        || event.value != 1
+        || INPUT_TIMEOUT_TEST_DONE.swap(true, SeqCst)
+    {
+        return;
+    }
+    let device_id = event.device_id;
+    let armed = locked(|| crate::virtio_input::arm_fault_injection(device_id));
+    let polled = if armed {
+        locked(crate::virtio_input::poll_event)
+    } else {
+        Err(crate::virtio_input::InputError::BadTransport)
+    };
+    let fault = locked(crate::virtio_input::take_faulted_device);
+    let injected = armed
+        && matches!(polled, Ok(_))
+        && fault == Some((device_id, crate::virtio_input::InputError::InvalidCompletion))
+        && locked(|| crate::virtio_input::fault_injection_fired(device_id));
+    let recovered = injected && recover_input_after_fault(device_id);
+    let healthy = recovered
+        && matches!(locked(crate::virtio_input::poll_event), Ok(_))
+        && locked(crate::virtio_input::take_faulted_device).is_none();
+    if !healthy {
+        kprintln!("[FAIL] VirtIO input injected used-ring fault recovery");
+        fatal("VirtIO input fault-injection qualification failed");
+    }
+    kprintln!(
+        "virtio-input: injected malformed completion recovery PASS; events not fabricated or replayed"
     );
 }
 
@@ -1820,6 +1912,8 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     // Run the deterministic fault test only in a dedicated qualification build,
     // after the GPU recovery controller and monotonic clock are both initialized.
     gpu_timeout_recovery_self_test();
+    network_timeout_recovery_self_test();
+    block_timeout_recovery_self_test();
 
     let Some(worker) = spawn_kernel(deferred_worker_entry, 0, 9) else {
         fatal("cannot start deferred-work worker");
@@ -4157,11 +4251,12 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             )
         };
         let writable = writable_user_ranges(slot);
-        fr.set_ret(if copy_to_user(slot, a0, bytes, &writable) {
-            bytes.len() as u64
+        if copy_to_user(slot, a0, bytes, &writable) {
+            input_timeout_recovery_self_test(&event);
+            fr.set_ret(bytes.len() as u64);
         } else {
-            ERR
-        });
+            fr.set_ret(ERR);
+        }
         return f;
     }
 
