@@ -414,7 +414,9 @@ pub export fn _start() noreturn {
         }
     }
 
-    // The input broker child is now the sole consumer of QEMU input events.\n\n    // Exercise the block boundary without assuming a marker or modifying the disk.
+    // The input broker child is now the sole consumer of QEMU input events.
+
+    // Exercise the block boundary without assuming a marker or modifying the disk.
     var sector: [512]u8 = undefined;
     if (syscall.readBlockSector(0, &sector)) |_| {
         _ = syscall.write("NEBULA-INIT: validated block read\n") catch {};
