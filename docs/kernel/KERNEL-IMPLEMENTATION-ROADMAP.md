@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-**Verified K8-integrated main base:** `f64b008b38ad97d4c1a1c0cd4072d190293360d2`  
-**Current K8 continuation branch:** `kernel/k8-udp-dns-transport-2026-12-28`
+**K8 roadmap snapshot:** updated on the input-recovery continuation branch  
+**Current K8 continuation branch:** `kernel/k8-input-runtime-recovery-2026-12-29` (PR #90)
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -65,11 +65,11 @@ K8 validates user-mode file syscalls on retained NebulaFS v1 and FAT32 disk imag
 
 The QEMU VirtIO network path now performs DHCP discovery and hands a validated lease to Zig init. This continuation adds process-capability-checked ABI v1 Ethernet frame send/receive (syscalls 28/29), bounded kernel copy-in/copy-out and RX descriptor recycling. Zig init sends an ARP request for the configured gateway and validates the reply against its local MAC/IP. Both AArch64 and ARMv7-A boots must emit an explicit packet TX/RX PASS marker. This is raw packet I/O plus a bounded single-transaction UDP/DNS path, not a general socket API or complete TCP/IP stack.
 
-VirtIO GPU 2D scanout and input event delivery are QEMU-tested. The software compositor remains disconnected from the kernel GPU framebuffer and there is no user display syscall. The service supervisor component is host-tested but not registered as the boot-time service manager. The generation-safe recovery policy is host-tested but concrete VirtIO transport reset and queue rebuild are not wired. General socket management, TCP transport, concurrent UDP delivery, DNS caching/retries, complete input handling, broader stress/fault-injection, physical-device qualification and release qualification remain outstanding. K8 remains partial; no production-readiness claim is made.
+VirtIO GPU 2D scanout and input event delivery are QEMU-tested. The Zig software compositor is connected to kernel-owned VirtIO-GPU scanout through ABI v1 syscall 31. A bounded three-worker supervisor lifecycle is boot-qualified through child ELF loading, IPC handshakes and wait/reap; workers are short-lived qualification tasks, not persistent production daemons. Network and block timeout recovery are wired; GPU timeout recovery has deterministic QEMU fault-injection coverage; this continuation adds independent bounded input-device reset/rebuild after queue faults. UDP endpoint sockets exist in Zig, and QEMU validates one DNS-over-UDP transaction. Deterministic network/block/input fault injection, complete input handling, TCP, DHCP renewal, persistent service daemons, broader stress/security campaigns and physical-device qualification remain outstanding. K8 remains partial; no production-readiness claim is made.
 
 See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 ## CI and branch policy
 
 K8 code validation on `cb5b74d2e1cdc13fd064d5d33f290b9ea2d642a3`: Host checks **52133139141**, Quality **52133139067**, ARM build/QEMU **52133139131**, and Zig userspace U1 **52133139137** all passed. The ARM/QEMU run passed the persistent NebulaFS/FAT32 reboot and cross-architecture sequences, the 15-configuration acceptance matrix and artifact upload. Every subsequent code milestone must also pass formatting, host tests, Clippy, AArch64/ARMv7-A build/link, Zig userspace checks and applicable QEMU tests. A pending, cancelled or incomplete workflow is not a pass.
 
-K8 integration and qualification is the active milestone after K7. The 2026-12-28 qualification branch adds host-tested compositor, service-supervisor and generation-safe recovery-policy components; see K8-INTEGRATION-AND-QUALIFICATION.md for their integration limits. Keep ABI v1 and the established AArch64/ARMv7-A boot contracts compatible; do not enable SMP or claim physical-device readiness from QEMU. Do not merge without explicit user authorization. Preserve the existing U-series/R-series work and report only tested functionality.
+K8 integration and qualification is the active milestone after K7. The current continuation integrates input-device runtime recovery; see K8-INTEGRATION-AND-QUALIFICATION.md for exact evidence and remaining fault-injection limits. Keep ABI v1 and the established AArch64/ARMv7-A boot contracts compatible; do not enable SMP or claim physical-device readiness from QEMU. Do not merge without explicit user authorization. Preserve the existing U-series/R-series work and report only tested functionality.
