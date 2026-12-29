@@ -52,8 +52,7 @@ const RESOURCE_ID: u32 = 1;
 const POLL_LIMIT: usize = 50_000_000;
 
 /// Enabled only when the kernel is explicitly built for GPU recovery qualification.
-pub const GPU_TIMEOUT_TEST_ENABLED: bool =
-    matches!(option_env!("NEBULA_GPU_TIMEOUT_TEST"), Some("1"));
+pub const GPU_TIMEOUT_TEST_ENABLED: bool = option_env!("NEBULA_GPU_TIMEOUT_TEST").is_some();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuError {
