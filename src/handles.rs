@@ -193,6 +193,30 @@ impl HandleTable {
         removed
     }
 
+    /// Create a second owner-local handle for a transferable object.
+    /// The duplicate may only retain rights already held by the source handle.
+    pub fn duplicate(
+        &mut self,
+        owner_pid: u64,
+        handle: u64,
+        rights: Rights,
+    ) -> Result<u64, HandleError> {
+        if owner_pid == 0 || rights == 0 || rights & !RIGHTS_ALL != 0 {
+            return Err(HandleError::Invalid);
+        }
+        let (_, entry) = self.find(handle)?;
+        if entry.owner_pid != owner_pid {
+            return Err(HandleError::WrongOwner);
+        }
+        if entry.rights & RIGHT_TRANSFER == 0 {
+            return Err(HandleError::NotTransferable);
+        }
+        if rights & !entry.rights != 0 {
+            return Err(HandleError::Unauthorized);
+        }
+        self.insert(owner_pid, entry.object_id, entry.object_type, rights)
+    }
+
     pub fn transfer(
         &mut self,
         from: u64,
@@ -259,6 +283,38 @@ impl HandleTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_preserves_parent_authority_and_attenuates_child_copy() {
+        let mut table = HandleTable::new();
+        let parent = 0x101;
+        let child = 0x202;
+        let original = table
+            .insert(
+                parent,
+                7,
+                ObjectType::Device,
+                RIGHT_READ | RIGHT_WRITE | RIGHT_TRANSFER,
+            )
+            .unwrap();
+        let duplicate = table
+            .duplicate(parent, original, RIGHT_READ | RIGHT_WRITE | RIGHT_TRANSFER)
+            .unwrap();
+        let transferred = table
+            .transfer(parent, child, duplicate, RIGHT_READ)
+            .unwrap();
+
+        assert!(table.authorize(parent, original, RIGHT_WRITE).is_ok());
+        assert!(table.authorize(child, transferred, RIGHT_READ).is_ok());
+        assert_eq!(
+            table.authorize(child, transferred, RIGHT_WRITE),
+            Err(HandleError::Unauthorized)
+        );
+        assert_eq!(
+            table.authorize(parent, duplicate, RIGHT_READ),
+            Err(HandleError::Stale)
+        );
+    }
 
     #[test]
     fn rights_owner_transfer_and_revocation_are_enforced() {
