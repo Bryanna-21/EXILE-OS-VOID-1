@@ -56,7 +56,12 @@ fn receiveStart(id: u8) bool {
         .bytes = [_]u8{0} ** 64,
     };
     const length = (syscall.receive(&message) catch return false) orelse return false;
-    return length == 2 and message.len == 2 and message.bytes[0] == 'S' and message.bytes[1] == id;
+    if (length != 2 or message.len != 2 or message.bytes[1] != id) return false;
+    if (message.bytes[0] == 'X') {
+        _ = sendParent('T', id);
+        syscall.exit(0);
+    }
+    return message.bytes[0] == 'S';
 }
 
 fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
