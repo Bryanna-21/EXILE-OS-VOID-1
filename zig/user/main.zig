@@ -414,22 +414,25 @@ pub export fn _start() noreturn {
         }
     }
 
-    // The QEMU harness injects one key event. Assign its single-consumer test to
-    // the even-PID init instance; the odd-PID instance owns the DNS RX transaction.
-    if ((syscall.currentPid() & 1) == 0) {
-        if (inputEventSelfTest()) {
-            _ = syscall.write("NEBULA-INIT: VirtIO input event PASS\n") catch {};
-        } else {
-            _ = syscall.write("NEBULA-INIT: VirtIO input event FAIL\n") catch {};
-        }
-    }
-
-    // Exercise the block boundary without assuming a marker or modifying the disk.
+    // The input broker child is now the sole consumer of QEMU input events.\n\n    // Exercise the block boundary without assuming a marker or modifying the disk.
     var sector: [512]u8 = undefined;
     if (syscall.readBlockSector(0, &sector)) |_| {
         _ = syscall.write("NEBULA-INIT: validated block read\n") catch {};
     } else |_| {
         _ = syscall.write("NEBULA-INIT: block read unavailable\n") catch {};
+    }
+
+    // Filesystem qualification runs before production services become resident.
+    // An unformatted/blank disk is non-fatal and is never modified by this check.
+    if (syscall.open("/", abi.O_RDONLY)) |root| {
+        syscall.close(root) catch {};
+        if (fileSyscallSelfTest()) {
+            _ = syscall.write("NEBULA-INIT: file syscalls PASS\n") catch {};
+        } else {
+            _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
+        }
+    } else |_| {
+        _ = syscall.write("NEBULA-INIT: filesystem unavailable\n") catch {};
     }
 
     if (boot_services.run()) |passed| {
@@ -438,19 +441,6 @@ pub export fn _start() noreturn {
         } else {
             _ = syscall.write("NEBULA-INIT: supervised services FAIL\n") catch {};
         }
-    }
-
-    // A blank disk is left untouched. CI supplies formatted images for the
-    // first-write and subsequent-reboot persistence acceptance tests.
-    const root = syscall.open("/", abi.O_RDONLY) catch {
-        _ = syscall.write("NEBULA-INIT: filesystem unavailable\n") catch {};
-        syscall.exit(0);
-    };
-    syscall.close(root) catch {};
-    if (fileSyscallSelfTest()) {
-        _ = syscall.write("NEBULA-INIT: file syscalls PASS\n") catch {};
-    } else {
-        _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
     }
 
     syscall.exit(0);
