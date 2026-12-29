@@ -366,6 +366,9 @@ pub fn quiesce_for_recovery(device_id: u32) -> Result<(), InputError> {
     if base == 0 || size < 0x200 {
         return Err(InputError::BadTransport);
     }
+    // Stop CPU-side polling immediately. If reset acknowledgement fails, keep
+    // the DMA mapping pinned and authorized, but leave the device quarantined.
+    unsafe { DEVICE_BASES[slot] = 0; }
     crate::virtio::reset_transport(base as u64, size, 18)
         .map_err(|_| InputError::BadTransport)?;
     // Reset acknowledgement guarantees the device has stopped DMA.
