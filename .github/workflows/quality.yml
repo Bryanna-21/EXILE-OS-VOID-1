@@ -22,6 +22,15 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.13.0
+      - name: Export canonical Zig formatting for diagnosis
+        run: |
+          zig fmt build.zig zig/user/boot_services.zig
+          mkdir -p /tmp/zig-format
+          cp zig/user/boot_services.zig /tmp/zig-format/boot_services.zig
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zig-formatted-boot-services
+          path: /tmp/zig-format/boot_services.zig
       - uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rustfmt
