@@ -54,6 +54,17 @@ pub const Manager = struct {
         return self.entries[id].state;
     }
 };
+test "registered manifest identity remains owned after caller data changes" {
+    const t = @import("std").testing;
+    var manager = Manager{};
+    var source = try manifest_mod.parse("id=org.nebula.first\nname=First\nversion=1.0.0\nexecutable=/apps/first.elf\n");
+    const id = try manager.register(source);
+    source = try manifest_mod.parse("id=org.nebula.second\nname=Second\nversion=1.0.0\nexecutable=/apps/second.elf\n");
+    try t.expectEqualStrings("org.nebula.first", manager.entries[id].manifest.idSlice());
+    const duplicate = try manifest_mod.parse("id=org.nebula.first\nname=First Again\nversion=1.0.1\nexecutable=/apps/first.elf\n");
+    try t.expectError(error.DuplicateApp, manager.register(duplicate));
+}
+
 test "runtime refuses to claim process launch without a kernel execution backend" {
     const t = @import("std").testing;
     const manifest = try manifest_mod.parse("id=org.nebula.demo\nname=Demo\nversion=1.0.0\nexecutable=/apps/demo.elf\n");
