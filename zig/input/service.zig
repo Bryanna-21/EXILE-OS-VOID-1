@@ -1,4 +1,4 @@
-const input = @import("input.zig");
+pub const input = @import("input.zig");
 const windows = @import("../graphics/window.zig");
 pub const Error = error{ InvalidDevice, InvalidEvent, QueueFull };
 pub const Service = struct {
