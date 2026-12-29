@@ -22,7 +22,7 @@ use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
-use nebula_core::handles::{HandleTable, ObjectType, RIGHT_CONTROL, RIGHT_READ, RIGHT_WRITE};
+use nebula_core::handles::{HandleTable, ObjectType, RIGHT_CONTROL, RIGHT_READ, RIGHT_TRANSFER, RIGHT_WRITE};
 use nebula_core::heap::KernelHeap;
 use nebula_core::interrupt::{
     DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
@@ -74,6 +74,7 @@ pub const SYS_NET_SEND: u64 = 28;
 pub const SYS_NET_RECV: u64 = 29;
 pub const SYS_GPU_PRESENT: u64 = 31;
 pub const SYS_CAP_DEVICE_CLASS: u64 = 32;
+pub const SYS_CAP_DUPLICATE: u64 = 33;
 
 const DEVICE_CLASS_BLOCK: u64 = 1;
 const DEVICE_CLASS_NETWORK: u64 = 2;
@@ -3486,7 +3487,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
             pid,
             BLOCK_DEVICE_OBJECT_ID,
             ObjectType::Device,
-            RIGHT_READ | RIGHT_WRITE,
+            RIGHT_READ | RIGHT_WRITE | RIGHT_TRANSFER,
         )
     });
     if grant.is_err() {
@@ -3505,7 +3506,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
     }
     if crate::virtio_input::device_count() != 0 {
         let input_grant = locked(|| {
-            handle_table().insert(pid, INPUT_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_READ)
+            handle_table().insert(pid, INPUT_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_READ | RIGHT_TRANSFER)
         });
         if input_grant.is_err() {
             fatal("could not grant embedded init its input-event capability");
@@ -3515,7 +3516,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
     // Child processes never inherit device authority implicitly.
     if (pid & 1) == 1 && crate::virtio_gpu::is_initialized() {
         let gpu_grant = locked(|| {
-            handle_table().insert(pid, GPU_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_WRITE)
+            handle_table().insert(pid, GPU_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_WRITE | RIGHT_TRANSFER)
         });
         if gpu_grant.is_err() {
             fatal("could not grant designated init its GPU presentation capability");
@@ -4667,6 +4668,22 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 ERR
             },
         );
+        return f;
+    }
+    if n == SYS_CAP_DUPLICATE {
+        if !from_user || a1 == 0 || a1 > u16::MAX as u64 {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let owner = process_id(sched().current);
+        let duplicated = locked(|| {
+            handle_table().duplicate(
+                owner,
+                a0,
+                a1 as nebula_core::handles::Rights,
+            )
+        });
+        fr.set_ret(duplicated.unwrap_or(ERR));
         return f;
     }
     if n == SYS_CAP_DEVICE_CLASS {
