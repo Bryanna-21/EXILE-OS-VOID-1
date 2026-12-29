@@ -1,37 +1,29 @@
 # Release Readiness
 
-**NOT RELEASE READY**
+<badge>NOT RELEASE READY</badge>
 
-| Gate | State | Remaining evidence/work |
+A release may be declared ready only when every mandatory end-to-end gate has current-head evidence. Compilation, host tests and QEMU alone do not establish physical-device readiness.
+
+| Gate | Current state | Remaining evidence/work |
 |---|---|---|
-| Rust authoritative kernel, AArch64 + ARMv7-A | Implemented | Current-head hosted cross-build and QEMU evidence |
-| ELF validation and page-backed PT_LOAD loading | Implemented | More adversarial ELF fuzzing and multi-process stress |
-| User-mode execution of Zig init | Implemented | Current-head QEMU log with init marker |
-| Process lifecycle and parent-child IPC | Partial | General process table, handles and capability policy |
-| Dynamic memory | Partial | General multi-page mmap/unmap and address-space teardown |
-| QEMU PL011 serial, FDT, GICv2, timer | Implemented | Broader interrupt and timer stress |
-| VirtIO block sector reads | Implemented | Current QEMU init marker; add filesystem and write support |
-| VirtIO network | Discovery only | Driver, packet I/O and end-to-end tests |
-| VirtIO GPU/display | Discovery only | Framebuffer driver and visible output test |
-| VirtIO keyboard/mouse | Discovery only | Input queue driver and userspace event delivery |
-| Persistent service startup/recovery | Not implemented | Kernel-backed process launch and restart tests |
-| Root filesystem | Not implemented | Real mount, read/write and recovery tests |
-| NBI v1 packaging and integrity checks | Implemented | Runtime loader/boot integration; USTAR mount |
-| Security hardening | Partial | Capability model, fuzzing and stress evidence |
-| Performance baselines | Not measured | Reproducible benchmark runs with raw logs |
+| Rust authoritative kernel, AArch64 + ARMv7-A | Implemented and QEMU-tested | Physical SoC/board port and qualification |
+| Managed memory/address spaces | Implemented with bounded registries | Long-duration pressure, adversarial and lifecycle stress |
+| ELF process loading and lifecycle | Implemented in constrained model | Broader process/resource lifecycle and fuzzing |
+| Parent/child IPC and capabilities | Implemented with bounded kernel policy | Independent security review and broader abuse testing |
+| GICv2, timer and scheduler | Operational on QEMU virt | Interrupt/timer stress; SMP remains unsupported |
+| VirtIO block and mounted NebulaFS/FAT32 | QEMU-tested | Flush barriers, crash consistency and physical media testing |
+| VirtIO network | DHCP and bounded raw Ethernet/ARP QEMU-tested | Deterministic timeout injection, DHCP renewal, TCP and physical NICs |
+| UDP/DNS | Bounded UDP endpoint table and one QEMU DNS transaction | General socket syscalls, concurrent delivery, DNS cache/retries |
+| VirtIO GPU/compositor | 2D scanout and compositor syscall QEMU-tested | Broader window-server integration, accelerated rendering and physical display |
+| VirtIO input | Keyboard event delivery QEMU-tested | Deterministic input recovery injection, complete input stack and physical devices |
+| Device recovery | Network/block/GPU paths wired; GPU fault injection qualified; input per-device recovery on PR #90 branch | Deterministic network/block/input fault injection and physical-device recovery |
+| Service supervision | Short-lived worker lifecycle qualified at boot | Persistent daemons, restart policy under sustained faults and production manifests |
+| Security | Capability and software DMA policy implemented | IOMMU-backed isolation where available, fuzzing and independent review |
+| Performance | Not release-qualified | Reproducible benchmarks and raw logs |
+| Physical-device/SoC support | Not qualified | Board-specific boot, drivers, power, thermal and reliability evidence |
 
-A release may be declared ready only after all mandatory end-to-end gates are supported by current-commit evidence. Compilation and packaging alone are insufficient.
+## Current K8 branch notes
 
+PR #90 adds independent bounded VirtIO input-device recovery. A queue fault is recorded per device; the affected transport is reset and its DMA mappings are revoked only after reset acknowledgement; that device's queue is rebuilt with a bounded retry budget. A failed device is quarantined without disabling the other input device. This branch does not yet include deterministic input transport fault injection, so runtime recovery remains less strongly qualified than the GPU path.
 
-## R6 process-runtime foundation (in progress)
-
-| R6 gate | State | Evidence / remaining work |
-|---|---|---|
-| Bounded process identity and lifecycle state machine | Foundation implemented | src/process.rs host tests; not yet authoritative in live kernel trap path |
-| Generation-safe PID reuse and parent wait/reap | Foundation implemented | stale PID and parent authorization tests; kernel integration outstanding |
-| Resource handle rights and revocation | Foundation implemented | src/handles.rs host tests; per-process attachment and syscalls outstanding |
-| General multi-page address-space lifecycle | Not implemented | Current per-slot page tables and fixed one-page mmap remain |
-| User-supplied ELF process creation | Not implemented | Current syscall spawn accepts linked entry points; kernel-side embedded ELF loader only |
-| Zig service state from kernel lifecycle | Not implemented | Existing service manager remains a host-side state machine |
-| Two independently loaded Zig processes under QEMU | Not yet verified | Requires real runtime tests on both architectures |
-| AArch64 and ARMv7-A R6 regressions | Pending | Hosted workflows must pass on final R6 head |
+The kernel remains single-core, GICv3 is unsupported, and the software DMA domain is not an IOMMU. QEMU evidence must not be presented as physical-device validation.
