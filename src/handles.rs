@@ -204,17 +204,21 @@ impl HandleTable {
         if owner_pid == 0 || rights == 0 || rights & !RIGHTS_ALL != 0 {
             return Err(HandleError::Invalid);
         }
-        let (_, entry) = self.find(handle)?;
-        if entry.owner_pid != owner_pid {
-            return Err(HandleError::WrongOwner);
-        }
-        if entry.rights & RIGHT_TRANSFER == 0 {
-            return Err(HandleError::NotTransferable);
-        }
-        if rights & !entry.rights != 0 {
-            return Err(HandleError::Unauthorized);
-        }
-        self.insert(owner_pid, entry.object_id, entry.object_type, rights)
+        let (object_id, object_type, source_rights) = {
+            let (_, entry) = self.find(handle)?;
+            if entry.owner_pid != owner_pid {
+                return Err(HandleError::WrongOwner);
+            }
+            if entry.rights & RIGHT_TRANSFER == 0 {
+                return Err(HandleError::NotTransferable);
+            }
+            if rights & !entry.rights != 0 {
+                return Err(HandleError::Unauthorized);
+            }
+            (entry.object_id, entry.object_type, entry.rights)
+        };
+        let _ = source_rights;
+        self.insert(owner_pid, object_id, object_type, rights)
     }
 
     pub fn transfer(
