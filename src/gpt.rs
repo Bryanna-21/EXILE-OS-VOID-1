@@ -532,6 +532,10 @@ mod tests {
                 .ok_or(KernelError::Io)? = *data;
             Ok(())
         }
+
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
     }
 
     fn put64(buf: &mut [u8], at: usize, value: u64) {
