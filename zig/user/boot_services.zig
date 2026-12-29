@@ -5,10 +5,10 @@ const backend_mod = @import("kernel_backend.zig");
 const service_manifest = @import("service_manifest.zig");
 const service_manager = @import("service_manager.zig");
 const build_options = @import("build_options");
-const runtime_manifest = @import("../runtime/manifest.zig");
-const app_registry = @import("../runtime/registry.zig");
+const runtime_manifest = @import("runtime_manifest");
+const app_registry = @import("app_registry");
 const input_service = @import("input_service");
-const input_types = @import("../input/input.zig");
+
 const network_types = @import("network_types");
 const ethernet = @import("ethernet");
 const arp = @import("arp");
@@ -378,7 +378,7 @@ fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
             var event: abi.InputEvent = undefined;
             if (syscall.inputEvent(&event)) |available| {
                 if (available and event.device_id != 0 and event.event_type == 1) {
-                    const payload: input_types.Event = .{
+                    const payload: input_service.input.Event = .{
                         .device_id = event.device_id,
                         .timestamp = now,
                         .payload = if (event.value == 0)
