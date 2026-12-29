@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-**K8 roadmap snapshot:** updated on the input-recovery continuation branch  
-**Current K8 continuation branch:** `kernel/k8-input-runtime-recovery-2026-12-29` (PR #90)
+**K8 roadmap snapshot:** updated for deterministic VirtIO recovery qualification  
+**Current K8 continuation branch:** `kernel/k8-deterministic-virtio-recovery-qualification-2026-12-29`
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -65,7 +65,7 @@ K8 validates user-mode file syscalls on retained NebulaFS v1 and FAT32 disk imag
 
 The QEMU VirtIO network path now performs DHCP discovery and hands a validated lease to Zig init. This continuation adds process-capability-checked ABI v1 Ethernet frame send/receive (syscalls 28/29), bounded kernel copy-in/copy-out and RX descriptor recycling. Zig init sends an ARP request for the configured gateway and validates the reply against its local MAC/IP. Both AArch64 and ARMv7-A boots must emit an explicit packet TX/RX PASS marker. This is raw packet I/O plus a bounded single-transaction UDP/DNS path, not a general socket API or complete TCP/IP stack.
 
-VirtIO GPU 2D scanout and input event delivery are QEMU-tested. The Zig software compositor is connected to kernel-owned VirtIO-GPU scanout through ABI v1 syscall 31. A bounded three-worker supervisor lifecycle is boot-qualified through child ELF loading, IPC handshakes and wait/reap; workers are short-lived qualification tasks, not persistent production daemons. Network and block timeout recovery are wired; GPU timeout recovery has deterministic QEMU fault-injection coverage; this continuation adds independent bounded input-device reset/rebuild after queue faults. UDP endpoint sockets exist in Zig, and QEMU validates one DNS-over-UDP transaction. Deterministic network/block/input fault injection, complete input handling, TCP, DHCP renewal, persistent service daemons, broader stress/security campaigns and physical-device qualification remain outstanding. K8 remains partial; no production-readiness claim is made.
+VirtIO GPU 2D scanout and input event delivery are QEMU-tested. The Zig software compositor is connected to kernel-owned VirtIO-GPU scanout through ABI v1 syscall 31. A bounded three-worker supervisor lifecycle is boot-qualified through child ELF loading, IPC handshakes and wait/reap; workers are short-lived qualification tasks, not persistent production daemons. Network, block, GPU and input recovery paths are wired. The dedicated `GPU_TIMEOUT_TEST=1` qualification build injects network and block post-notify completion loss, GPU post-notify completion loss, and a malformed input used-ring completion after the first real KEY_A press; the QEMU boot script requires explicit PASS markers on both architectures. UDP endpoint sockets exist in Zig, and QEMU validates one DNS-over-UDP transaction. Complete input handling, TCP, DHCP renewal, persistent service daemons, broader stress/security campaigns and physical-device qualification remain outstanding. K8 remains partial; no production-readiness claim is made.
 
 See K8-INTEGRATION-AND-QUALIFICATION.md and KERNEL-VALIDATION-MATRIX.md.
 ## CI and branch policy
