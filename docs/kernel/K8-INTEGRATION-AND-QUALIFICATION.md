@@ -38,7 +38,9 @@ Device authority is never inherited implicitly. The kernel grants initial capabi
 | Syscall | Number | K8 use |
 |---|---:|---|
 | `SYS_CAP_TRANSFER` | 25 | Move a duplicate to a live direct parent/child with a subset of its rights |
-| `SYS_RECV` | 9 | Argument bit 0 selects nonblocking receive; zero preserves the existing blocking behavior |
+| `SYS_RECV` | 9 | Existing blocking receive, unchanged |
+| `SYS_WAIT_NONBLOCK` | 35 | Poll child status without blocking |
+| `SYS_RECV_NONBLOCK` | 36 | Poll the caller's IPC queue without blocking |
 | `SYS_WAIT` | 7 | Argument bit 0 selects nonblocking child-status polling; zero preserves blocking wait/reap |
 | `SYS_CAP_DEVICE_CLASS` | 32 | Return a public device class for a caller-owned device capability without exposing its kernel object ID |
 | `SYS_CAP_DUPLICATE` | 33 | Duplicate a transferable handle while retaining the parent's original authority |
