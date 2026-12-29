@@ -336,7 +336,8 @@ mod tests {
             Ok(RecoveryState::Failed)
         );
         assert_eq!(recovery.attempts(DEVICE), Ok(0));
-    } 
+    }
+
     #[test]
     fn failure_of_one_device_does_not_change_another_device_slot() {
         let mut recovery = RecoveryController::<2>::new();
@@ -362,5 +363,4 @@ mod tests {
         );
         assert_eq!(recovery.state(keyboard), Ok(RecoveryState::Failed));
     }
-
 }
