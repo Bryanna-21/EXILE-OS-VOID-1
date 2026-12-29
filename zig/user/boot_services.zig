@@ -450,6 +450,7 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
     // quiesced through its normal stop handshake rather than abandoned.
     for (service_manifest.services) |descriptor| {
         const id: supervisor_mod.Id = @intFromEnum(descriptor.id);
+        _ = supervisor.pollExit(id, backend) catch {};
         if (supervisor.processId(id) != null) continue;
         const state = supervisor.state(id) orelse return false;
         if (state == .restart_pending) {
