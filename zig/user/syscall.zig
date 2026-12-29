@@ -94,6 +94,11 @@ pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
 }
 
 /// Block until the direct child exits, then return its encoded exit status.
+/// Terminate a direct child that has failed its supervisor heartbeat deadline.
+pub fn terminateChild(pid: u64, exit_code: u32) abi.Error!void {
+    _ = try abi.decode(invoke(abi.SYS_TERMINATE_CHILD, pid, exit_code));
+}
+
 pub fn wait(pid: u64) abi.Error!?u64 {
     const result = try abi.decode(invoke(abi.SYS_WAIT, pid, 0));
     return if (result == 0) null else result;
