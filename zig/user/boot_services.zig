@@ -173,8 +173,8 @@ fn startNextService(
     if (expected) |wanted| if (id != wanted) return false;
     const pid = supervisor.processId(id) orelse return false;
     if (!delegateDeviceCapability(id, pid)) return false;
-    if (!sendMessage(pid, 'S', id)) return false;
     status.ready[id] = false;
+    if (!sendMessage(pid, 'S', id)) return false;
     return waitForReady(id, status);
 }
 
@@ -266,7 +266,7 @@ fn renderSystemUi(key_seen: bool, phase: u32) void {
             if (y + 1 < 240) ui_pixels[(y + 1) * 320 + x] = ui_pixels[y * 320 + x];
         }
     }
-    const marker_x: usize = 280 + (phase % 16);
+    const marker_x: usize = 280 + @as(usize, @intCast(phase % 16));
     y = 192;
     while (y < 204) : (y += 1) {
         var x = marker_x;
@@ -415,14 +415,15 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
     while (index > 0) {
         index -= 1;
         const id: supervisor_mod.Id = @intCast(index);
-        const pid = supervisor.processId(id) orelse return false;
+        const pid = supervisor.processId(id) orelse continue;
         if (!sendMessage(pid, 'X', id)) return false;
         var attempts: usize = 0;
         while (!status.stopped[index] and attempts < 2000) : (attempts += 1) {
             if (!receiveOne(status, true)) return false;
         }
         const exit_status = supervisor.reap(id, backend) catch return false;
-        if (exit_status != 0 or supervisor.state(id) != .stopped) return false;
+        const final_state = supervisor.state(id) orelse return false;
+        if (exit_status != 0 or final_state != .stopped) return false;
     }
     return true;
 }
@@ -433,7 +434,7 @@ fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supe
         for (service_manifest.services, 0..) |descriptor, index| {
             const id: supervisor_mod.Id = @intCast(index);
             _ = supervisor.pollExit(id, backend) catch {};
-            if (supervisor.state(id) == .restart_pending) {
+            if ((supervisor.state(id) orelse .failed) == .restart_pending) {
                 if (!startNextService(supervisor, backend, id, status)) {
                     _ = syscall.write("NEBULA-SERVICE: restart attempt failed\n") catch {};
                 }
@@ -461,7 +462,10 @@ pub fn run() ?bool {
     if (!registerServices(&supervisor)) return false;
     var status = Status{};
     const backend = backend_mod.kernelBackend();
-    if (!startAllServices(&supervisor, backend, &status)) return false;
+    if (!startAllServices(&supervisor, backend, &status)) {
+        _ = stopServices(&supervisor, backend, &status);
+        return false;
+    }
 
     if (build_options.service_test) {
         // The test path performs the crash/restart exercise after all daemons
@@ -493,7 +497,7 @@ fn runQualificationAfterStart(
         reaped = result != null or supervisor.state(runtime_id) == .restart_pending;
         if (!reaped) syscall.sleep(1);
     }
-    if (!reaped or supervisor.state(runtime_id) != .restart_pending) return false;
+    if (!reaped or (supervisor.state(runtime_id) orelse return false) != .restart_pending) return false;
     if (!startNextService(supervisor, backend, runtime_id, status)) return false;
 
     const start_tick = syscall.ticks();
@@ -521,7 +525,7 @@ fn runQualificationAfterStart(
     }
     const passed = status.runtime_manifest_ok and status.network_capability_ok and
         status.input_capability_ok and status.display_capability_ok and
-        status.key_event_seen and heartbeats_ok and supervisor.state(runtime_id) == .running;
+        status.key_event_seen and heartbeats_ok and (supervisor.state(runtime_id) orelse .failed) == .running;
     const stopped = stopServices(supervisor, backend, status);
     if (!passed or !stopped) return false;
 
