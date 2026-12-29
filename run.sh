@@ -114,6 +114,7 @@ if [[ "${GPU_TIMEOUT_TEST:-0}" == "1" ]]; then
   grep -q "virtio-net: injected post-notify TX timeout recovery PASS; uncertain frame not replayed" "$log"
   grep -q "virtio-blk: injected post-notify read timeout recovery PASS; original request not replayed" "$log"
   grep -q "virtio-input: injected malformed completion recovery PASS; events not fabricated or replayed" "$log"
+  grep -q "NEBULA-SERVICE: input worker restarted after device recovery PASS" "$log"
 fi
 if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
   grep -q "nebula-fs: existing volume mounted" "$log"
