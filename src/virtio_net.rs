@@ -38,6 +38,11 @@ const POLL_LIMIT: usize = 50_000_000;
 const DMA_DEVICE_ID: u32 = 2;
 const DHCP_XID: u32 = 0x4e45_4255;
 
+/// Enabled only in the dedicated VirtIO recovery qualification build.
+pub const NET_TIMEOUT_TEST_ENABLED: bool = option_env!("NEBULA_NET_TIMEOUT_TEST").is_some();
+static mut TX_TIMEOUT_INJECTION_ARMED: bool = false;
+static mut TX_TIMEOUT_INJECTION_FIRED: bool = false;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetError {
     BadTransport,
@@ -406,6 +411,14 @@ fn transmit(frame: &[u8]) -> Result<(), NetError> {
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 1);
 
+        // The frame has been published and the device notified. Suppress only
+        // this completion observation so recovery must treat the outcome as ambiguous.
+        if NET_TIMEOUT_TEST_ENABLED && TX_TIMEOUT_INJECTION_ARMED {
+            TX_TIMEOUT_INJECTION_ARMED = false;
+            TX_TIMEOUT_INJECTION_FIRED = true;
+            return Err(NetError::TxTimeout);
+        }
+
         for _ in 0..POLL_LIMIT {
             fence(Ordering::SeqCst);
             let used = read_volatile(addr_of!((*queue).used.index));
@@ -525,6 +538,21 @@ pub fn reinitialize_after_recovery() -> Result<(), NetError> {
         return Err(NetError::BadTransport);
     }
     initialize_inner(base as u64, size, false).map(|_| ())
+}
+
+/// Arm a one-shot post-notify TX completion-loss injection in qualification builds.
+pub fn arm_timeout_injection() {
+    if NET_TIMEOUT_TEST_ENABLED {
+        unsafe {
+            TX_TIMEOUT_INJECTION_ARMED = true;
+            TX_TIMEOUT_INJECTION_FIRED = false;
+        }
+    }
+}
+
+/// Whether the one-shot TX completion-loss injection was fired.
+pub fn timeout_injection_fired() -> bool {
+    unsafe { TX_TIMEOUT_INJECTION_FIRED }
 }
 
 /// Transmit one validated Ethernet-II frame through the kernel-owned TX queue.
