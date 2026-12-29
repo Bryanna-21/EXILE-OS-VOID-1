@@ -188,11 +188,16 @@ static mut GIC: Option<Gic> = None;
 static mut IRQ_TABLE: InterruptTable = InterruptTable::new();
 static mut NETWORK_RECOVERY: RecoveryController<1> = RecoveryController::new();
 static mut BLOCK_RECOVERY: RecoveryController<1> = RecoveryController::new();
+static mut GPU_RECOVERY: RecoveryController<1> = RecoveryController::new();
 const NETWORK_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
     slot: 0,
     generation: 1,
 };
 const BLOCK_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
+    slot: 0,
+    generation: 1,
+};
+const GPU_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
     slot: 0,
     generation: 1,
 };
@@ -403,6 +408,11 @@ fn block_recovery() -> &'static mut RecoveryController<1> {
     unsafe { &mut *(&raw mut BLOCK_RECOVERY) }
 }
 
+fn gpu_recovery() -> &'static mut RecoveryController<1> {
+    // SAFETY: all controller transitions are serialized by the kernel lock.
+    unsafe { &mut *(&raw mut GPU_RECOVERY) }
+}
+
 fn irq_table() -> &'static mut InterruptTable {
     // SAFETY: registration is IRQ-serialized; dispatch runs with IRQs masked.
     unsafe { &mut *(&raw mut IRQ_TABLE) }
@@ -554,6 +564,43 @@ fn recover_network_after_timeout() -> bool {
 
 /// Recover the single boot-discovered VirtIO block device after a request timeout.
 /// The request is never replayed: a timed-out write may already have reached media.
+fn recover_gpu_after_timeout() -> bool {
+    let now = monotonic_ns();
+    let started =
+        locked(|| gpu_recovery().begin_fault(GPU_RECOVERY_KEY, FaultClass::Timeout, now, 0));
+    if started != Ok(RecoveryState::Quiescing) {
+        return false;
+    }
+    // A timed-out command may have reached the device. Reset and rebuild only;
+    // never replay the ambiguous transfer/flush command or the user's frame.
+    for attempt in 0..2 {
+        if locked(crate::virtio_gpu::quiesce_for_recovery).is_err() {
+            let _ = locked(|| gpu_recovery().fail(GPU_RECOVERY_KEY));
+            return false;
+        }
+        if attempt == 0 && locked(|| gpu_recovery().mark_quiesced(GPU_RECOVERY_KEY)).is_err() {
+            let _ = locked(|| gpu_recovery().fail(GPU_RECOVERY_KEY));
+            return false;
+        }
+        let now = monotonic_ns();
+        if locked(|| gpu_recovery().begin_reset(GPU_RECOVERY_KEY, now)).is_err() {
+            let _ = locked(|| gpu_recovery().fail(GPU_RECOVERY_KEY));
+            return false;
+        }
+        let reset = locked(crate::virtio_gpu::reinitialize_after_recovery);
+        let now = monotonic_ns();
+        let state = locked(|| {
+            gpu_recovery().finish_reset(GPU_RECOVERY_KEY, reset.is_ok(), now, 0)
+        });
+        match state {
+            Ok(RecoveryState::Active) => return true,
+            Ok(RecoveryState::ResetPending) => continue,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn recover_block_after_timeout() -> bool {
     let now = monotonic_ns();
     let started =
@@ -1622,6 +1669,9 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                         width,
                         height
                     );
+                    if locked(|| gpu_recovery().register(GPU_RECOVERY_KEY, 2)).is_err() {
+                        fatal("VirtIO GPU recovery registration failed");
+                    }
                     kprintln!("virtio-gpu: 2D presentation PASS");
                 }
                 Err(error) => {
@@ -4113,6 +4163,13 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             }
         }
         let presented = locked(crate::virtio_gpu::present_logical_frame);
+        if matches!(presented, Err(crate::virtio_gpu::GpuError::CommandTimeout)) {
+            if recover_gpu_after_timeout() {
+                kprintln!("virtio-gpu: command timeout recovery PASS; ambiguous frame not replayed");
+            } else {
+                kprintln!("virtio-gpu: command timeout recovery FAILED; display unavailable");
+            }
+        }
         fr.set_ret(if presented.is_ok() { frame_bytes } else { ERR });
         return f;
     }
