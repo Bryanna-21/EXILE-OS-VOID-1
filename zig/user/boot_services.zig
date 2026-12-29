@@ -86,7 +86,7 @@ fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
         'H' => {
             status.heartbeats[id] +|= 1;
             status.last_heartbeat[id] = syscall.ticks();
-            if (id == input_service_id and status.key_event_seen) {
+            if (id == input_id and status.key_event_seen) {
                 status.input_heartbeats_after_key +|= 1;
             }
         },
