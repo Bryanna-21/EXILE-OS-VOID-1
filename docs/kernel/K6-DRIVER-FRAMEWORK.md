@@ -2,42 +2,36 @@
 
 ## Generic driver lifecycle
 
-The kernel now has a bounded, allocation-free driver registry in `src/drivers/framework.rs`:
-
+The kernel has a bounded, allocation-free driver registry in src/drivers/framework.rs:
 - Up to 8 registered driver descriptors and 16 discovered devices.
 - Vendor/device matching with an explicit wildcard-vendor option.
-- Generation-tagged device handles; a removed slot can be reused without making an old handle valid again.
-- Device lifecycle states: discovered, bound, probing, active, failed, removing and removed.
+- Generation-tagged device handles; removed slots can be reused without reviving stale handles.
+- Discovered, bound, probing, active, failed, removing and removed lifecycle states.
 - Explicit probe success/failure and two-phase removal transitions.
-- MMIO range validation and overlap rejection.
-- IRQ resource collision checks. Shared IRQ claims are accepted only when both devices explicitly opt in.
-- Deterministic errors for capacity exhaustion, stale handles, invalid transitions, unmatched devices and conflicting resources.
+- MMIO range validation, overlap rejection and IRQ resource collision checks.
 
-The registry owns metadata and resource claims. It does not pretend to own the hardware-specific driver implementation or DMA mapping.
+The registry owns metadata and resource claims. Hardware-specific drivers retain queue and DMA ownership in the kernel.
 
-## Live QEMU block-driver integration
+## Live QEMU driver integration
 
-- Boot registers a VirtIO-MMIO block driver descriptor.
-- Every validated VirtIO-MMIO device is recorded with its MMIO window and optional IRQ claim.
-- The block device is matched, bound and transitioned through probing.
-- A successful `virtio_blk::initialize` moves the device to active; initialization failure records a failed probe.
-- Network, GPU and input now have live QEMU drivers: the network path qualifies DHCP TX/RX, the GPU path qualifies 2D scanout, and VirtIO keyboard/pointer devices deliver bounded input events to Zig userspace through ABI v1 syscall 27. These QEMU paths do not imply physical-device readiness.
-- Existing sector-0 read and sector-1 write/read-back checks remain intact on AArch64 and ARMv7-A.
+- VirtIO block is bound through the registry and provides sector reads/writes. The boot path mounts supported existing NebulaFS v1 or FAT32 media through NebulaVfs and exposes bounded process-owned file operations.
+- VirtIO network is bound through the registry; QEMU qualification covers DHCP discovery, capability-checked Ethernet frame TX/RX and a gateway ARP round trip. A bounded DNS-over-UDP transaction is also tested.
+- VirtIO GPU is bound through the registry and provides 2D scanout. The Zig compositor submits a bounded logical frame through ABI v1 syscall 31.
+- VirtIO keyboard/pointer devices are bound through the registry and deliver bounded events to Zig init through ABI v1 syscall 27.
+- The K8 branch adds checked reset and bounded timeout recovery for network/block, deterministic GPU timeout recovery, and independent bounded input queue-fault recovery. Input fault injection remains a qualification gap.
 
-## Storage and VFS foundation
+These are QEMU VirtIO paths, not physical-device readiness. The software DMA domain is not an IOMMU.
 
-PR #28 added the shared block-device contract, bounded borrowed RAM disk, NebulaFS v1 and fixed-capacity VFS descriptor layer. These are host-testable foundations. The production VirtIO path still uses a serialized, polling single-request queue; the filesystem is not yet mounted as the running root filesystem and is not exposed through file syscalls.
+## Remaining K6/K8 work
 
-## Remaining K6 work
-
-- Replace the single polling request with a bounded asynchronous or interrupt-driven request queue.
-- Add explicit DMA mapping/bounce-buffer ownership and cache-maintenance policy; current QEMU block DMA uses static identity-mapped kernel buffers.
-- Add driver callbacks and controlled resource release for real device removal/recovery.
-- Mount a persistent filesystem through a production VirtIO block adapter and expose process-owned file descriptors through a versioned syscall ABI.
-- Implement general network packet APIs/sockets and userspace display submission/composition. Expand the bounded VirtIO input path with interrupt-driven queues, hotplug/recovery and physical touchscreen/button drivers. Physical-device support remains outstanding.
+- Replace serialized polling requests with bounded asynchronous or interrupt-driven queues where justified.
+- Negotiate and implement flush/durability semantics; current VirtIO block does not negotiate VIRTIO_BLK_F_FLUSH.
+- Add broader transport fault injection, service notification and controlled recovery/removal behavior.
+- Qualify physical device drivers, cache coherency and SoC-specific resource policy.
+- Expand beyond the bounded single-core QEMU platform; SMP remains disabled.
 
 ## Validation
 
-Host tests cover matching, lifecycle transitions, stale device handles, MMIO overlap, IRQ conflicts/shared-IRQ opt-in, unmatched devices and bounded registry exhaustion. On implementation head `ca000f43ace8e6f7a95b5024bad95de246d80f55`, Host checks, Quality, Zig userspace U1 (ARMv7 and AArch64), both architecture builds, both QEMU boot self-tests and the QEMU acceptance matrix all passed (PR workflow runs 51560397642, 51560397641, 51560397638 and 51560397656).
+Current-head host, quality, Zig userspace and ARM/QEMU workflows are the acceptance gates. The historical K6 implementation head ca000f43ace8e6f7a95b5024bad95de246d80f55 passed its listed workflows, but that evidence is not a substitute for current-head checks.
 
-**Status:** K6 remains partially implemented. The generic registry and live VirtIO block binding are implemented here; the remaining items above are not claimed complete.
+**Status:** K6 storage/driver work is integrated; K8 hardware integration is partially qualified. No production or physical-device claim is made.
