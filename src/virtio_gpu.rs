@@ -649,9 +649,8 @@ pub fn quiesce_for_recovery() -> Result<(), GpuError> {
 /// Recreate the 2D resource and scanout after the recovery controller has
 /// observed a successful reset. The old frame is not automatically replayed.
 pub fn reinitialize_after_recovery() -> Result<(), GpuError> {
-    let (base, size, framebuffer) = unsafe {
-        (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE, FRAMEBUFFER_ADDRESS)
-    };
+    let (base, size, framebuffer) =
+        unsafe { (DEVICE_MMIO_BASE, DEVICE_WINDOW_SIZE, FRAMEBUFFER_ADDRESS) };
     if base == 0 || size == 0 || framebuffer == 0 {
         return Err(GpuError::BadTransport);
     }
