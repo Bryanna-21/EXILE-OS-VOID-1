@@ -64,10 +64,10 @@ pub fn descriptor(id: Id) *const Descriptor {
 test "service manifest is unique topological and least privilege" {
     const t = @import("std").testing;
     for (services, 0..) |service, index| {
-        try t.expectEqual(@as(usize, index), @intFromEnum(service.id));
+        try t.expectEqual(@as(usize, index), @as(usize, @intFromEnum(service.id)));
         try t.expect(service.name.len != 0);
         for (service.dependencies) |dependency| {
-            try t.expect(@intFromEnum(dependency) < index);
+            try t.expect(@as(usize, @intFromEnum(dependency)) < index);
         }
         if (service.device_class) |_| {
             try t.expect(service.device_rights != 0);
