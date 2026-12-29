@@ -440,6 +440,19 @@ pub export fn systemUiServiceEntry(_: usize) noreturn {
 }
 
 fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) bool {
+    // A faulted worker is restarted before shutdown so the graph is always
+    // quiesced through its normal stop handshake rather than abandoned.
+    for (service_manifest.services) |descriptor| {
+        const id: supervisor_mod.Id = @intFromEnum(descriptor.id);
+        if (supervisor.processId(id) != null) continue;
+        const state = supervisor.state(id) orelse return false;
+        if (state == .restart_pending) {
+            if (!startNextService(supervisor, backend, id, status)) return false;
+        } else if (state != .stopped) {
+            return false;
+        }
+    }
+
     var index = service_manifest.services.len;
     while (index > 0) {
         index -= 1;
@@ -562,6 +575,9 @@ fn runQualificationAfterStart(
     _ = syscall.write("NEBULA-SERVICE: manifest and capability delegation PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: persistent heartbeat PASS\n") catch {};
     _ = syscall.write("NEBULA-SERVICE: crash restart PASS\n") catch {};
+    if ((supervisor.manager.getRestartCount(input_id) orelse 0) > 0) {
+        _ = syscall.write("NEBULA-SERVICE: input worker restarted after device recovery PASS\n") catch {};
+    }
     _ = syscall.write("NEBULA-SERVICE: graceful shutdown PASS\n") catch {};
     _ = syscall.write("NEBULA-INPUT: KEY_A delivered by input broker PASS\n") catch {};
     _ = syscall.write("NEBULA-UI: persistent VirtIO-GPU scanout PASS\n") catch {};
