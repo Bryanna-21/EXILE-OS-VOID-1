@@ -389,6 +389,10 @@ mod tests {
             self.writes += 1;
             self.inner.write(sector, data)
         }
+
+        fn flush(&mut self) -> Result<()> {
+            self.inner.flush()
+        }
     }
 
     impl FlushableBlockDevice for FailOnceDisk<'_> {
