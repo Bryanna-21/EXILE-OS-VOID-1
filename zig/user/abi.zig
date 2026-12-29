@@ -28,6 +28,7 @@ pub const SYS_CAP_INFO: u64 = 23;
 pub const SYS_CAP_CLOSE: u64 = 24;
 pub const SYS_CAP_TRANSFER: u64 = 25;
 pub const SYS_CAP_DEVICE_CLASS: u64 = 32;
+pub const SYS_CAP_DUPLICATE: u64 = 33;
 pub const DEVICE_CLASS_BLOCK: u32 = 1;
 pub const DEVICE_CLASS_NETWORK: u32 = 2;
 pub const DEVICE_CLASS_INPUT: u32 = 3;
