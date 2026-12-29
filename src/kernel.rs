@@ -748,14 +748,22 @@ fn input_timeout_recovery_self_test(event: &UserInputEvent) {
     }
     let device_id = event.device_id;
     let armed = locked(|| crate::virtio_input::arm_fault_injection(device_id));
-    let polled = if armed {
-        locked(crate::virtio_input::poll_event)
-    } else {
-        Err(crate::virtio_input::InputError::BadTransport)
-    };
-    let fault = locked(crate::virtio_input::take_faulted_device);
-    let injected = armed
-        && matches!(polled, Ok(_))
+    // A short key press can leave its release completion queued behind the
+    // injected fault. Drain at most both devices' bounded queue capacity until
+    // the malformed completion reaches the head of this device's used ring.
+    let mut fault = None;
+    let mut polling_ok = armed;
+    for _ in 0..16 {
+        if !matches!(locked(crate::virtio_input::poll_event), Ok(_)) {
+            polling_ok = false;
+            break;
+        }
+        fault = locked(crate::virtio_input::take_faulted_device);
+        if fault.is_some() {
+            break;
+        }
+    }
+    let injected = polling_ok
         && fault
             == Some((
                 device_id,
