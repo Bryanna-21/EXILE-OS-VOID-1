@@ -22,7 +22,11 @@ pub fn build(b: *std.Build) void {
         b.resolveTargetQuery(.{ .cpu_arch = .arm, .cpu_model = .{ .explicit = &std.Target.arm.cpu.cortex_a7 }, .os_tag = .freestanding, .abi = .eabi })
     else
         @panic("unsupported -Duser-arch; choose aarch64 or armv7");
+    const service_test = b.option(bool, "service-test", "Build a finite QEMU service-supervision qualification image") orelse false;
+    const user_options = b.addOptions();
+    user_options.addOption(bool, "service_test", service_test);
     const userspace = b.addExecutable(.{ .name = "nebula-init-u1", .root_source_file = b.path("zig/user/main.zig"), .target = user_target, .optimize = optimize, .linkage = .static });
+    userspace.root_module.addOptions("build_options", user_options);
 
     // Share the existing graphics primitives with the freestanding userspace image.
     const graphics_surface_module = b.createModule(.{ .root_source_file = b.path("zig/graphics/surface.zig"), .target = user_target, .optimize = optimize });
