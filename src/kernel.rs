@@ -756,7 +756,11 @@ fn input_timeout_recovery_self_test(event: &UserInputEvent) {
     let fault = locked(crate::virtio_input::take_faulted_device);
     let injected = armed
         && matches!(polled, Ok(_))
-        && fault == Some((device_id, crate::virtio_input::InputError::InvalidCompletion))
+        && fault
+            == Some((
+                device_id,
+                crate::virtio_input::InputError::InvalidCompletion,
+            ))
         && locked(|| crate::virtio_input::fault_injection_fired(device_id));
     let recovered = injected && recover_input_after_fault(device_id);
     let healthy = recovered
