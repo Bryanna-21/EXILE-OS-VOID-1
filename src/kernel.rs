@@ -589,9 +589,7 @@ fn recover_gpu_after_timeout() -> bool {
         }
         let reset = locked(crate::virtio_gpu::reinitialize_after_recovery);
         let now = monotonic_ns();
-        let state = locked(|| {
-            gpu_recovery().finish_reset(GPU_RECOVERY_KEY, reset.is_ok(), now, 0)
-        });
+        let state = locked(|| gpu_recovery().finish_reset(GPU_RECOVERY_KEY, reset.is_ok(), now, 0));
         match state {
             Ok(RecoveryState::Active) => return true,
             Ok(RecoveryState::ResetPending) => continue,
@@ -4165,7 +4163,9 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let presented = locked(crate::virtio_gpu::present_logical_frame);
         if matches!(presented, Err(crate::virtio_gpu::GpuError::CommandTimeout)) {
             if recover_gpu_after_timeout() {
-                kprintln!("virtio-gpu: command timeout recovery PASS; ambiguous frame not replayed");
+                kprintln!(
+                    "virtio-gpu: command timeout recovery PASS; ambiguous frame not replayed"
+                );
             } else {
                 kprintln!("virtio-gpu: command timeout recovery FAILED; display unavailable");
             }
