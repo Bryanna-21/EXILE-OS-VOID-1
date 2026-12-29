@@ -101,7 +101,7 @@ fn receiveOne(status: *Status, blocking: bool) bool {
     else
         (syscall.receiveNonblocking(&message) catch return false);
     const length = received orelse return false;
-    if (length > message.bytes.len or message.len != length) return false;
+    if (length > message.bytes.len or message.len != @as(u32, @intCast(length))) return false;
     recordMessage(status, &message);
     return true;
 }
@@ -523,7 +523,8 @@ fn runQualificationAfterStart(
     var exit_wait: usize = 0;
     while (!reaped and exit_wait < 2000) : (exit_wait += 1) {
         const result = supervisor.pollExit(runtime_id, backend) catch null;
-        reaped = result != null or supervisor.state(runtime_id) == .restart_pending;
+        const current_state = supervisor.state(runtime_id) orelse .failed;
+        reaped = result != null or current_state == .restart_pending;
         if (!reaped) syscall.sleep(1);
     }
     if (!reaped or (supervisor.state(runtime_id) orelse return false) != .restart_pending) return false;
