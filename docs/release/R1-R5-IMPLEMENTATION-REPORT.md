@@ -1,3 +1,5 @@
+> **Historical R1–R5 snapshot:** This report describes the early release branch before K6–K8 integration. Its “still missing” lists are historical and are superseded by README.md, K8-INTEGRATION-AND-QUALIFICATION.md and RELEASE-READINESS.md.
+
 # R1–R5 Implementation Report
 
 **Status: IN PROGRESS — NOT RELEASE READY.** This report distinguishes executable kernel paths from Zig subsystem models and QEMU transport discovery.
