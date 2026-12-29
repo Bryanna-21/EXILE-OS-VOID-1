@@ -97,10 +97,18 @@ fn receiveOne(status: *Status, blocking: bool) bool {
     return true;
 }
 
-fn waitForReady(id: supervisor_mod.Id, status: *Status) bool {
+fn waitForReady(
+    id: supervisor_mod.Id,
+    supervisor: *supervisor_mod.Supervisor,
+    backend: supervisor_mod.Backend,
+    status: *Status,
+) bool {
     var attempts: usize = 0;
     while (!status.ready[id] and attempts < 2000) : (attempts += 1) {
-        if (!receiveOne(status, true)) return false;
+        if (receiveOne(status, false)) continue;
+        const exited = supervisor.pollExit(id, backend) catch return false;
+        if (exited != null or (supervisor.state(id) orelse .failed) != .running) return false;
+        syscall.sleep(1);
     }
     return status.ready[id];
 }
@@ -175,7 +183,7 @@ fn startNextService(
     if (!delegateDeviceCapability(id, pid)) return false;
     status.ready[id] = false;
     if (!sendMessage(pid, 'S', id)) return false;
-    return waitForReady(id, status);
+    return waitForReady(id, supervisor, backend, status);
 }
 
 fn startAllServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) bool {
