@@ -145,7 +145,8 @@ fn findDeviceCapability(device_class: u32, required_rights: u32) ?u64 {
         cursor = next_cursor;
         if (capability.object_type != abi.CAP_OBJECT_DEVICE) continue;
         const class = syscall.capabilityDeviceClass(capability.handle) catch continue;
-        if (class == device_class and capability.rights & required_rights == required_rights) return capability.handle;
+        const has_rights = (capability.rights & required_rights) == required_rights;
+        if (class == device_class and has_rights) return capability.handle;
     }
 }
 
@@ -516,18 +517,19 @@ fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supe
 /// Start the process-isolated service graph. In production the supervisor and
 /// daemons remain resident; the CI image uses a bounded exercise and clean shutdown.
 fn requiredServiceDevicesAvailable() bool {
-    return findDeviceCapability(
+    const network = findDeviceCapability(
         abi.DEVICE_CLASS_NETWORK,
         abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
-    ) != null and
-        findDeviceCapability(
-            abi.DEVICE_CLASS_INPUT,
-            abi.CAP_RIGHT_READ | abi.CAP_RIGHT_TRANSFER,
-        ) != null and
-        findDeviceCapability(
-            abi.DEVICE_CLASS_GPU,
-            abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
-        ) != null;
+    ) != null;
+    const input = findDeviceCapability(
+        abi.DEVICE_CLASS_INPUT,
+        abi.CAP_RIGHT_READ | abi.CAP_RIGHT_TRANSFER,
+    ) != null;
+    const gpu = findDeviceCapability(
+        abi.DEVICE_CLASS_GPU,
+        abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
+    ) != null;
+    return network and input and gpu;
 }
 
 pub fn run() ?bool {
