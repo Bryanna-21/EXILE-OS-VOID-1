@@ -37,7 +37,8 @@ const REG_QUEUE_ALIGN: usize = 0x03c;
 const REG_QUEUE_PFN: usize = 0x040;
 const REG_QUEUE_NOTIFY: usize = 0x050;
 const REG_STATUS: usize = 0x070;
-const GPU_DEVICE_ID: u32 = 3;
+const GPU_DEVICE_ID: u32 = 3; // DMA-domain identity, not the VirtIO transport device type.
+const VIRTIO_GPU_DEVICE_TYPE: u32 = 16;
 
 const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
 const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
@@ -426,7 +427,7 @@ pub fn initialize(
     if base >= (1 << 30)
         || window_size < 0x200
         || mmio_read(base, REG_MAGIC) != 0x7472_6976
-        || mmio_read(base, REG_DEVICE_ID) != 16
+        || mmio_read(base, REG_DEVICE_ID) != VIRTIO_GPU_DEVICE_TYPE
     {
         return Err(GpuError::BadTransport);
     }
@@ -440,7 +441,7 @@ pub fn initialize(
     }
     // SAFETY: the queue, control buffer and framebuffer are static identity-mapped kernel RAM.
     unsafe {
-        crate::virtio::reset_transport(base as u64, window_size, 16)
+        crate::virtio::reset_transport(base as u64, window_size, VIRTIO_GPU_DEVICE_TYPE)
             .map_err(|_| GpuError::BadTransport)?;
         mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
         mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
@@ -666,7 +667,7 @@ pub fn quiesce_for_recovery() -> Result<(), GpuError> {
         DISPLAY_WIDTH = 0;
         DISPLAY_HEIGHT = 0;
     }
-    crate::virtio::reset_transport(base as u64, size, GPU_DEVICE_ID)
+    crate::virtio::reset_transport(base as u64, size, VIRTIO_GPU_DEVICE_TYPE)
         .map_err(|_| GpuError::BadTransport)?;
     unsafe {
         let domain = addr_of_mut!(DMA_DOMAIN);
