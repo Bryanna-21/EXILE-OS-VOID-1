@@ -377,8 +377,7 @@ pub fn quiesce_for_recovery(device_id: u32) -> Result<(), InputError> {
     unsafe {
         DEVICE_BASES[slot] = 0;
     }
-    crate::virtio::reset_transport(base as u64, size, 18)
-        .map_err(|_| InputError::BadTransport)?;
+    crate::virtio::reset_transport(base as u64, size, 18).map_err(|_| InputError::BadTransport)?;
     // Reset acknowledgement guarantees the device has stopped DMA.
     // SAFETY: no queue memory is revoked before the checked reset succeeds.
     unsafe {
@@ -432,7 +431,9 @@ pub fn poll_event() -> Result<Option<(u32, InputEvent)>, InputError> {
             Err(error) => {
                 // Preserve the other device's availability even when this
                 // queue reports a malformed completion or DMA authorization fault.
-                unsafe { FAULTED[slot] = Some(error); }
+                unsafe {
+                    FAULTED[slot] = Some(error);
+                }
             }
         }
     }
