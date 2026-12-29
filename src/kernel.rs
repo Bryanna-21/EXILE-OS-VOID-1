@@ -78,6 +78,8 @@ pub const SYS_GPU_PRESENT: u64 = 31;
 pub const SYS_CAP_DEVICE_CLASS: u64 = 32;
 pub const SYS_CAP_DUPLICATE: u64 = 33;
 pub const SYS_TERMINATE_CHILD: u64 = 34;
+pub const SYS_WAIT_NONBLOCK: u64 = 35;
+pub const SYS_RECV_NONBLOCK: u64 = 36;
 
 const DEVICE_CLASS_BLOCK: u64 = 1;
 const DEVICE_CLASS_NETWORK: u64 = 2;
@@ -4106,7 +4108,6 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let parent = sched().current;
         let (result, blocked) = locked(|| unsafe {
             match wait_child_locked(parent, a0) {
-                Some(0) if (a1 & 1) != 0 => (Some(0), false),
                 Some(0) => {
                     let Some(key) = sched().thread_key(parent) else {
                         return (None, false);
@@ -4127,7 +4128,6 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         match result {
             Some(value @ 1..=u64::MAX) => fr.set_ret(value),
-            Some(0) if (a1 & 1) != 0 => fr.set_ret(0),
             Some(0) => fr.set_ret(ERR),
             None => {
                 kprintln!(
@@ -4138,6 +4138,19 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 );
                 fr.set_ret(ERR);
             }
+        }
+        return f;
+    }
+    if n == SYS_WAIT_NONBLOCK {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let parent = sched().current;
+        match locked(|| wait_child_locked(parent, a0)) {
+            Some(0) => fr.set_ret(0),
+            Some(value) => fr.set_ret(value),
+            None => fr.set_ret(ERR),
         }
         return f;
     }
@@ -4942,7 +4955,47 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         }
-        let block_if_empty = (a1 & 1) == 0;
+        let block_if_empty = true;
+        match receive_message_or_block(slot, f, block_if_empty) {
+            Ok(Some(message)) => {
+                let mut user_message = UserIpcMessage {
+                    len: message.len as u32,
+                    bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
+                };
+                user_message.bytes[..message.len as usize].copy_from_slice(message.payload());
+                // SAFETY: user_message is a valid kernel object for the duration of the copy.
+                let message_bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        (&user_message as *const UserIpcMessage).cast::<u8>(),
+                        size,
+                    )
+                };
+                fr.set_ret(if copy_to_user(slot, a0, message_bytes, &writable) {
+                    message.len as u64
+                } else {
+                    ERR
+                });
+            }
+            Ok(None) if block_if_empty => return reschedule(f),
+            Ok(None) => fr.set_ret(0),
+            Err(()) => fr.set_ret(ERR),
+        }
+        return f;
+    }
+
+    if n == SYS_RECV_NONBLOCK {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let writable = writable_user_ranges(slot);
+        let size = core::mem::size_of::<UserIpcMessage>();
+        if !user_buffer_valid(slot, a0, size as u64, true, &writable) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let block_if_empty = false;
         match receive_message_or_block(slot, f, block_if_empty) {
             Ok(Some(message)) => {
                 let mut user_message = UserIpcMessage {
