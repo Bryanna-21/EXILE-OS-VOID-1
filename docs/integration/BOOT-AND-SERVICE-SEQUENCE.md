@@ -15,7 +15,7 @@ The designated odd-PID init process is the service supervisor. The even-PID init
 | 3 | Input broker | Runtime | Input READ |
 | 4 | System UI | Runtime and input broker | GPU WRITE |
 
-The fixed manifest is topologically ordered. Each child is launched from the validated embedded init ELF, receives a kernel-created parent/child IPC channel, receives only its declared device authority, and completes a readiness handshake before the next dependent service starts.
+Before launching any child, the supervisor verifies that transferable network READ/WRITE, input READ and GPU WRITE grants exist. If a kernel-only acceptance profile omits VirtIO devices, the graph is skipped without leaving partial children behind. Otherwise the fixed manifest is topologically ordered. Each child is launched from the validated embedded init ELF, receives a kernel-created parent/child IPC channel, receives only its declared device authority, and completes a readiness handshake before the next dependent service starts.
 
 ## Startup and steady state
 
