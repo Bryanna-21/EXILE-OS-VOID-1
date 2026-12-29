@@ -25,14 +25,14 @@ pub const Registry = struct {
         return error.AppNotFound;
     }
     pub fn find(self: *const Registry, id: []const u8) ?manifest_mod.Manifest {
-        for (self.entries) |entry| if (entry) |old| {
+        for (&self.entries) |*entry_ptr| if (entry_ptr.*) |old| {
             if (@import("std").mem.eql(u8, old.manifest.idSlice(), id)) return old.manifest;
         };
         return null;
     }
     pub fn count(self: *const Registry) usize {
         var n: usize = 0;
-        for (&self.entries) |entry_ptr| if (entry_ptr.* != null) {
+        for (&self.entries) |*entry_ptr| if (entry_ptr.* != null) {
             n += 1;
         };
         return n;
