@@ -1,58 +1,52 @@
 # Nebula Mobile
 
-Nebula Mobile is an experimental operating-system implementation. **The authoritative bare-metal kernel is Rust**; Zig implements freestanding userspace and the service, storage, networking, graphics, input and application foundations. Assembly is limited to architecture entry, exception, context and privilege-transition code.
+Nebula Mobile is an experimental operating-system implementation. **Rust `no_std` is the authoritative bare-metal kernel**. Zig implements the separately built userspace, service/runtime, storage, networking, graphics, input and application layers. Assembly is restricted to architecture entry, exception vectors, context switching and privilege transitions.
 
-**Targets:** AArch64 primary; ARMv7-A compatibility. **Integration platform:** QEMU `virt`.
+**Architectures:** AArch64 (primary) and ARMv7-A (compatibility).  
+**Qualification platform:** QEMU `virt`. No physical-device support is claimed.
 
-## Implemented kernel foundation
+## Kernel and process foundation
 
-- Rust `no_std` kernel boot for AArch64 and ARMv7-A.
-- Bounded FDT discovery for RAM banks, reserved regions, CPUs, PSCI, GICv2, PL011 and VirtIO-MMIO topology.
-- Managed frame pool with boot reservations and generational owner-bound leases in a static 2,048-entry lease store; process ELF pages are reclaimed through their recorded leases.
-- Per-slot AArch64 and ARMv7 page tables with checked user-image leaf mapping, walking, unmapping, permission updates and translation invalidation.
-- Page-by-page user buffer permission checks and bounded syscall copy-in/copy-out.
-- GICv2 interrupt acknowledgement/EOI, shared interrupt registration, generic timer and monotonic timekeeping foundation.
-- Fixed-capacity priority scheduler, architecture context switching, EL0/PL0 transitions, generation-tagged process IDs, parent-child spawn/wait/reap and bounded IPC.
-- ELF32/ELF64 static executable validation and page-backed PT_LOAD loading, with process-owned frame leases.
-- Syscall ABI v1, including UART writes, process operations, bounded IPC, one-page data mapping and VirtIO block sector read/write entry points.
-- Process-scoped generational capabilities enforce explicit read/write rights on block-device syscalls; the embedded init receives the initial grant, child processes receive no implicit device authority, and exit/fault revokes grants.
-- A bounded generic driver registry tracks up to 8 driver descriptors and 16 devices, matches VirtIO block, validates MMIO/IRQ resource claims and records probe/active/removal lifecycle states. The live QEMU VirtIO block driver is bound through this registry; network/GPU/input remain discovery-only.
-- The kernel embeds and executes a separately built Zig init ELF in user mode. Init writes a serial marker and validates a QEMU block-sector read.
+- Validated FDT handoff and bounded discovery of RAM banks, reserved regions, CPUs, PSCI, GICv2, PL011 and VirtIO-MMIO devices.
+- Managed frame pool, boot reservations, generational owner-bound leases and bounded shared-frame lifetime.
+- Dynamically owned AArch64 and ARMv7-A page-table frames, checked address-space map/unmap/protect operations, shared mappings and intermediate-table reclamation, within documented fixed-capacity registries.
+- Page-by-page user-range validation, bounded syscall copy-in/copy-out and architecture-specific recoverable user-copy fault handling.
+- Fixed-capacity priority scheduler, architecture context switching, EL0/PL0 transitions, generation-tagged process IDs, ELF32/ELF64 validation and page-backed process loading.
+- Parent/child spawn, wait/reap and bounded IPC; process-owned file, device and IPC capabilities with explicit rights, revocation and restricted transfer.
+- GICv2 interrupt registration/dispatch, architectural timer, monotonic timekeeping, bounded deadlines and deferred work.
+- A bounded driver registry with resource-claim validation and lifecycle tracking for supported VirtIO devices.
 
-## Important kernel limitations
+The kernel remains single-core: SMP execution is disabled and GICv3 is unsupported.
 
-This is not yet a general-purpose or production-ready kernel. Page-table storage is still statically preallocated; dynamic page-table allocation/reclamation, general address-space lifecycle, kernel heap, multi-bank boot mapping and exception-fixup-safe user copies remain incomplete. GICv3 is unsupported. SMP remains disabled.
+## Storage and filesystems
+
+The QEMU boot path probes the configured VirtIO block device and mounts an existing validated NebulaFS v1 or FAT32 volume through `NebulaVfs`. ABI v1 file operations include open/create, read, write, seek, close and directory enumeration. AArch64 and ARMv7-A QEMU tests exercise retained volumes across reboot and cross-architecture mounts.
+
+This is not a journaled, crash-atomic storage stack. VirtIO block requests use a bounded serialized polling queue; flush barriers, power-loss durability and physical-media qualification are not claimed.
+
+## Networking
+
+The QEMU VirtIO network path performs DHCP discovery, bounded Ethernet frame send/receive through capability-checked syscalls, and a gateway ARP round trip. The Zig network layer includes IPv4/UDP/DNS parsing and a bounded UDP endpoint table; QEMU qualification exercises a single UDP/DNS transaction.
+
+TCP connection/stream support, Wi-Fi, DHCP renewal, a general concurrent network stack and physical NIC support are not implemented. Network timeout recovery is wired but deterministic transport fault-injection qualification remains open.
+
+## Graphics and input
+
+- VirtIO GPU 2D scanout is integrated with the Zig software compositor through capability-checked ABI v1 syscall 31. The kernel retains framebuffer and DMA ownership.
+- VirtIO input keyboard/pointer queues deliver validated events to Zig init through ABI v1 syscall 27.
+- The K8 input-recovery branch adds independent bounded reset/rebuild for a faulted input device; deterministic input fault injection and physical keyboard/touchscreen qualification remain open.
+
+There is no accelerated 3D, multiple-display support, complete gesture/layout/input stack or physical display/input qualification. GPU timeout recovery has a deterministic QEMU test; this does not establish physical hardware recovery.
 
 ## Zig userspace
 
-Zig 0.13.0 is pinned in hosted workflows. Rust 1.88.0 is pinned in `rust-toolchain.toml`. Zig modules provide:
-- User ABI and runtime.
-- Service lifecycle/dependency manager foundation.
-- Storage block contract, borrowed RAM disk, NebulaFS v1 and fixed-capacity VFS descriptor layer; these are foundations and not yet a mounted root filesystem.
-- Hardware registry and service lifecycle abstractions.
-- Graphics surfaces/windows/display backend contract and input event queue.
-- Network protocol and interface/service foundations.
-- Application package, permission, lifecycle and registry foundations.
-- Boot dependency planning.
+Zig 0.13.0 is pinned in hosted workflows; Rust 1.88.0 is pinned in `rust-toolchain.toml`. Zig provides the user ABI/runtime, service manager and boot supervisor, storage/VFS abstractions, hardware registry, compositor/window model, input service, network protocol/UDP endpoint modules and application foundations.
 
-**Important:** Most Zig subsystem modules are host-tested abstractions. They are not all wired to live kernel drivers or running as independent service processes.
+The boot supervisor currently qualifies short-lived worker launch, IPC handshakes and wait/reap. It is not yet a persistent production service manager. Several Zig modules remain host-tested abstractions rather than independent long-running services.
 
-## Hardware status on QEMU virt
+## Hosted verification
 
-| Hardware | Current status |
-|---|---|
-| PL011 serial | Operational |
-| GICv2 and generic timer | Operational |
-| VirtIO block | Sector-0 reads and sector-1 write/read-back verified on AArch64 and ARMv7-A QEMU. No mounted filesystem. |
-| VirtIO network | Transport discovery only; no packet I/O driver |
-| VirtIO GPU | Transport discovery only; no display presentation |
-| VirtIO keyboard/mouse | Transport discovery only; no userspace input delivery |
-
-No physical-device support is claimed.
-
-## Hosted build and verification
-
-GitHub Actions builds the Rust kernel and Zig init for AArch64 and ARMv7-A, runs Rust/Zig host tests, checks formatting and ABI constants, and boots QEMU. The current K2–K8 branch extends host tests for frame leases, page-table operations, user permissions, interrupt registration, timekeeping and scheduler wakeup. Latest K6 driver-framework head `ca000f43ace8e6f7a95b5024bad95de246d80f55` passed Host checks `51560397642`, Quality `51560397641`, ARM build/QEMU `51560397656`, and Zig userspace U1 `51560397638`. Later changes still require their own completed workflow runs.
+GitHub Actions runs Rust formatting, host tests and Clippy; Zig formatting and host tests; AArch64 and ARMv7-A builds; QEMU boot and acceptance tests; filesystem persistence checks; and Zig userspace/ABI validation. A queued, pending, cancelled or stale workflow is not a passing result. Use the current pull request's checks for the exact code head.
 
 For developers who already have the pinned toolchains:
 
@@ -73,10 +67,8 @@ zig build integration-tests
 
 ## Experimental Zig kernel bring-up
 
-`build.zig` retains a historical Zig freestanding bring-up target for experiments and legacy host tests. It is **not** the production kernel, is not part of the Rust boot path, and must not be treated as a bootable Nebula kernel. The production kernel remains Rust.
+`build.zig` retains a historical Zig freestanding bring-up target for experiments and legacy host tests. It is **not** the production kernel and is not part of the Rust boot path.
 
-## Release engineering
+## Release status
 
-R1–R5 work is tracked on `release/r1-r5-integrated-system`. U-series and R-series work is preserved separately and is not modified by the kernel implementation branch.
-
-Nebula Mobile is **not release ready**. Persistent service launch/recovery, a mounted root filesystem, operational network/display/input paths, complete process capabilities, stress/security campaigns, performance baselines and physical-device qualification remain open release gates.
+**Nebula Mobile is not release ready.** Remaining gates include persistent production services and restart policy, storage crash consistency/flush semantics, broader network and input functionality, long-duration stress and security campaigns, reproducible performance baselines, independent security review and physical-device/SoC qualification.
