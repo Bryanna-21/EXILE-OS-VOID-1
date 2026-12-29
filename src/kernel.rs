@@ -203,8 +203,14 @@ const GPU_RECOVERY_KEY: RecoveryDeviceKey = RecoveryDeviceKey {
     generation: 1,
 };
 const INPUT_RECOVERY_KEYS: [RecoveryDeviceKey; 2] = [
-    RecoveryDeviceKey { slot: 0, generation: 1 },
-    RecoveryDeviceKey { slot: 1, generation: 1 },
+    RecoveryDeviceKey {
+        slot: 0,
+        generation: 1,
+    },
+    RecoveryDeviceKey {
+        slot: 1,
+        generation: 1,
+    },
 ];
 static mut DEFERRED_WORK: DeferredWorkQueue = DeferredWorkQueue::new();
 static mut TIMEKEEPER: Option<Timekeeper> = None;
@@ -4110,8 +4116,14 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         let event_result = crate::virtio_input::poll_event();
         for _ in 0..2 {
             let fault = locked(crate::virtio_input::take_faulted_device);
-            let Some((device_id, error)) = fault else { break; };
-            kprintln!("virtio-input: device {} queue fault: {:?}", device_id, error);
+            let Some((device_id, error)) = fault else {
+                break;
+            };
+            kprintln!(
+                "virtio-input: device {} queue fault: {:?}",
+                device_id,
+                error
+            );
             if recover_input_after_fault(device_id) {
                 kprintln!("virtio-input: device {} runtime recovery PASS", device_id);
             } else {
