@@ -188,7 +188,16 @@ fn startNextService(
 
 fn startAllServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) bool {
     for (service_manifest.services) |descriptor| {
-        if (!startNextService(supervisor, backend, @intFromEnum(descriptor.id), status)) return false;
+        const id: supervisor_mod.Id = @intFromEnum(descriptor.id);
+        var started = false;
+        var attempts: u8 = 0;
+        while (!started and attempts <= descriptor.restart_limit) : (attempts += 1) {
+            started = startNextService(supervisor, backend, id, status);
+            if (!started and (supervisor.state(id) orelse .failed) != .restart_pending) {
+                return false;
+            }
+        }
+        if (!started) return false;
     }
     return true;
 }
