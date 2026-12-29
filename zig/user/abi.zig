@@ -116,6 +116,8 @@ test "kernel ABI syscall numbers remain stable" {
     try std.testing.expectEqual(@as(u64, 23), SYS_CAP_INFO);
     try std.testing.expectEqual(@as(u64, 24), SYS_CAP_CLOSE);
     try std.testing.expectEqual(@as(u64, 25), SYS_CAP_TRANSFER);
+    try std.testing.expectEqual(@as(u64, 32), SYS_CAP_DEVICE_CLASS);
+    try std.testing.expectEqual(@as(u64, 33), SYS_CAP_DUPLICATE);
     try std.testing.expectEqual(@as(u64, 26), SYS_NET_CONFIG);
     try std.testing.expectEqual(@as(u64, 27), SYS_INPUT_READ);
     try std.testing.expectEqual(@as(u64, 28), SYS_NET_SEND);
