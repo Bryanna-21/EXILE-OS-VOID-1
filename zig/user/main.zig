@@ -216,7 +216,8 @@ fn makeAppExecutionElf(output: []u8) ?[]const u8 {
 fn ensureAppExecutionFixture() bool {
     var expected_buffer: [256]u8 = undefined;
     const expected = makeAppExecutionElf(&expected_buffer) orelse return false;
-    if (syscall.open("/k9app.elf", abi.O_RDONLY)) |fd| {
+    const path = if (builtin.cpu.arch == .aarch64) "/k9app-a64.elf" else "/k9app-a32.elf";
+    if (syscall.open(path, abi.O_RDONLY)) |fd| {
         var stored: [256]u8 = undefined;
         const count = syscall.read(fd, &stored) catch {
             syscall.close(fd) catch {};
@@ -226,7 +227,7 @@ fn ensureAppExecutionFixture() bool {
         if (count != expected.len) return false;
         return std.mem.eql(u8, stored[0..count], expected);
     } else |_| {
-        const fd = syscall.open("/k9app.elf", abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return false;
+        const fd = syscall.open(path, abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return false;
         const written = syscall.writeFile(fd, expected) catch {
             syscall.close(fd) catch {};
             return false;
