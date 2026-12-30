@@ -84,6 +84,7 @@ pub const SYS_TERMINATE_CHILD: u64 = 34;
 pub const SYS_WAIT_NONBLOCK: u64 = 35;
 pub const SYS_RECV_NONBLOCK: u64 = 36;
 pub const SYS_EXEC_FILE: u64 = 37;
+pub const SYS_NET_CONFIG_UPDATE: u64 = 38;
 
 const DEVICE_CLASS_BLOCK: u64 = 1;
 const DEVICE_CLASS_NETWORK: u64 = 2;
@@ -4744,6 +4745,44 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         } else {
             ERR
         });
+        return f;
+    }
+
+    if n == SYS_NET_CONFIG_UPDATE {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        if !process_has_network_right(slot, RIGHT_WRITE) {
+            kprintln!(
+                "security: denied network configuration update for pid={:#x}",
+                process_id(slot)
+            );
+            fr.set_ret(ERR);
+            return f;
+        }
+        let readable = readable_user_ranges(slot);
+        let mut configuration = match crate::virtio_net::configuration() {
+            Some(value) => value,
+            None => {
+                fr.set_ret(ERR);
+                return f;
+            }
+        };
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(
+                (&mut configuration as *mut nebula_core::net::DhcpConfiguration).cast::<u8>(),
+                core::mem::size_of::<nebula_core::net::DhcpConfiguration>(),
+            )
+        };
+        if !copy_from_user(slot, a0, bytes, &readable)
+            || crate::virtio_net::update_configuration(configuration).is_err()
+        {
+            fr.set_ret(ERR);
+        } else {
+            fr.set_ret(bytes.len() as u64);
+        }
         return f;
     }
 
