@@ -114,7 +114,7 @@ class SystemImageTests(unittest.TestCase):
             encoded = IMAGE.canonical_json(manifest)
             path = root / "duplicate.nbi"
             header_and_manifest = IMAGE.HEADER.pack(IMAGE.MAGIC, IMAGE.VERSION, len(encoded)) + encoded
-            padding = b"\\x00" * (payload_offset - len(header_and_manifest))
+            padding = b"\x00" * (payload_offset - len(header_and_manifest))
             path.write_bytes(header_and_manifest + padding + payload)
             with self.assertRaisesRegex(ValueError, "duplicate component"):
                 IMAGE.verify_file(path)
@@ -135,7 +135,7 @@ class SystemImageTests(unittest.TestCase):
             encoded = IMAGE.canonical_json(manifest)
             path = root / "overlap.nbi"
             header_and_manifest = IMAGE.HEADER.pack(IMAGE.MAGIC, IMAGE.VERSION, len(encoded)) + encoded
-            padding = b"\\x00" * (start - len(header_and_manifest))
+            padding = b"\x00" * (start - len(header_and_manifest))
             path.write_bytes(header_and_manifest + padding + payload)
             with self.assertRaisesRegex(ValueError, "overlapping"):
                 IMAGE.verify_file(path)
