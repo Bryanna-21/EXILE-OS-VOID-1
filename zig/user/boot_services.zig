@@ -61,6 +61,18 @@ fn sendParent(command: u8, id: u8) bool {
     return sendMessage(syscall.parentPid(), command, id);
 }
 
+/// Startup notifications are sent to a bounded parent IPC queue. Retry when
+/// it is temporarily full so a capability marker cannot crowd out the READY
+/// message that releases the supervisor's startup wait.
+fn sendParentReliable(command: u8, id: u8) bool {
+    var attempts: usize = 0;
+    while (attempts < 2000) : (attempts += 1) {
+        if (sendParent(command, id)) return true;
+        syscall.sleep(1);
+    }
+    return false;
+}
+
 fn receiveStart(id: u8) bool {
     var attempts: usize = 0;
     while (attempts < 2000) : (attempts += 1) {
@@ -410,49 +422,45 @@ fn renderSystemUi(key_seen: bool, phase: u32) void {
 
 fn runRuntimeWorker(id: u8) noreturn {
     if (!runtimeRegistrySelfTest()) {
-        _ = sendParent('F', id);
+        _ = sendParentReliable('F', id);
         syscall.exit(42);
     }
     if (appExecutionSelfTest()) |passed| {
         if (!passed) {
-            _ = sendParent('F', id);
+            _ = sendParentReliable('F', id);
             syscall.exit(49);
         }
         _ = syscall.write("NEBULA-APP: file-backed executable launch PASS\n") catch {};
     }
-    _ = sendParent('M', id);
-    _ = sendParent('R', id);
+    if (!sendParentReliable('M', id) or !sendParentReliable('R', id)) syscall.exit(50);
     runWorkerLoop(id, null);
 }
 
 fn runNetworkWorker(id: u8) noreturn {
     if (!networkServiceProbe()) {
-        _ = sendParent('F', id);
+        _ = sendParentReliable('F', id);
         syscall.exit(43);
     }
-    _ = sendParent('N', id);
-    _ = sendParent('R', id);
+    if (!sendParentReliable('N', id) or !sendParentReliable('R', id)) syscall.exit(51);
     runWorkerLoop(id, null);
 }
 
 fn runInputWorker(id: u8) noreturn {
     if (!initializeInputService(&input_service_state)) {
-        _ = sendParent('F', id);
+        _ = sendParentReliable('F', id);
         syscall.exit(44);
     }
-    _ = sendParent('I', id);
-    _ = sendParent('R', id);
+    if (!sendParentReliable('I', id) or !sendParentReliable('R', id)) syscall.exit(52);
     runWorkerLoop(id, &input_service_state);
 }
 
 fn runUiWorker(id: u8) noreturn {
     renderSystemUi(false, 0);
     syscall.gpuPresent(ui_pixels[0..]) catch {
-        _ = sendParent('F', id);
+        _ = sendParentReliable('F', id);
         syscall.exit(45);
     };
-    _ = sendParent('D', id);
-    _ = sendParent('R', id);
+    if (!sendParentReliable('D', id) or !sendParentReliable('R', id)) syscall.exit(53);
     runWorkerLoop(id, null);
 }
 
