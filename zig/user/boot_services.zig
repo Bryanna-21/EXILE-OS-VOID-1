@@ -419,54 +419,54 @@ fn fromDhcpConfiguration(config: dhcp.Configuration) abi.NetworkConfig {
 }
 
 fn ingestDhcpReply(frame: []const u8, now: u64) void {
-    const manager = &(network_lease_manager orelse return);
-    const current = toDhcpConfiguration(network_config);
-    const renewed = dhcp.parseReply(frame, network_dhcp_xid, current) catch |err| {
-        if (err == error.Nak) {
-            if (!network_lease_expired) _ = syscall.write("NEBULA-NET: DHCP lease NAK; network paused\n") catch {};
-            network_lease_expired = true;
-        }
-        return;
-    };
-    const updated = fromDhcpConfiguration(renewed);
-    syscall.networkConfigUpdate(&updated) catch return;
-    const route_changed = renewed.address != current.address or renewed.gateway != current.gateway;
-    network_config = updated;
-    manager.apply(renewed, now);
-    network_lease_expired = false;
-    if (route_changed) {
-        // Re-resolve the next-hop MAC before sending any more TCP frames.
-        if (!networkServiceProbe()) network_lease_expired = true;
+    if (network_lease_manager) |*manager| {
+        const current = toDhcpConfiguration(network_config);
+        const renewed = dhcp.parseReply(frame, network_dhcp_xid, current) catch |err| {
+            if (err == error.Nak) {
+                if (!network_lease_expired) _ = syscall.write("NEBULA-NET: DHCP lease NAK; network paused\n") catch {};
+                network_lease_expired = true;
+            }
+            return;
+        };
+        const updated = fromDhcpConfiguration(renewed);
+        syscall.networkConfigUpdate(&updated) catch return;
+        const route_changed = !std.mem.eql(u8, &renewed.address, &current.address) or
+            !std.mem.eql(u8, &renewed.gateway, &current.gateway);
+        network_config = updated;
+        manager.apply(renewed, now);
+        network_lease_expired = false;
+        if (route_changed and !networkServiceProbe()) network_lease_expired = true;
+        _ = syscall.write("NEBULA-NET: DHCP lease renewed PASS\n") catch {};
     }
-    _ = syscall.write("NEBULA-NET: DHCP lease renewed PASS\n") catch {};
+}
+
+fn sendDhcpLeaseRequest(manager: *dhcp.LeaseManager, now: u64, rebind: bool) void {
+    network_dhcp_xid = @truncate(now ^ syscall.currentPid() ^ 0x4e42_4c31);
+    if (network_dhcp_xid == 0) network_dhcp_xid = 1;
+    var frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    const length = dhcp.buildRequest(
+        toDhcpConfiguration(network_config),
+        network_dhcp_xid,
+        network_gateway_mac.octets,
+        rebind,
+        &frame,
+    ) orelse return;
+    if ((syscall.networkSend(frame[0..length]) catch return) == length) manager.requestSent(now);
 }
 
 fn serviceDhcpLease(now: u64) void {
-    const manager = &(network_lease_manager orelse return);
-    switch (manager.poll(now)) {
-        .none => {},
-        .expired => {
-            if (!network_lease_expired) {
-                network_lease_expired = true;
-                _ = syscall.write("NEBULA-NET: DHCP lease expired; network paused\n") catch {};
-            }
-        },
-        .renew, .rebind => |action| {
-            network_dhcp_xid = @truncate(now ^ syscall.currentPid() ^ 0x4e42_4c31);
-            if (network_dhcp_xid == 0) network_dhcp_xid = 1;
-            var frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
-            const rebind = action == .rebind;
-            const length = dhcp.buildRequest(
-                toDhcpConfiguration(network_config),
-                network_dhcp_xid,
-                network_gateway_mac.octets,
-                rebind,
-                &frame,
-            ) orelse return;
-            if ((syscall.networkSend(frame[0..length]) catch return) == length) {
-                manager.requestSent(now);
-            }
-        },
+    if (network_lease_manager) |*manager| {
+        switch (manager.poll(now)) {
+            .none => {},
+            .expired => {
+                if (!network_lease_expired) {
+                    network_lease_expired = true;
+                    _ = syscall.write("NEBULA-NET: DHCP lease expired; network paused\n") catch {};
+                }
+            },
+            .renew => sendDhcpLeaseRequest(manager, now, false),
+            .rebind => sendDhcpLeaseRequest(manager, now, true),
+        }
     }
 }
 
