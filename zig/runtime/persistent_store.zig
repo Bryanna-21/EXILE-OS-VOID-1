@@ -744,3 +744,84 @@ test "new package generation leaves the previous active slot recoverable" {
     var output: [16]u8 = undefined;
     try testing.expectEqualStrings("second", try recovered.loadActive(&output));
 }
+
+
+test "package catalog persists multiple applications and recovers upgrades" {
+    const testing = std.testing;
+    const Fake = struct {
+        files: [98][512]u8 = [_][512]u8{[_]u8{0} ** 512} ** 98,
+        lengths: [98]usize = [_]usize{0} ** 98,
+        offsets: [98]usize = [_]usize{0} ** 98,
+        present: [98]bool = [_]bool{false} ** 98,
+        fn open(ctx: *anyopaque, path: []const u8, flags: u32) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            const index = fakePathIndex(path) orelse return error.NotFound;
+            if (!self.present[index] and (flags & 0x40) == 0) return error.NotFound;
+            if ((flags & 0x40) != 0) self.present[index] = true;
+            if ((flags & 0x200) != 0) self.lengths[index] = 0;
+            self.offsets[index] = 0;
+            return index;
+        }
+        fn read(ctx: *anyopaque, fd: usize, output: []u8) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (fd >= 98 or !self.present[fd]) return error.BadFd;
+            const count = @min(output.len, self.lengths[fd] -| self.offsets[fd]);
+            @memcpy(output[0..count], self.files[fd][self.offsets[fd] .. self.offsets[fd] + count]);
+            self.offsets[fd] += count;
+            return count;
+        }
+        fn write(ctx: *anyopaque, fd: usize, input: []const u8) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (fd >= 98 or !self.present[fd] or input.len > self.files[fd].len -| self.offsets[fd]) return error.NoSpace;
+            @memcpy(self.files[fd][self.offsets[fd] .. self.offsets[fd] + input.len], input);
+            self.offsets[fd] += input.len;
+            self.lengths[fd] = @max(self.lengths[fd], self.offsets[fd]);
+            return input.len;
+        }
+        fn seek(ctx: *anyopaque, fd: usize, offset: u32) anyerror!u32 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (fd >= 98 or offset > self.files[fd].len) return error.BadFd;
+            self.offsets[fd] = offset;
+            return offset;
+        }
+        fn close(_: *anyopaque, _: usize) anyerror!void {}
+    };
+    var fake = Fake{};
+    const io = Io{
+        .context = &fake,
+        .open_fn = Fake.open,
+        .read_fn = Fake.read,
+        .write_fn = Fake.write,
+        .seek_fn = Fake.seek,
+        .close_fn = Fake.close,
+    };
+    const alpha_v1 = try manifest_mod.parse("id=org.nebula.alpha\nname=Alpha\nversion=1.0.0\nexecutable=/apps/alpha.elf\n");
+    const beta_v1 = try manifest_mod.parse("id=org.nebula.beta\nname=Beta\nversion=1.0.0\nexecutable=/apps/beta.elf\n");
+    const alpha_v2 = try manifest_mod.parse("id=org.nebula.alpha\nname=Alpha\nversion=2.0.0\nexecutable=/apps/alpha.elf\n");
+    var catalog = Catalog.init(io);
+    try testing.expectEqual(@as(usize, 0), try catalog.recover());
+    var backend = catalog.backend();
+    try backend.begin_fn(backend.context, &alpha_v1, 9);
+    try backend.write_fn(backend.context, 0, "pkg-alpha");
+    try backend.commit_fn(backend.context);
+    try backend.begin_fn(backend.context, &beta_v1, 8);
+    try backend.write_fn(backend.context, 0, "pkg-beta");
+    try backend.commit_fn(backend.context);
+    try testing.expectEqual(@as(usize, 2), catalog.count());
+
+    var recovered = Catalog.init(io);
+    try testing.expectEqual(@as(usize, 2), try recovered.recover());
+    var output: [64]u8 = undefined;
+    try testing.expectEqualStrings("pkg-alpha", try recovered.load("org.nebula.alpha", &output));
+    try testing.expectEqualStrings("pkg-beta", try recovered.load("org.nebula.beta", &output));
+
+    backend = recovered.backend();
+    try backend.begin_fn(backend.context, &alpha_v2, 12);
+    try backend.write_fn(backend.context, 0, "pkg-alpha-v2");
+    try backend.commit_fn(backend.context);
+    var after_upgrade = Catalog.init(io);
+    try testing.expectEqual(@as(usize, 2), try after_upgrade.recover());
+    const alpha_entry = after_upgrade.find("org.nebula.alpha") orelse return error.TestExpectedEqual;
+    try testing.expectEqualStrings("org.nebula.alpha", alpha_entry.idSlice());
+    try testing.expectEqualStrings("pkg-alpha-v2", try after_upgrade.load("org.nebula.alpha", &output));
+}
