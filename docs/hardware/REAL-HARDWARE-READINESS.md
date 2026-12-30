@@ -14,7 +14,7 @@ The kernel now provides `nebula_core::dma_cache` for both AArch64 and ARMv7-A:
 - Cleans CPU-produced buffers before device reads.
 - Cleans and invalidates device-write buffers before ownership is transferred.
 - Invalidates device-write buffers after completion before the CPU consumes them.
-- Uses the architecture's cache-maintenance instructions and a completion `DSB SY`.
+- Uses the architecture's cache-maintenance instructions bracketed by `DSB SY` barriers.
 - Rounds maintenance to cache-line boundaries and rejects address arithmetic overflow.
 - Page-aligns DMA objects that could otherwise share cache lines with unrelated CPU-owned data.
 - Applies synchronization to block requests/data/status, network queues and packet buffers, GPU command/control/framebuffer memory, and input event queues.
