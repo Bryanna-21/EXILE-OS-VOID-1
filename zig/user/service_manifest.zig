@@ -28,7 +28,7 @@ pub const services = [_]Descriptor{
         .restart_policy = .on_failure,
         .restart_limit = 2,
         .device_class = abi.DEVICE_CLASS_BLOCK,
-        .device_rights = abi.CAP_RIGHT_READ,
+        .device_rights = abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE,
     },
     .{
         .id = .network,
