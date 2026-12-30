@@ -725,6 +725,41 @@ fn install_high_mmio(
     Ok(())
 }
 
+fn qualify_high_mmio_mapper(roots: &mut [L1; MAX_THREADS]) -> Result<(), &'static str> {
+    if install_high_mmio(roots, &[(RAM_BASE + PAGE, PAGE)], &[], &[]).is_ok() {
+        return Err("ARMv7-A high MMIO mapper accepted a window inside the RAM aperture");
+    }
+    install_high_mmio(roots, &[(HIGH_MMIO_FIRST_GB, PAGE)], &[], &[])?;
+
+    let descriptor = roots[0].0[3072];
+    if descriptor & 0b11 != 0b01 {
+        return Err("ARMv7-A high MMIO mapper self-test did not install a coarse table");
+    }
+    let table = (descriptor & 0xffff_fc00) as *const u32;
+    // SAFETY: the self-test just installed a static coarse table at this descriptor.
+    let leaf = unsafe { *table };
+    if leaf != pt32::small_page(HIGH_MMIO_FIRST_GB as u32, Kind::Device) {
+        return Err("ARMv7-A high MMIO mapper self-test produced an invalid Device page");
+    }
+    if install_high_mmio(roots, &[(HIGH_MMIO_FIRST_GB, PAGE)], &[], &[]).is_ok() {
+        return Err("ARMv7-A high MMIO mapper accepted a duplicate page");
+    }
+
+    for root in roots.iter_mut() {
+        root.0[3072] = 0;
+    }
+    // SAFETY: the temporary self-test mapping has been detached from every root.
+    unsafe {
+        core::ptr::write_bytes(
+            (&raw mut HIGH_MMIO_L2).cast::<HighMmioL2>(),
+            0,
+            MAX_HIGH_MMIO_L2,
+        );
+        (&mut *(&raw mut HIGH_MMIO_L2_SECTIONS)).fill(u16::MAX);
+    }
+    Ok(())
+}
+
 pub fn mmu_enable(
     banks: &[(u64, u64)],
     reserved: &[(u64, u64)],
@@ -792,6 +827,7 @@ pub fn mmu_enable(
                 *entry = pt32::small_page(pa as u32, kind);
             }
         }
+        qualify_high_mmio_mapper(l1s)?;
         install_high_mmio(l1s, mmio, banks, reserved)?;
         asm!(
             "dsb",
