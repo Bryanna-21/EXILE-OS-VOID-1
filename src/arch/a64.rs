@@ -348,7 +348,7 @@ static mut SPACES: [Space; MAX_THREADS] = [Space {
 // High MMIO is identity-mapped through shared kernel-only tables. The bounded
 // pool avoids allocating page-table memory before the frame allocator is ready.
 const MAX_HIGH_MMIO_L2: usize = 16;
-const MAX_HIGH_MMIO_L3: usize = 128;
+const MAX_HIGH_MMIO_L3: usize = 32;
 const MAX_HIGH_MMIO_PAGES: usize = 4096;
 const HIGH_MMIO_FIRST_GB: u64 = RAM_BASE + (2 << 30);
 #[repr(C, align(4096))]
@@ -616,6 +616,8 @@ pub fn install_granular_ram_mappings(
 fn install_high_mmio(
     spaces: &mut [Space; MAX_THREADS],
     regions: &[(u64, u64)],
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
 ) -> Result<(), &'static str> {
     let l2_tables = unsafe { &mut *(&raw mut HIGH_MMIO_L2) };
     let l3_tables = unsafe { &mut *(&raw mut HIGH_MMIO_L3) };
@@ -650,6 +652,9 @@ fn install_high_mmio(
             mapped_pages += 1;
             if mapped_pages > MAX_HIGH_MMIO_PAGES {
                 return Err("high MMIO page capacity exceeded");
+            }
+            if range_overlaps(banks, page, PAGE) || range_overlaps(reserved, page, PAGE) {
+                return Err("page-rounded high MMIO overlaps RAM or reserved memory");
             }
             let root_index = (page >> 30) as usize;
             if root_index < 3 || root_index >= 512 {
@@ -779,7 +784,7 @@ pub fn mmu_enable(
                 s.l3.0[p] = pt::page_desc(pa, kind);
             }
         }
-        install_high_mmio(spaces, mmio)?;
+        install_high_mmio(spaces, mmio, banks, reserved)?;
         let parange: u64;
         asm!("mrs {0}, id_aa64mmfr0_el1", out(reg) parange, options(nomem, nostack));
         asm!(
