@@ -19,8 +19,8 @@ fn map_error(error: crate::virtio_blk::BlockError) -> KernelError {
     match error {
         crate::virtio_blk::BlockError::Timeout => KernelError::Timeout,
         crate::virtio_blk::BlockError::SectorOutOfRange => KernelError::Io,
+        crate::virtio_blk::BlockError::UnsupportedVersion => KernelError::Unsupported,
         crate::virtio_blk::BlockError::BadTransport
-        | crate::virtio_blk::BlockError::UnsupportedVersion
         | crate::virtio_blk::BlockError::QueueUnavailable
         | crate::virtio_blk::BlockError::CapacityUnavailable
         | crate::virtio_blk::BlockError::IoError(_) => KernelError::Io,
