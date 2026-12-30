@@ -290,7 +290,7 @@ pub const Connection = struct {
                 return .timed_out;
             }
             self.retries += 1;
-            const shift: u6 = @min(self.retries, 5);
+            const shift: u6 = @intCast(@min(self.retries, 5));
             self.retransmit_deadline = now + (initial_rto_ticks << shift);
             return .retransmit;
         }
