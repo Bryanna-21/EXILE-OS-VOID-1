@@ -969,6 +969,23 @@ pub fn with_frames<R>(f: impl FnOnce(&mut FramePool<'static>) -> R) -> R {
     locked(|| f(frames()))
 }
 
+/// Drain address-space releases deferred by earlier user-process exits.
+/// The caller must be running under the kernel root; an active process root is
+/// never destroyed. This is also used to establish a stable frame baseline in
+/// the boot-time process-reclamation qualification.
+pub fn reclaim_pending_user_images() -> bool {
+    locked(|| {
+        let active = unsafe { ACTIVE_SPACE };
+        for slot in 1..MAX_THREADS {
+            let pending = unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] };
+            if pending && slot != active {
+                release_user_image_locked(slot);
+            }
+        }
+        (1..MAX_THREADS).all(|slot| !unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] })
+    })
+}
+
 /// Physical root for a live dynamic process address space, if the slot has one.
 /// Called by the architecture switch path with IRQs masked.
 pub fn address_space_root(slot: usize) -> Option<u64> {
