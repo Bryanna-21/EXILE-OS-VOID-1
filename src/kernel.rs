@@ -1463,6 +1463,11 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     // SAFETY: BootHandoff checked alignment, RAM containment, bounded size and image overlap.
     let blob = unsafe { core::slice::from_raw_parts(dtb_ptr as *const u8, total as usize) };
     let info = discover_platform(blob);
+    for mmio in info.mmio_regions.iter().flatten() {
+        if !virt::mmio_range_is_mapped(mmio.base, mmio.size) {
+            fatal("DTB MMIO resource is outside the currently mapped Device aperture");
+        }
+    }
     let mut memory_map = MemoryHandoff::new();
     for bank in info.memory_banks.iter().flatten() {
         if memory_map
