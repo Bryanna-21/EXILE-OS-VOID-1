@@ -57,20 +57,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const udp_module = b.createModule(.{ .root_source_file = b.path("zig/network/udp.zig"), .target = user_target, .optimize = optimize });
-    const tcp_transport_module = b.createModule(.{
-        .root_source_file = b.path("zig/network/transport.zig"),
-        .target = user_target,
-        .optimize = optimize,
-    });
-    tcp_transport_module.addImport("types", network_types_module);
-    const tcp_session_module = b.createModule(.{
-        .root_source_file = b.path("zig/network/tcp_service.zig"),
-        .target = user_target,
-        .optimize = optimize,
-    });
-    tcp_session_module.addImport("types", network_types_module);
-    tcp_session_module.addImport("transport.zig", tcp_transport_module);
-    userspace.root_module.addImport("tcp_service", tcp_session_module);
     const network_service_module = b.createModule(.{
         .root_source_file = b.path("zig/network/service.zig"),
         .target = user_target,
@@ -94,7 +80,37 @@ pub fn build(b: *std.Build) void {
     userspace.root_module.addImport("arp", arp_module);
     userspace.root_module.addImport("ethernet", ethernet_module);
     userspace.root_module.addImport("network_types", network_types_module);
+    const checksum_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/checksum.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
     const ipv4_module = b.createModule(.{ .root_source_file = b.path("zig/network/ipv4.zig"), .target = user_target, .optimize = optimize });
+    ipv4_module.addImport("checksum.zig", checksum_module);
+    const tcp_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/tcp.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    tcp_module.addImport("checksum.zig", checksum_module);
+    const tcp_transport_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/transport.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    tcp_transport_module.addImport("types", network_types_module);
+    tcp_transport_module.addImport("ethernet.zig", ethernet_module);
+    tcp_transport_module.addImport("ipv4.zig", ipv4_module);
+    tcp_transport_module.addImport("tcp.zig", tcp_module);
+    const tcp_session_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/tcp_service.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    tcp_session_module.addImport("types", network_types_module);
+    tcp_session_module.addImport("tcp.zig", tcp_module);
+    tcp_session_module.addImport("transport.zig", tcp_transport_module);
+    userspace.root_module.addImport("tcp_service", tcp_session_module);
     const dns_module = b.createModule(.{ .root_source_file = b.path("zig/network/dns.zig"), .target = user_target, .optimize = optimize });
     userspace.root_module.addImport("ipv4", ipv4_module);
     userspace.root_module.addImport("udp", udp_module);
