@@ -457,7 +457,6 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
     Ok(())
 }
 
-
 /// Whether the transport and device negotiated VIRTIO_BLK_F_FLUSH.
 pub fn supports_flush() -> bool {
     unsafe { FLUSH_SUPPORTED }
@@ -668,7 +667,6 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod feature_tests {
