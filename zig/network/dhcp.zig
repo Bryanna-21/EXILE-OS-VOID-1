@@ -175,7 +175,9 @@ pub fn parseReply(
                 if (length != 4) return error.InvalidPacket;
                 const mask = read32(option, 0);
                 const prefix: u8 = @intCast(@clz(~mask));
-                const expected: u32 = if (prefix == 0) 0 else std.math.maxInt(u32) << (32 - prefix);
+                const all_ones: u32 = std.math.maxInt(u32);
+                const shift: u5 = @intCast(32 - prefix);
+                const expected: u32 = if (prefix == 0) 0 else all_ones << shift;
                 if (mask != expected) return error.InvalidPacket;
                 result.prefix = prefix;
             },
