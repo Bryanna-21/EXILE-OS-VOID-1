@@ -150,7 +150,7 @@ pub fn validateSigned(
 test "signed package authenticates metadata and executable for the selected architecture" {
     const t = std.testing;
     const manifest = "id=org.nebula.signed\nname=Signed\nversion=1.0.0\nexecutable=/apps/signed.elf\n";
-    var executable = [_]u8{0} ** 24;
+    var executable = [_]u8{0} ** 28;
     @memcpy(executable[0..4], "\x7fELF");
     executable[4] = 2;
     executable[5] = 1;
@@ -206,7 +206,7 @@ test "signed package authenticates metadata and executable for the selected arch
     // Recompute the non-authenticating CRC after payload tampering: Ed25519
     // must still reject the altered executable because the signature covers it.
     var tampered = bytes;
-    tampered[executable_start] ^= 1;
+    tampered[executable_start + 24] ^= 1;
     const tampered_crc = crc32(tampered[executable_start..crc_offset]);
     tampered[crc_offset] = @truncate(tampered_crc >> 24);
     tampered[crc_offset + 1] = @truncate(tampered_crc >> 16);
