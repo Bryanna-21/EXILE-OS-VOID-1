@@ -1,5 +1,5 @@
 const checksum = @import("checksum.zig");
-pub const Error = error{ Truncated, InvalidHeaderLength, InvalidChecksum };
+pub const Error = error{ Truncated, InvalidHeaderLength, InvalidChecksum, OutputTooSmall, PayloadTooLarge };
 pub const Segment = struct { source_port: u16, destination_port: u16, sequence: u32, acknowledgement: u32, flags: u9, window: u16, payload: []const u8 };
 fn read16(b: []const u8, i: usize) u16 {
     return (@as(u16, b[i]) << 8) | b[i + 1];
@@ -14,6 +14,58 @@ fn accumulate(initial: u64, bytes: []const u8) u64 {
     if (i < bytes.len) sum += @as(u16, bytes[i]) << 8;
     return sum;
 }
+fn write16(b: []u8, i: usize, value: u16) void {
+    b[i] = @truncate(value >> 8);
+    b[i + 1] = @truncate(value);
+}
+fn write32(b: []u8, i: usize, value: u32) void {
+    b[i] = @truncate(value >> 24);
+    b[i + 1] = @truncate(value >> 16);
+    b[i + 2] = @truncate(value >> 8);
+    b[i + 3] = @truncate(value);
+}
+
+/// Encode a bounded TCP segment with a 20-byte header and a valid IPv4
+/// pseudo-header checksum. Options are intentionally not emitted.
+pub fn encode(
+    source_port: u16,
+    destination_port: u16,
+    sequence: u32,
+    acknowledgement: u32,
+    flags: u9,
+    window: u16,
+    payload: []const u8,
+    source: [4]u8,
+    destination: [4]u8,
+    output: []u8,
+) Error![]const u8 {
+    if (payload.len > 65515) return error.PayloadTooLarge;
+    const total = 20 + payload.len;
+    if (output.len < total) return error.OutputTooSmall;
+    @memset(output[0..total], 0);
+    write16(output, 0, source_port);
+    write16(output, 2, destination_port);
+    write32(output, 4, sequence);
+    write32(output, 8, acknowledgement);
+    output[12] = 0x50 | @as(u8, @truncate(flags >> 8));
+    output[13] = @truncate(flags);
+    write16(output, 14, window);
+    @memcpy(output[20..total], payload);
+
+    var pseudo: [12]u8 = undefined;
+    @memcpy(pseudo[0..4], &source);
+    @memcpy(pseudo[4..8], &destination);
+    pseudo[8] = 0;
+    pseudo[9] = 6;
+    pseudo[10] = @truncate(total >> 8);
+    pseudo[11] = @truncate(total);
+    var sum = accumulate(0, &pseudo);
+    sum = accumulate(sum, output[0..total]);
+    while (sum >> 16 != 0) sum = (sum & 0xffff) + (sum >> 16);
+    write16(output, 16, @truncate(~sum));
+    return output[0..total];
+}
+
 pub fn parse(packet: []const u8, source: [4]u8, destination: [4]u8) Error!Segment {
     if (packet.len < 20) return error.Truncated;
     const header_len: usize = @as(usize, packet[12] >> 4) * 4;
@@ -443,4 +495,32 @@ test "TCP simultaneous close retains FIN retransmission until acknowledgement" {
     };
     try t.expectEqual(Action.send_ack, try connection.onSegment(remote, local, peer_ack, 13));
     try t.expectEqual(State.time_wait, connection.state);
+}
+
+test "TCP wire encoder and parser preserve tuple sequence flags and payload" {
+    const t = @import("std").testing;
+    const source = [4]u8{ 192, 0, 2, 10 };
+    const destination = [4]u8{ 192, 0, 2, 20 };
+    var bytes: [64]u8 = undefined;
+    const encoded = try encode(41000, 443, 0x10203040, 0x50607080, 0x112, 4096, "nebula", source, destination, &bytes);
+    const parsed = try parse(encoded, source, destination);
+    try t.expectEqual(@as(u16, 41000), parsed.source_port);
+    try t.expectEqual(@as(u16, 443), parsed.destination_port);
+    try t.expectEqual(@as(u32, 0x10203040), parsed.sequence);
+    try t.expectEqual(@as(u32, 0x50607080), parsed.acknowledgement);
+    try t.expectEqual(@as(u9, 0x112), parsed.flags);
+    try t.expectEqualStrings("nebula", parsed.payload);
+    try t.expectError(error.OutputTooSmall, encode(1, 2, 3, 4, 2, 1024, "payload", source, destination, bytes[0..8]));
+}
+
+test "TCP wire parser rejects a modified payload checksum" {
+    const t = @import("std").testing;
+    const source = [4]u8{ 10, 0, 2, 15 };
+    const destination = [4]u8{ 10, 0, 2, 2 };
+    var bytes: [32]u8 = undefined;
+    const encoded = try encode(40000, 80, 1, 0, 2, 1024, "x", source, destination, &bytes);
+    var damaged = [_]u8{0} ** 32;
+    @memcpy(damaged[0..encoded.len], encoded);
+    damaged[20] ^= 1;
+    try t.expectError(error.InvalidChecksum, parse(damaged[0..encoded.len], source, destination));
 }

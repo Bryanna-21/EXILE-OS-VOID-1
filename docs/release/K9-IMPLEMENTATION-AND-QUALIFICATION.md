@@ -81,9 +81,7 @@ ordered receive buffering, duplicate/out-of-order handling, FIN transitions,
 TIME_WAIT expiry and a finite exponential retransmission budget. Host tests cover
 handshake, stream delivery, close and timeout exhaustion.
 
-This is protocol-state logic, not a complete TCP transport. It is not yet wired
-to Ethernet/IP packet transmission and reception, socket syscalls, retransmission
-timers in the network service, congestion control, or QEMU end-to-end host tests.
+The TCP module now has a bounded wire encoder and an Ethernet-II/IPv4/TCP packet-path codec. Host tests round-trip SYN/data frames through all three headers and validate both IPv4 and TCP checksums. This is a packet codec, not yet a live TCP transport: the connection state machine is not wired to the VirtIO RX/TX loop, socket syscalls, retransmission timers in the resident network service, congestion control, or QEMU end-to-end host tests.
 The project must not advertise general TCP connectivity on this basis.
 
 ## Required K9 verification
@@ -109,7 +107,7 @@ release gate. Remaining work includes:
 
 - A production persistent package-store backend with atomic activation, uninstall,
   rollback and reboot recovery; trusted publisher-key provisioning and rotation.
-- TCP packet-path and socket ABI integration, plus DHCP lease renewal/rebinding
+- Live TCP connection-state integration with the packet codec, socket ABI integration, plus DHCP lease renewal/rebinding
   and end-to-end QEMU network tests.
 - Journaled or otherwise crash-consistent filesystem metadata and power-loss
   fault injection; storage multi-request queueing and stronger recovery tests.

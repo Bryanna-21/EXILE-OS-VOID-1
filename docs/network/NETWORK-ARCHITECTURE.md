@@ -34,3 +34,13 @@ TCP connection/stream support, Wi-Fi drivers, DHCP renewal, route discovery, add
 ## Verification boundary
 
 Unit tests validate bounds, packet framing, checksums and state. QEMU tests establish the specific DHCP, ARP and DNS transactions described above; they do not establish general Internet connectivity or physical Ethernet/Wi-Fi support.
+
+
+## TCP wire packet codec (K9 continuation)
+
+The TCP protocol module can encode a bounded 20-byte-header segment with an
+IPv4 pseudo-header checksum. The packet-path codec wraps and validates
+Ethernet-II, IPv4 and TCP headers using caller-owned buffers. Host tests cover
+tuple/sequence/flags/payload round trips and checksum rejection. This codec is
+not yet attached to the live VirtIO network polling loop or exposed as a socket
+syscall; the TCP state machine remains a separately tested protocol component.
