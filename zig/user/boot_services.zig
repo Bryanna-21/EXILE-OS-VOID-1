@@ -7,6 +7,7 @@ const service_manager = @import("service_manager.zig");
 const build_options = @import("build_options");
 const runtime_manifest = app_registry.manifest_parser;
 const app_registry = @import("app_registry");
+const app_lifecycle = @import("../runtime/lifecycle.zig");
 const input_service = @import("input_service");
 
 const network_types = @import("network_types");
@@ -245,6 +246,31 @@ fn runtimeRegistrySelfTest() bool {
         runtime_registry.find("org.nebula.terminal") != null;
 }
 
+/// Exercise the real file-backed execution path when a filesystem image is
+/// present. Blank-media kernel qualification skips this optional app fixture;
+/// filesystem acceptance profiles create it before the resident services start.
+fn appExecutionSelfTest() ?bool {
+    const fd = syscall.open("/k9app.elf", abi.O_RDONLY) catch return null;
+    syscall.close(fd) catch return false;
+
+    const manifest = runtime_manifest.parse(
+        "id=org.nebula.k9-exec-test\\nname=K9 Execution Test\\nversion=1.0.0\\nexecutable=/k9app.elf\\npermissions=none\\n",
+    ) catch return false;
+    var manager = app_lifecycle.Manager{};
+    manager.attachBackend(backend_mod.applicationBackend());
+    const app_id = manager.register(manifest) catch return false;
+    _ = manager.launch(app_id) catch return false;
+
+    var attempts: usize = 0;
+    while (attempts < 2000) : (attempts += 1) {
+        const status = manager.poll(app_id) catch return false;
+        if (status) |exit_code| return exit_code == 0;
+        syscall.sleep(1);
+    }
+    _ = manager.stop(app_id) catch {};
+    return false;
+}
+
 fn networkServiceProbe() bool {
     var config: abi.NetworkConfig = undefined;
     syscall.networkConfig(&config) catch return false;
@@ -320,6 +346,13 @@ fn runRuntimeWorker(id: u8) noreturn {
     if (!runtimeRegistrySelfTest()) {
         _ = sendParent('F', id);
         syscall.exit(42);
+    }
+    if (appExecutionSelfTest()) |passed| {
+        if (!passed) {
+            _ = sendParent('F', id);
+            syscall.exit(49);
+        }
+        _ = syscall.write("NEBULA-APP: file-backed executable launch PASS\\n") catch {};
     }
     _ = sendParent('M', id);
     _ = sendParent('R', id);
@@ -520,6 +553,10 @@ fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supe
 /// daemons remain resident; the CI image uses a bounded exercise and clean shutdown.
 // Avoid partial child trees on kernel-only profiles without the full device grant set.
 fn requiredServiceDevicesAvailable() bool {
+    const block = findDeviceCapability(
+        abi.DEVICE_CLASS_BLOCK,
+        abi.CAP_RIGHT_READ | abi.CAP_RIGHT_TRANSFER,
+    ) != null;
     const network = findDeviceCapability(
         abi.DEVICE_CLASS_NETWORK,
         abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
@@ -532,7 +569,7 @@ fn requiredServiceDevicesAvailable() bool {
         abi.DEVICE_CLASS_GPU,
         abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
     ) != null;
-    return network and input and gpu;
+    return block and network and input and gpu;
 }
 
 pub fn run() ?bool {
