@@ -986,6 +986,30 @@ pub fn reclaim_pending_user_images() -> bool {
     })
 }
 
+/// Reclaim kernel stacks belonging to dead threads once the caller is running
+/// on a different stack. Zombie user processes retain their stacks until reap.
+pub fn reclaim_dead_kernel_stacks() -> bool {
+    locked(|| {
+        let current = sched().current;
+        let mut released = true;
+        for slot in 1..MAX_THREADS {
+            if slot == current || sched().threads[slot].state != ThreadState::Dead {
+                continue;
+            }
+            let stack = unsafe { KSTACKS[slot] };
+            if stack == 0 {
+                continue;
+            }
+            if frames().free_contig(stack, STACK_FRAMES).is_err() {
+                released = false;
+            } else {
+                unsafe { KSTACKS[slot] = 0 };
+            }
+        }
+        released
+    })
+}
+
 /// Physical root for a live dynamic process address space, if the slot has one.
 /// Called by the architecture switch path with IRQs masked.
 pub fn address_space_root(slot: usize) -> Option<u64> {
