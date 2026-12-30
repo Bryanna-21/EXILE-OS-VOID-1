@@ -480,6 +480,10 @@ pub extern "C" fn supervisor(_: usize) {
         "deferred user address spaces are reclaimed before frame baseline",
         crate::kernel::reclaim_pending_user_images(),
     );
+    check(
+        "dead kernel-thread stacks are reclaimed before frame baseline",
+        crate::kernel::reclaim_dead_kernel_stacks(),
+    );
     let init_frames_before = with_frames(|pool| pool.free_frames());
     let init_pids = (
         crate::kernel::spawn_embedded_init(),
@@ -529,11 +533,17 @@ pub extern "C" fn supervisor(_: usize) {
         "deferred user address spaces are reclaimed after init exit",
         deferred_reclaimed_after_init,
     );
+    let dead_stacks_reclaimed_after_init = crate::kernel::reclaim_dead_kernel_stacks();
+    check(
+        "dead kernel-thread stacks are reclaimed after init exit",
+        dead_stacks_reclaimed_after_init,
+    );
     let init_frames_after = with_frames(|pool| pool.free_frames());
     check(
         "simultaneous managed ELF address spaces release all frames after reap",
         init_results == Some((Some(EXITED), Some(EXITED)))
             && deferred_reclaimed_after_init
+            && dead_stacks_reclaimed_after_init
             && init_frames_after == init_frames_before,
     );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
