@@ -94,12 +94,6 @@ pub fn build(b: *std.Build) void {
     input_service_module.addImport("../graphics/window.zig", graphics_window_module);
     input_service_module.addImport("../graphics/surface.zig", graphics_surface_module);
     userspace.root_module.addImport("input_service", input_service_module);
-    const app_registry_module = b.createModule(.{
-        .root_source_file = b.path("zig/runtime/registry.zig"),
-        .target = user_target,
-        .optimize = optimize,
-    });
-    userspace.root_module.addImport("app_registry", app_registry_module);
     userspace.entry = .{ .symbol_name = "_start" };
     userspace.setLinkerScript(b.path(if (std.mem.eql(u8, user_arch_name, "aarch64")) "linker-user-a64.ld" else "linker-user-a32.ld"));
     // Embedded init images must stay within the kernel's fixed first-2-MiB boot window.
