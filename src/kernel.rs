@@ -1685,10 +1685,14 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                             if crate::virtio_blk::supports_flush() {
                                 match locked(crate::virtio_blk::flush) {
                                     Ok(()) => kprintln!("virtio-blk: flush barrier PASS"),
-                                    Err(error) => kprintln!("virtio-blk: flush barrier failed: {:?}", error),
+                                    Err(error) => {
+                                        kprintln!("virtio-blk: flush barrier failed: {:?}", error)
+                                    }
                                 }
                             } else {
-                                kprintln!("virtio-blk: flush barrier unsupported; durability not claimed");
+                                kprintln!(
+                                    "virtio-blk: flush barrier unsupported; durability not claimed"
+                                );
                             }
                             // Never write test markers into an attached disk. Mount only
                             // an existing, validated NebulaFS volume; unknown media stays untouched.
