@@ -218,9 +218,10 @@ test "signed package authenticates metadata and executable for the selected arch
         validateSigned(&tampered, key_pair.public_key.toBytes(), 183),
     );
 
-    bytes[header_size] ^= 1;
+    const signed_name_offset = header_size + "id=org.nebula.signed\\nname=".len;
+    bytes[signed_name_offset] ^= 1;
     try t.expectError(
-        error.InvalidManifest,
+        error.InvalidSignature,
         validateSigned(&bytes, key_pair.public_key.toBytes(), 183),
     );
 }
