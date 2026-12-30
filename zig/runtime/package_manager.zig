@@ -124,27 +124,39 @@ test "package manager provisions a root-signed publisher and recovers signed app
         fn close(_: *anyopaque, _: usize) anyerror!void {}
     };
 
-    fn write16be(bytes: []u8, offset: usize, value: u16) void {
-        bytes[offset] = @truncate(value >> 8);
-        bytes[offset + 1] = @truncate(value);
-    }
-    fn write32be(bytes: []u8, offset: usize, value: u32) void {
-        bytes[offset] = @truncate(value >> 24);
-        bytes[offset + 1] = @truncate(value >> 16);
-        bytes[offset + 2] = @truncate(value >> 8);
-        bytes[offset + 3] = @truncate(value);
-    }
-    fn crc32(bytes: []const u8) u32 {
-        var crc: u32 = 0xffff_ffff;
-        for (bytes) |byte| {
-            crc ^= byte;
-            for (0..8) |_| {
-                const mask = @as(u32, 0) -% (crc & 1);
-                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-            }
+    const Helpers = struct {
+        fn write16be(bytes: []u8, offset: usize, value: u16) void {
+            bytes[offset] = @truncate(value >> 8);
+            bytes[offset + 1] = @truncate(value);
         }
-        return ~crc;
-    }
+        fn write32be(bytes: []u8, offset: usize, value: u32) void {
+            bytes[offset] = @truncate(value >> 24);
+            bytes[offset + 1] = @truncate(value >> 16);
+            bytes[offset + 2] = @truncate(value >> 8);
+            bytes[offset + 3] = @truncate(value);
+        }
+        fn write16le(bytes: []u8, offset: usize, value: u16) void {
+            bytes[offset] = @truncate(value);
+            bytes[offset + 1] = @truncate(value >> 8);
+        }
+        fn write32le(bytes: []u8, offset: usize, value: u32) void {
+            bytes[offset] = @truncate(value);
+            bytes[offset + 1] = @truncate(value >> 8);
+            bytes[offset + 2] = @truncate(value >> 16);
+            bytes[offset + 3] = @truncate(value >> 24);
+        }
+        fn crc32(bytes: []const u8) u32 {
+            var crc: u32 = 0xffff_ffff;
+            for (bytes) |byte| {
+                crc ^= byte;
+                for (0..8) |_| {
+                    const mask = @as(u32, 0) -% (crc & 1);
+                    crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+                }
+            }
+            return ~crc;
+        }
+    };
 
     const root_seed = [_]u8{0x35} ** Ed25519.KeyPair.seed_length;
     const publisher_seed = [_]u8{0x57} ** Ed25519.KeyPair.seed_length;
@@ -152,12 +164,9 @@ test "package manager provisions a root-signed publisher and recovers signed app
     const publisher = try Ed25519.KeyPair.create(publisher_seed);
     var bundle: [112]u8 = undefined;
     @memcpy(bundle[0..8], "NBLKEY1\x00");
-    write16be(&bundle, 8, 1);
-    bundle[10] = 0;
-    bundle[11] = 0;
-    bundle[12] = 0;
-    bundle[13] = 1;
-    write16be(&bundle, 14, 1);
+    Helpers.write16le(&bundle, 8, 1);
+    Helpers.write32le(&bundle, 10, 1);
+    Helpers.write16le(&bundle, 14, 1);
     const publisher_bytes = publisher.public_key.toBytes();
     @memcpy(bundle[16..48], &publisher_bytes);
     const trust_domain = "NEBULA-TRUST-BUNDLE-V1\x00";
@@ -174,20 +183,20 @@ test "package manager provisions a root-signed publisher and recovers signed app
     executable[4] = 2;
     executable[5] = 1;
     executable[6] = 1;
-    write16be(&executable, 16, 2);
-    write16be(&executable, 18, 183);
-    write32be(&executable, 20, 1);
+    Helpers.write16le(&executable, 16, 2);
+    Helpers.write16le(&executable, 18, 183);
+    Helpers.write32le(&executable, 20, 1);
     const signed_len = 16 + manifest_text.len + executable.len + 4;
     var package_bytes: [signed_len + 64]u8 = undefined;
     @memcpy(package_bytes[0..8], "NBLPKG2\x00");
-    write16be(&package_bytes, 8, 2);
-    write16be(&package_bytes, 10, @intCast(manifest_text.len));
-    write32be(&package_bytes, 12, @intCast(executable.len));
+    Helpers.write16be(&package_bytes, 8, 2);
+    Helpers.write16be(&package_bytes, 10, @intCast(manifest_text.len));
+    Helpers.write32be(&package_bytes, 12, @intCast(executable.len));
     @memcpy(package_bytes[16 .. 16 + manifest_text.len], manifest_text);
     const executable_start = 16 + manifest_text.len;
     @memcpy(package_bytes[executable_start .. executable_start + executable.len], &executable);
     const crc_offset = executable_start + executable.len;
-    write32be(&package_bytes, crc_offset, crc32(&executable));
+    Helpers.write32be(&package_bytes, crc_offset, Helpers.crc32(&executable));
     const signature_domain = package_mod.signature_domain;
     var package_message: [signature_domain.len + signed_len]u8 = undefined;
     @memcpy(package_message[0..signature_domain.len], signature_domain);
