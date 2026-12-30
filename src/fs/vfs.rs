@@ -277,16 +277,18 @@ mod tests {
 
     impl FileSystem for MockFs {
         fn lookup(&mut self, path: &str) -> Result<Node> {
-            if path == "/file" || self.created {
-                Ok(Node { start: 0, size: 0, is_dir: false, entry: 1 })
-            } else {
-                Err(KernelError::NotFound)
+            match path {
+                "/file" => Ok(Node { start: 0, size: 0, is_dir: false, entry: 1 }),
+                "/other" | "/new" if self.created => {
+                    Ok(Node { start: 0, size: 0, is_dir: false, entry: 2 })
+                },
+                _ => Err(KernelError::NotFound),
             }
         }
 
         fn create(&mut self, _path: &str) -> Result<Node> {
             self.created = true;
-            Ok(Node { start: 0, size: 0, is_dir: false, entry: 1 })
+            Ok(Node { start: 0, size: 0, is_dir: false, entry: 2 })
         }
 
         fn read(&mut self, _node: &Node, _offset: u32, _buf: &mut [u8]) -> Result<usize> {
@@ -362,7 +364,7 @@ mod tests {
     fn close_owner_flushes_only_dirty_descriptors() {
         let mut vfs = Vfs::new(MockFs { sync_count: 0, created: true });
         let read_fd = vfs.open(7, "/file", O_RDONLY).unwrap();
-        let write_fd = vfs.open(8, "/file", O_RDWR).unwrap();
+        let write_fd = vfs.open(8, "/other", O_CREAT | O_RDWR).unwrap();
         vfs.write(8, write_fd, b"x").unwrap();
         vfs.close_owner(7).unwrap();
         assert_eq!(vfs.filesystem().sync_count, 0);
