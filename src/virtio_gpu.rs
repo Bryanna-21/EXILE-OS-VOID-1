@@ -636,12 +636,8 @@ pub fn initialize(
     if unsafe { send(&scanout, false)? } != RESP_OK_NODATA {
         return Err(GpuError::InvalidResponse);
     }
-    nebula_core::dma_cache::sync_for_device(
-        framebuffer,
-        FRAMEBUFFER_BYTES,
-        DmaDirection::ToDevice,
-    )
-    .map_err(|_| GpuError::DmaViolation)?;
+    nebula_core::dma_cache::sync_for_device(framebuffer, FRAMEBUFFER_BYTES, DmaDirection::ToDevice)
+        .map_err(|_| GpuError::DmaViolation)?;
     let transfer = Transfer2d {
         header: header(CMD_TRANSFER_TO_HOST_2D),
         rect,
