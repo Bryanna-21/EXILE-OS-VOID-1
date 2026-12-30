@@ -271,25 +271,45 @@ fn runtimeRegistrySelfTest() bool {
 fn appExecutionSelfTest() ?bool {
     const executable_path = if (builtin.cpu.arch == .aarch64) "/k9app-a64.elf" else "/k9app-a32.elf";
     const fd = syscall.open(executable_path, abi.O_RDONLY) catch return null;
-    syscall.close(fd) catch return false;
+    syscall.close(fd) catch {
+        _ = syscall.write("NEBULA-APP: fixture close failed\\n") catch {};
+        return false;
+    };
 
     const manifest_source = if (builtin.cpu.arch == .aarch64)
         "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a64.elf\n"
     else
         "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a32.elf\n";
-    const manifest = runtime_manifest.parse(manifest_source) catch return false;
+    const manifest = runtime_manifest.parse(manifest_source) catch {
+        _ = syscall.write("NEBULA-APP: manifest parse failed\\n") catch {};
+        return false;
+    };
     var manager = app_lifecycle.Manager{};
     manager.attachBackend(backend_mod.applicationBackend());
-    const app_id = manager.register(manifest) catch return false;
-    _ = manager.launch(app_id) catch return false;
+    const app_id = manager.register(manifest) catch {
+        _ = syscall.write("NEBULA-APP: lifecycle registration failed\\n") catch {};
+        return false;
+    };
+    _ = manager.launch(app_id) catch {
+        _ = syscall.write("NEBULA-APP: kernel file execution failed\\n") catch {};
+        return false;
+    };
 
     var attempts: usize = 0;
     while (attempts < 2000) : (attempts += 1) {
-        const status = manager.poll(app_id) catch return false;
-        if (status) |exit_code| return exit_code == 0;
+        const status = manager.poll(app_id) catch {
+            _ = syscall.write("NEBULA-APP: child process poll failed\\n") catch {};
+            return false;
+        };
+        if (status) |exit_code| {
+            if (exit_code == 0) return true;
+            _ = syscall.write("NEBULA-APP: child exited with failure status\\n") catch {};
+            return false;
+        }
         syscall.sleep(1);
     }
     _ = manager.stop(app_id) catch {};
+    _ = syscall.write("NEBULA-APP: child execution timed out\\n") catch {};
     return false;
 }
 
