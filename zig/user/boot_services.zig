@@ -94,6 +94,15 @@ fn sendMessage(pid: u64, command: u8, id: u8) bool {
     return (syscall.send(pid, &message) catch return false) == 2;
 }
 
+fn sendMessageReliable(pid: u64, command: u8, id: u8) bool {
+    var attempts: usize = 0;
+    while (attempts < 2000) : (attempts += 1) {
+        if (sendMessage(pid, command, id)) return true;
+        syscall.sleep(1);
+    }
+    return false;
+}
+
 fn sendParent(command: u8, id: u8) bool {
     return sendMessage(syscall.parentPid(), command, id);
 }
@@ -102,12 +111,7 @@ fn sendParent(command: u8, id: u8) bool {
 /// it is temporarily full so a capability marker cannot crowd out the READY
 /// message that releases the supervisor's startup wait.
 fn sendParentReliable(command: u8, id: u8) bool {
-    var attempts: usize = 0;
-    while (attempts < 2000) : (attempts += 1) {
-        if (sendParent(command, id)) return true;
-        syscall.sleep(1);
-    }
-    return false;
+    return sendMessageReliable(syscall.parentPid(), command, id);
 }
 
 fn receiveStart(id: u8) bool {
@@ -123,7 +127,7 @@ fn receiveStart(id: u8) bool {
         if (syscall.receiveNonblocking(&message) catch null) |length| {
             if (length == 2 and message.len == 2 and message.bytes[1] == id) {
                 if (message.bytes[0] == 'X') {
-                    _ = sendParent('T', id);
+                    if (!sendParentReliable('T', id)) syscall.exit(47);
                     syscall.exit(0);
                 }
                 if (message.bytes[0] == 'S') return true;
@@ -654,7 +658,6 @@ fn networkTcpPacketPathSelfTest() bool {
 }
 
 fn runNetworkWorkerLoop(id: u8) noreturn {
-    const parent = syscall.parentPid();
     var last_heartbeat = syscall.ticks();
     while (true) {
         var command = abi.IpcMessage{ .len = 0, .bytes = [_]u8{0} ** 64 };
@@ -662,7 +665,7 @@ fn runNetworkWorkerLoop(id: u8) noreturn {
             if (length == 2 and command.len == 2 and command.bytes[1] == id) {
                 switch (command.bytes[0]) {
                     'X' => {
-                        _ = sendMessage(parent, 'T', id);
+                        if (!sendParentReliable('T', id)) syscall.exit(47);
                         syscall.exit(0);
                     },
                     'C' => {
@@ -677,7 +680,7 @@ fn runNetworkWorkerLoop(id: u8) noreturn {
 
         const now = syscall.ticks();
         if (now -| last_heartbeat >= heartbeat_interval) {
-            if (!sendParent('H', id)) syscall.exit(46);
+            if (!sendParentReliable('H', id)) syscall.exit(46);
             last_heartbeat = now;
         }
         serviceDhcpLease(now);
@@ -736,7 +739,6 @@ fn runUiWorker(id: u8) noreturn {
 }
 
 fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
-    const parent = syscall.parentPid();
     var last_heartbeat = syscall.ticks();
     var last_presentation = last_heartbeat;
     var key_seen = false;
@@ -750,7 +752,7 @@ fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
             if (length == 2 and command.len == 2 and command.bytes[1] == id) {
                 switch (command.bytes[0]) {
                     'X' => {
-                        _ = sendMessage(parent, 'T', id);
+                        if (!sendParentReliable('T', id)) syscall.exit(47);
                         syscall.exit(0);
                     },
                     'C' => {
@@ -766,7 +768,7 @@ fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
 
         const now = syscall.ticks();
         if (now -| last_heartbeat >= heartbeat_interval) {
-            if (!sendParent('H', id)) syscall.exit(46);
+            if (!sendParentReliable('H', id)) syscall.exit(46);
             last_heartbeat = now;
         }
 
@@ -847,9 +849,12 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
         index -= 1;
         const id: supervisor_mod.Id = @intCast(index);
         const pid = supervisor.processId(id) orelse continue;
-        if (!sendMessage(pid, 'X', id)) return false;
+        // A service may have emitted a stop acknowledgement before a restart.
+        // Require a fresh acknowledgement for this exact shutdown request.
+        status.stopped[index] = false;
+        if (!sendMessageReliable(pid, 'X', id)) return false;
         var attempts: usize = 0;
-        while (!status.stopped[index] and attempts < 2000) : (attempts += 1) {
+        while (!status.stopped[index] and attempts < 4000) : (attempts += 1) {
             _ = receiveOne(status, false);
             if (!status.stopped[index]) syscall.sleep(1);
         }

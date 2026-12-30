@@ -5046,6 +5046,212 @@ mod tests {
     }
 
     #[test]
+    fn rename_survives_every_sector_write_cut_point() {
+        let baseline = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: usize::MAX,
+            power_lost: false,
+            writes_completed: 0,
+        };
+        let mut fs = Fat32::mount(baseline).unwrap();
+        fs.rename("/HELLO.TXT", "/GREET.TXT").unwrap();
+        let total_writes = fs.into_device().writes_completed;
+        assert!(total_writes > 0);
+
+        for cut_after in 0..=total_writes {
+            let crash = CrashDisk {
+                inner: fixture(),
+                writes_before_loss: cut_after,
+                power_lost: false,
+                writes_completed: 0,
+            };
+            let mut fs = Fat32::mount(crash).unwrap();
+            let result = fs.rename("/HELLO.TXT", "/GREET.TXT");
+            let disk = fs.into_device().inner;
+            let mut recovered = Fat32::mount(disk)
+                .unwrap_or_else(|_| panic!("rename remount failed at write {cut_after}"));
+            let source = recovered.lookup("/HELLO.TXT");
+            let destination = recovered.lookup("/GREET.TXT");
+
+            if cut_after < total_writes {
+                assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
+            } else {
+                assert_eq!(result, Ok(()));
+            }
+            assert!(
+                source.is_ok() || destination.is_ok(),
+                "both names lost at cut {cut_after}"
+            );
+            for node in [&source, &destination]
+                .into_iter()
+                .filter_map(|entry| entry.as_ref().ok())
+            {
+                assert_eq!(node.start, 3);
+                assert_eq!(node.size, 5);
+                let mut prefix = [0u8; 5];
+                assert_eq!(recovered.read(node, 0, &mut prefix).unwrap(), 5);
+                assert_eq!(&prefix, b"hello");
+            }
+            if cut_after == total_writes {
+                assert!(source.is_err());
+                assert!(destination.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn unlink_survives_every_sector_write_cut_point() {
+        let baseline = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: usize::MAX,
+            power_lost: false,
+            writes_completed: 0,
+        };
+        let mut fs = Fat32::mount(baseline).unwrap();
+        fs.unlink("/HELLO.TXT").unwrap();
+        let total_writes = fs.into_device().writes_completed;
+        assert!(total_writes > 0);
+
+        for cut_after in 0..=total_writes {
+            let crash = CrashDisk {
+                inner: fixture(),
+                writes_before_loss: cut_after,
+                power_lost: false,
+                writes_completed: 0,
+            };
+            let mut fs = Fat32::mount(crash).unwrap();
+            let result = fs.unlink("/HELLO.TXT");
+            let disk = fs.into_device().inner;
+            let mut recovered = Fat32::mount(disk)
+                .unwrap_or_else(|_| panic!("unlink remount failed at write {cut_after}"));
+            if cut_after == 0 {
+                let original = recovered.lookup("/HELLO.TXT").unwrap();
+                assert_eq!(original.start, 3);
+                assert_eq!(original.size, 5);
+            } else {
+                assert_eq!(recovered.lookup("/HELLO.TXT"), Err(KernelError::NotFound));
+            }
+            if cut_after < total_writes {
+                assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
+            } else {
+                assert_eq!(result, Ok(()));
+            }
+        }
+    }
+
+    #[test]
+    fn truncate_survives_every_sector_write_cut_point() {
+        let baseline = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: usize::MAX,
+            power_lost: false,
+            writes_completed: 0,
+        };
+        let mut fs = Fat32::mount(baseline).unwrap();
+        let mut node = fs.lookup("/HELLO.TXT").unwrap();
+        fs.truncate(&mut node).unwrap();
+        let total_writes = fs.into_device().writes_completed;
+        assert!(total_writes > 0);
+
+        for cut_after in 0..=total_writes {
+            let crash = CrashDisk {
+                inner: fixture(),
+                writes_before_loss: cut_after,
+                power_lost: false,
+                writes_completed: 0,
+            };
+            let mut fs = Fat32::mount(crash).unwrap();
+            let mut node = fs.lookup("/HELLO.TXT").unwrap();
+            let result = fs.truncate(&mut node);
+            let disk = fs.into_device().inner;
+            let mut recovered = Fat32::mount(disk)
+                .unwrap_or_else(|_| panic!("truncate remount failed at write {cut_after}"));
+            let recovered_file = recovered.lookup("/HELLO.TXT").unwrap();
+            if cut_after == 0 {
+                assert_eq!(recovered_file.start, 3);
+                assert_eq!(recovered_file.size, 5);
+            } else {
+                assert_eq!(
+                    recovered_file.start, 0,
+                    "cluster still visible at cut {cut_after}"
+                );
+                assert_eq!(
+                    recovered_file.size, 0,
+                    "old length visible at cut {cut_after}"
+                );
+            }
+            if cut_after < total_writes {
+                assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
+            } else {
+                assert_eq!(result, Ok(()));
+                assert_eq!(recovered.fat_entry(3).unwrap(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn directory_creation_survives_every_sector_write_cut_point() {
+        let baseline = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: usize::MAX,
+            power_lost: false,
+            writes_completed: 0,
+        };
+        let mut fs = Fat32::mount(baseline).unwrap();
+        fs.mkdir("/CUT").unwrap();
+        let total_writes = fs.into_device().writes_completed;
+        assert!(total_writes > 0);
+
+        for cut_after in 0..=total_writes {
+            let crash = CrashDisk {
+                inner: fixture(),
+                writes_before_loss: cut_after,
+                power_lost: false,
+                writes_completed: 0,
+            };
+            let mut fs = Fat32::mount(crash).unwrap();
+            let result = fs.mkdir("/CUT");
+            let disk = fs.into_device().inner;
+            let mut recovered = Fat32::mount(disk)
+                .unwrap_or_else(|_| panic!("mkdir remount failed at write {cut_after}"));
+            let directory = recovered.lookup("/CUT");
+            if cut_after < total_writes {
+                assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
+            } else {
+                assert!(result.is_ok());
+                assert!(directory.is_ok());
+            }
+            if let Ok(directory) = directory {
+                assert!(directory.is_dir);
+                // next_entry intentionally filters the special "." and ".."
+                // records from callers. Inspect the on-disk directory slots
+                // directly so this recovery check verifies the actual metadata.
+                let base = recovered.cluster_sector(directory.start).unwrap();
+                let mut sector = [0u8; SECTOR];
+                recovered.device.read(base, &mut sector).unwrap();
+                assert_eq!(
+                    &sector[..11],
+                    b".          ",
+                    "missing dot entry at cut {cut_after}"
+                );
+                assert_eq!(
+                    &sector[32..43],
+                    b"..         ",
+                    "missing dot-dot entry at cut {cut_after}"
+                );
+                assert_eq!(
+                    sector[11], ATTR_DIRECTORY,
+                    "dot entry is not a directory at cut {cut_after}"
+                );
+                assert_eq!(
+                    sector[43], ATTR_DIRECTORY,
+                    "dot-dot entry is not a directory at cut {cut_after}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn flush_failure_is_reported_without_claiming_durability() {
         struct FlushFailureDisk(MemDisk);
         impl BlockDevice for FlushFailureDisk {
