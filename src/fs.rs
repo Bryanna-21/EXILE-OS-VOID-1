@@ -390,7 +390,10 @@ mod tests {
         let mut formatted = NebulaFs::format(disk()).unwrap();
         formatted.create(b"power.bin").unwrap();
         let old = [0x35u8; MAX_FILE_BYTES];
-        assert_eq!(formatted.write_file(b"power.bin", 0, &old).unwrap(), old.len());
+        assert_eq!(
+            formatted.write_file(b"power.bin", 0, &old).unwrap(),
+            old.len()
+        );
         let baseline = formatted.into_device().sectors;
 
         // Four data sectors are overwritten before the inode record is updated.
@@ -420,7 +423,11 @@ mod tests {
             );
             for sector in 0..4 {
                 let start = sector * SECTOR_SIZE;
-                let expected = if sector < writes_before_cut { 0xA7 } else { 0x35 };
+                let expected = if sector < writes_before_cut {
+                    0xA7
+                } else {
+                    0x35
+                };
                 assert!(
                     observed[start..start + SECTOR_SIZE]
                         .iter()
