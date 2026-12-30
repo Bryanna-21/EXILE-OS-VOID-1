@@ -57,6 +57,19 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const udp_module = b.createModule(.{ .root_source_file = b.path("zig/network/udp.zig"), .target = user_target, .optimize = optimize });
+    const tcp_transport_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/transport.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    tcp_transport_module.addImport("types", network_types_module);
+    const tcp_session_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/tcp_service.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    tcp_session_module.addImport("types", network_types_module);
+    userspace.root_module.addImport("tcp_service", tcp_session_module);
     const network_service_module = b.createModule(.{
         .root_source_file = b.path("zig/network/service.zig"),
         .target = user_target,
