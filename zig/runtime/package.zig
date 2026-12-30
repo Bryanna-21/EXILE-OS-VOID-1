@@ -67,19 +67,30 @@ test "package validation checks header, metadata and payload checksum" {
 }
 
 
+fn read16le(bytes: []const u8, index: usize) u16 {
+    return @as(u16, bytes[index]) | (@as(u16, bytes[index + 1]) << 8);
+}
+
+fn read32le(bytes: []const u8, index: usize) u32 {
+    return @as(u32, bytes[index]) |
+        (@as(u32, bytes[index + 1]) << 8) |
+        (@as(u32, bytes[index + 2]) << 16) |
+        (@as(u32, bytes[index + 3]) << 24);
+}
+
 pub const signature_size: usize = 64;
 const signed_magic = "NBLPKG2\x00";
 const signature_domain = "NEBULA-PACKAGE-V2\x00";
 
 fn validateElf(payload: []const u8, expected_machine: u16) Error!void {
     if (payload.len < 24 or !std.mem.eql(u8, payload[0..4], "\x7fELF") or
-        payload[5] != 1 or payload[6] != 1 or read16(payload, 16) != 2 or
-        read32(payload, 20) != 1)
+        payload[5] != 1 or payload[6] != 1 or read16le(payload, 16) != 2 or
+        read32le(payload, 20) != 1)
     {
         return error.InvalidExecutable;
     }
     const class = payload[4];
-    const machine = read16(payload, 18);
+    const machine = read16le(payload, 18);
     if ((class != 1 and class != 2) or machine != expected_machine or
         (class == 2 and expected_machine != 183) or
         (class == 1 and expected_machine != 40))
@@ -180,6 +191,9 @@ test "signed package authenticates metadata and executable for the selected arch
     @memcpy(bytes[signature_offset..], &encoded_signature);
 
     const parsed = try validateSigned(&bytes, key_pair.public_key.toBytes(), 183);
+    const wrong_seed = [_]u8{0x43} ** Ed25519.KeyPair.seed_length;
+    const wrong_key = try Ed25519.KeyPair.create(wrong_seed);
+    try t.expectError(error.InvalidSignature, validateSigned(&bytes, wrong_key.public_key.toBytes(), 183));
     try t.expectEqualStrings("org.nebula.signed", parsed.manifest.idSlice());
     try t.expectEqualSlices(u8, &executable, parsed.payload);
     try t.expectError(error.InvalidExecutable, validateSigned(&bytes, key_pair.public_key.toBytes(), 40));
