@@ -138,6 +138,13 @@ impl<F: FileSystem> Vfs<F> {
         Ok(slot + FIRST_FD)
     }
 
+    fn sync_after_mutation(&mut self) -> Result<()> {
+        match self.fs.sync() {
+            Err(KernelError::Unsupported) => Ok(()),
+            result => result,
+        }
+    }
+
     fn file(&mut self, owner: usize, fd: usize) -> Result<&mut OpenFile> {
         fd.checked_sub(FIRST_FD)
             .and_then(|i| self.files.get_mut(i))
@@ -224,7 +231,7 @@ impl<F: FileSystem> Vfs<F> {
 
     pub fn mkdir(&mut self, path: &str) -> Result<Node> {
         let node = self.fs.mkdir(path)?;
-        self.fs.sync()?;
+        self.sync_after_mutation()?;
         Ok(node)
     }
     pub fn unlink(&mut self, path: &str) -> Result<()> {
@@ -238,7 +245,7 @@ impl<F: FileSystem> Vfs<F> {
             return Err(KernelError::Busy);
         }
         self.fs.unlink(path)?;
-        self.fs.sync()
+        self.sync_after_mutation()
     }
     pub fn rmdir(&mut self, path: &str) -> Result<()> {
         let node = self.fs.lookup(path)?;
@@ -251,11 +258,11 @@ impl<F: FileSystem> Vfs<F> {
             return Err(KernelError::Busy);
         }
         self.fs.rmdir(path)?;
-        self.fs.sync()
+        self.sync_after_mutation()
     }
     pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
         self.fs.rename(from, to)?;
-        self.fs.sync()
+        self.sync_after_mutation()
     }
 
     /// Flush filesystem metadata and pending data without closing descriptors.
