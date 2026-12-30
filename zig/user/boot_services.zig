@@ -754,7 +754,7 @@ fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
             if (length == 2 and command.len == 2 and command.bytes[1] == id) {
                 switch (command.bytes[0]) {
                     'X' => {
-                        _ = sendMessage(parent, 'T', id);
+                        if (!sendParentReliable('T', id)) syscall.exit(47);
                         syscall.exit(0);
                     },
                     'C' => {
