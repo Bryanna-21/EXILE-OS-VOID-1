@@ -29,7 +29,7 @@ The negotiated VirtIO block flush barrier only confirms that the device accepted
 - Address-space create/map/unmap/destroy pressure with frame and page-table accounting, including target-side ARM/QEMU evidence.
 - Guest-visible repeated process spawn/exit, IPC saturation and service crash/restart workloads through the actual syscall paths.
 - A versioned, tested crash-consistency contract for each supported filesystem. If atomic replacement is required, implement an on-disk transaction/journal design with format-versioning and recovery tests; do not retrofit an incompatible layout silently.
-- Exhaustive cut-point sweeps across every FAT32 write boundary, including metadata, allocation-table, directory, data and flush ordering; the current representative matrix is not yet exhaustive. Continue recording safe leaks, duplicate namespace links and visible-data limits rather than implying automatic recovery.
+- Extend FAT32 cut-point sweeps beyond file growth to every metadata, allocation-table, directory, data and flush boundary; rename, unlink, truncate and directory creation currently have representative cut points only. Continue recording safe leaks, duplicate namespace links and visible-data limits rather than implying automatic recovery.
 - Long-duration QEMU soak profiles covering process/address-space churn, frame pressure, IPC saturation, service restart budgets, block/network/device recovery and filesystem capacity.
 - Reproducible performance measurements with commit, architecture, QEMU version, runner, sample count, raw data and explicit acceptance thresholds.
 - Release-image build reproducibility, complete component verification, version/build metadata, checksum publication and documented rollback/recovery procedure.
@@ -55,6 +55,7 @@ The FAT32 host suite now injects permanent write loss across representative mult
 
 - **Directory creation:** interruption after allocation and directory-cluster initialization, before parent publication; the directory remains absent and the allocated cluster is an orphan.
 - **File growth:** interruption after the new cluster is linked and the first data sector is written; the old file length and prefix remain readable, while the extra allocation remains attached beyond EOF.
+- **File-growth cut-point sweep:** the host test first measures the operation's successful sector-write count, then replays it from clean media with power loss after every possible successful write count, remounting each image. Every interrupted case must retain the original visible length and readable prefix; the no-cut case must expose the complete payload. This sweep is specific to the tested fixture and operation.
 - **Rename:** interruption after destination publication but before source retirement may leave both names pointing to the same file chain.
 - **Unlink and truncate:** interruption after namespace detachment but during FAT release leaves the old allocation leaked rather than exposing a live entry to released storage.
 - **Flush:** a rejected flush is returned to the caller; successful sector writes followed by a flush error are not treated as durable.
