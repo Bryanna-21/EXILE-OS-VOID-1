@@ -6,4 +6,5 @@ test "user ABI, runtime, and service manager primitives" {
     _ = @import("kernel_backend.zig");
     _ = @import("service_manifest.zig");
     _ = @import("syscall.zig");
+    _ = @import("stress_tests.zig");
 }

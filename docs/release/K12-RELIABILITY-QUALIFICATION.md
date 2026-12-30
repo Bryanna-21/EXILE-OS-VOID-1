@@ -1,20 +1,24 @@
 # K12 — Reliability and release qualification
 
-**Branch:** `release/k12-reliability-qualification-2026-12-30`  
+**Branch:** `release/k12-process-memory-ipc-stress-2026-12-30`  
 **Status:** qualification work in progress; not a release approval.
 
-## Scope of this qualification increment
+## Scope of qualification
 
-This branch adds deterministic tests around two existing release surfaces:
+K12 now has deterministic qualification in four areas:
 
-1. NBI packaging is tested as a reproducible artifact. The tests build AArch64 and ARMv7-A bundles twice and compare bytes, then exercise the verifier's rejection paths for payload corruption, truncation, trailing bytes, duplicate component names, overlapping ranges and architecture mismatch.
-2. NebulaFS v1 receives a deterministic sector-write interruption matrix. The test simulates power loss after each possible successful data-sector write and remounts the resulting volume. It records the current on-disk contract rather than assuming an operation is atomic.
+1. NBI packaging builds AArch64 and ARMv7-A bundles twice and compares bytes, then exercises verifier rejection paths for payload corruption, truncation, trailing bytes, duplicate component names, overlapping ranges and architecture mismatch.
+2. NebulaFS v1 has a deterministic sector-write interruption matrix. It simulates power loss after each possible successful data-sector write and remounts the resulting volume, recording current on-disk behavior rather than assuming atomicity.
+3. Rust host stress drives 4,096 real ProcessTable child lifecycles while repeatedly allocating/sharing/releasing managed frame leases, saturating/draining the bounded IPC queue and creating/revoking generation-tagged channel capabilities. It asserts that frame, queue, process and handle counts return to baseline.
+4. Zig host stress exercises the real service Supervisor through one initial launch and eight bounded retries, verifying completed child IDs are cleared and restart exhaustion terminates the loop.
 
-The image tests run in the Quality workflow. The NebulaFS interruption matrix runs with the existing Rust host test suite and therefore also runs in Host checks and ARM/QEMU qualification.
+The Rust tests run in Host checks, Quality and the QEMU soak. The Zig tests run in Quality and the QEMU soak. The soak then builds both ARM targets, repeats the 15-profile QEMU boot matrix and repeats resident-service qualification.
+
+See [K12 process, memory, IPC and service stress method](K12-PROCESS-MEMORY-IPC-STRESS.md) for exact test boundaries.
 
 ## Filesystem durability contract
 
-NebulaFS v1 writes a file's four fixed data sectors in place and updates its inode record afterward. A power cut between those writes can leave a mixture of old and new file sectors while the old metadata remains mountable. The new test makes that behavior deterministic and visible.
+NebulaFS v1 writes a file's four fixed data sectors in place and updates its inode record afterward. A power cut between those writes can leave a mixture of old and new file sectors while the old metadata remains mountable. The interruption test makes that behavior deterministic and visible.
 
 FAT32 uses best-effort rollback for selected reported write failures, but it has no journal or power-loss-atomic metadata protocol. Neither filesystem may be described as crash-consistent, journaled, or power-loss atomic on the basis of ordinary reboot persistence tests.
 
@@ -22,6 +26,8 @@ The negotiated VirtIO block flush barrier only confirms that the device accepted
 
 ## Remaining K12 release gates
 
+- Address-space create/map/unmap/destroy pressure with frame and page-table accounting, including target-side ARM/QEMU evidence.
+- Guest-visible repeated process spawn/exit, IPC saturation and service crash/restart workloads through the actual syscall paths.
 - A versioned, tested crash-consistency contract for each supported filesystem. If atomic replacement is required, implement an on-disk transaction/journal design with format-versioning and recovery tests; do not retrofit an incompatible layout silently.
 - Deterministic interruption tests at metadata, allocation-table, directory and flush boundaries for FAT32, in addition to the NebulaFS v1 data-write matrix.
 - Long-duration QEMU soak profiles covering process/address-space churn, frame pressure, IPC saturation, service restart budgets, block/network/device recovery and filesystem capacity.

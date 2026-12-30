@@ -31,6 +31,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes qemu-system-arm llvm
+      - name: Run integrated process, memory, IPC and service stress suites
+        run: |
+          cargo test --locked --lib --tests
+          zig build test
       - name: Build both architectures
         run: |
           chmod +x build.sh run.sh matrix.sh
