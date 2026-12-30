@@ -415,9 +415,13 @@ pub const Catalog = struct {
         if (id.len == 0 or id.len > entry.id.len) return error.Io;
         @memcpy(entry.id[0..id.len], id);
         entry.id_len = @intCast(id.len);
-        const is_new = self.entries[slot] == null;
+        const previous = self.entries[slot];
+        const is_new = previous == null;
         self.entries[slot] = entry;
-        if (is_new) try self.saveCatalog();
+        if (is_new) self.saveCatalog() catch {
+            self.entries[slot] = previous;
+            return error.Io;
+        };
         self.transaction_slot = null;
     }
 
@@ -465,11 +469,11 @@ fn decodeCatalog(bytes: []const u8) Error!CatalogRecord {
     var record = CatalogRecord{
         .generation = read32(bytes, 8),
         .count = count,
-        .entries = undefined,
+        .entries = [_]CatalogEntry{.{}} ** max_packages,
     };
     var used_slots = [_]bool{false} ** max_packages;
     var cursor: usize = 16;
-    for (0..count) |_| {
+    for (0..count) |entry_index| {
         if (cursor + 2 > bytes.len - 4) return error.Corrupt;
         const slot = bytes[cursor];
         const id_len: usize = bytes[cursor + 1];
@@ -480,10 +484,10 @@ fn decodeCatalog(bytes: []const u8) Error!CatalogRecord {
         @memcpy(entry.id[0..id_len], bytes[cursor .. cursor + id_len]);
         entry.id_len = @intCast(id_len);
         cursor += id_len;
-        for (record.entries[0..@min(count, max_packages)]) |existing| {
-            if (existing.id_len != 0 and std.mem.eql(u8, existing.idSlice(), entry.idSlice())) return error.Corrupt;
+        for (record.entries[0..entry_index]) |existing| {
+            if (std.mem.eql(u8, existing.idSlice(), entry.idSlice())) return error.Corrupt;
         }
-        record.entries[slot] = entry;
+        record.entries[entry_index] = entry;
     }
     if (cursor + 4 != bytes.len or crc32(bytes[0..cursor]) != read32(bytes, cursor)) return error.Corrupt;
     return record;
