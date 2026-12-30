@@ -100,19 +100,22 @@ class SystemImageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             payload = b"x"
+            payload_offset = 4096
             manifest = {
                 "format": "Nebula System Bundle",
                 "version": IMAGE.VERSION,
                 "components": [
-                    {"name": "kernel-elf", "offset": IMAGE.HEADER.size + 1, "size": 1,
+                    {"name": "kernel-elf", "offset": payload_offset, "size": 1,
                      "sha256": IMAGE.sha256(payload)},
-                    {"name": "kernel-elf", "offset": IMAGE.HEADER.size + 1, "size": 1,
+                    {"name": "kernel-elf", "offset": payload_offset, "size": 1,
                      "sha256": IMAGE.sha256(payload)},
                 ],
             }
             encoded = IMAGE.canonical_json(manifest)
             path = root / "duplicate.nbi"
-            path.write_bytes(IMAGE.HEADER.pack(IMAGE.MAGIC, IMAGE.VERSION, len(encoded)) + encoded + payload)
+            header_and_manifest = IMAGE.HEADER.pack(IMAGE.MAGIC, IMAGE.VERSION, len(encoded)) + encoded
+            padding = b"\\x00" * (payload_offset - len(header_and_manifest))
+            path.write_bytes(header_and_manifest + padding + payload)
             with self.assertRaisesRegex(ValueError, "duplicate component"):
                 IMAGE.verify_file(path)
 
@@ -120,7 +123,7 @@ class SystemImageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             payload = b"xy"
-            start = IMAGE.HEADER.size + 1
+            start = 4096
             manifest = {
                 "format": "Nebula System Bundle",
                 "version": IMAGE.VERSION,
@@ -131,7 +134,9 @@ class SystemImageTests(unittest.TestCase):
             }
             encoded = IMAGE.canonical_json(manifest)
             path = root / "overlap.nbi"
-            path.write_bytes(IMAGE.HEADER.pack(IMAGE.MAGIC, IMAGE.VERSION, len(encoded)) + encoded + payload)
+            header_and_manifest = IMAGE.HEADER.pack(IMAGE.MAGIC, IMAGE.VERSION, len(encoded)) + encoded
+            padding = b"\\x00" * (start - len(header_and_manifest))
+            path.write_bytes(header_and_manifest + padding + payload)
             with self.assertRaisesRegex(ValueError, "overlapping"):
                 IMAGE.verify_file(path)
 
