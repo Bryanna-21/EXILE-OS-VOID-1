@@ -56,6 +56,12 @@ pub fn build(b: *std.Build) void {
         .target = user_target,
         .optimize = optimize,
     });
+    const dhcp_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/dhcp.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    userspace.root_module.addImport("dhcp", dhcp_module);
     const udp_module = b.createModule(.{ .root_source_file = b.path("zig/network/udp.zig"), .target = user_target, .optimize = optimize });
     const network_service_module = b.createModule(.{
         .root_source_file = b.path("zig/network/service.zig"),
@@ -186,6 +192,12 @@ pub fn build(b: *std.Build) void {
     });
     const network_tests = b.addTest(.{ .root_source_file = b.path("zig/network/tests.zig"), .target = b.graph.host, .optimize = .Debug });
     network_tests.root_module.addImport("types", network_types_host_module);
+    const dhcp_host_module = b.createModule(.{
+        .root_source_file = b.path("zig/network/dhcp.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    network_tests.root_module.addImport("dhcp", dhcp_host_module);
     const udp_host_module = b.createModule(.{
         .root_source_file = b.path("zig/network/udp.zig"),
         .target = b.graph.host,
