@@ -789,12 +789,8 @@ pub fn present_logical_frame() -> Result<(), GpuError> {
         width: width as u32,
         height: height as u32,
     };
-    nebula_core::dma_cache::sync_for_device(
-        framebuffer,
-        FRAMEBUFFER_BYTES,
-        DmaDirection::ToDevice,
-    )
-    .map_err(|_| GpuError::DmaViolation)?;
+    nebula_core::dma_cache::sync_for_device(framebuffer, FRAMEBUFFER_BYTES, DmaDirection::ToDevice)
+        .map_err(|_| GpuError::DmaViolation)?;
     let transfer = Transfer2d {
         header: header(CMD_TRANSFER_TO_HOST_2D),
         rect,
