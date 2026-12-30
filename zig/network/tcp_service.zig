@@ -36,7 +36,9 @@ pub const Manager = struct {
 
     pub fn activeCount(self: *const Manager) usize {
         var count: usize = 0;
-        for (self.slots) |slot| if (slot.active) { count += 1; };
+        for (self.slots) |slot| {
+            if (slot.active) count += 1;
+        }
         return count;
     }
 
