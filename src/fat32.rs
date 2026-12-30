@@ -4878,7 +4878,6 @@ mod tests {
         assert_eq!(node.size, 7);
     }
 
-
     #[test]
     fn power_cut_during_rename_preserves_both_names_until_source_retirement() {
         let crash = CrashDisk {
