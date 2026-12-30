@@ -455,8 +455,12 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
             DmaDirection::ToDevice,
         )
         .map_err(|_| BlockError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(data as usize, SECTOR_BYTES, DmaDirection::ToDevice)
-            .map_err(|_| BlockError::DmaViolation)?;
+        nebula_core::dma_cache::sync_for_device(
+            data as usize,
+            SECTOR_BYTES,
+            DmaDirection::ToDevice,
+        )
+        .map_err(|_| BlockError::DmaViolation)?;
         nebula_core::dma_cache::sync_for_device(status as usize, 1, DmaDirection::FromDevice)
             .map_err(|_| BlockError::DmaViolation)?;
         fence(Ordering::SeqCst);
@@ -701,8 +705,12 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
             DmaDirection::ToDevice,
         )
         .map_err(|_| BlockError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(data as usize, SECTOR_BYTES, DmaDirection::FromDevice)
-            .map_err(|_| BlockError::DmaViolation)?;
+        nebula_core::dma_cache::sync_for_device(
+            data as usize,
+            SECTOR_BYTES,
+            DmaDirection::FromDevice,
+        )
+        .map_err(|_| BlockError::DmaViolation)?;
         nebula_core::dma_cache::sync_for_device(status as usize, 1, DmaDirection::FromDevice)
             .map_err(|_| BlockError::DmaViolation)?;
         fence(Ordering::SeqCst);
