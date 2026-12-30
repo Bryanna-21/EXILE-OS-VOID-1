@@ -1,3 +1,4 @@
+const builtin = @import("builtin");
 const syscall = @import("syscall.zig");
 const boot_services = @import("boot_services.zig");
 const abi = @import("abi.zig");
@@ -133,6 +134,111 @@ fn verifyFileContents(fd: usize, payload: []const u8, stage: []const u8) bool {
     return true;
 }
 
+fn put16le(output: []u8, offset: usize, value: u16) void {
+    output[offset] = @truncate(value);
+    output[offset + 1] = @truncate(value >> 8);
+}
+
+fn put32le(output: []u8, offset: usize, value: u32) void {
+    output[offset] = @truncate(value);
+    output[offset + 1] = @truncate(value >> 8);
+    output[offset + 2] = @truncate(value >> 16);
+    output[offset + 3] = @truncate(value >> 24);
+}
+
+fn put64le(output: []u8, offset: usize, value: u64) void {
+    put32le(output, offset, @truncate(value));
+    put32le(output, offset + 4, @truncate(value >> 32));
+}
+
+/// Build a tiny architecture-native ET_EXEC image that exits with status zero.
+/// It is written to the test filesystem and launched by the separate runtime
+/// service, exercising the complete VFS -> ELF validator -> private mappings path.
+fn makeAppExecutionElf(output: []u8) ?[]const u8 {
+    const aarch64 = builtin.cpu.arch == .aarch64;
+    if (!aarch64 and builtin.cpu.arch != .arm) return null;
+    const header_size: usize = if (aarch64) 64 else 52;
+    const program_size: usize = if (aarch64) 56 else 32;
+    const code_offset = header_size + program_size;
+    const total = code_offset + 16;
+    if (output.len < total) return null;
+    @memset(output[0..total], 0);
+    @memcpy(output[0..4], "\x7fELF");
+    output[4] = if (aarch64) 2 else 1;
+    output[5] = 1;
+    output[6] = 1;
+    put16le(output, 16, 2);
+    put16le(output, 18, if (aarch64) 183 else 40);
+    put32le(output, 20, 1);
+    const entry: u64 = 0x6001_0000 + code_offset;
+    if (aarch64) {
+        put64le(output, 24, entry);
+        put64le(output, 32, header_size);
+        put16le(output, 52, 64);
+        put16le(output, 54, 56);
+        put16le(output, 56, 1);
+        put32le(output, 64, 1);
+        put32le(output, 68, 5);
+        put64le(output, 72, code_offset);
+        put64le(output, 80, entry);
+        put64le(output, 88, entry);
+        put64le(output, 96, 16);
+        put64le(output, 104, 16);
+        put64le(output, 112, 1);
+        put32le(output, code_offset, 0xd2800068); // mov x8, #SYS_EXIT
+        put32le(output, code_offset + 4, 0xd2800000); // mov x0, #0
+        put32le(output, code_offset + 8, 0xd4000001); // svc #0
+        put32le(output, code_offset + 12, 0xd4200000); // brk #0 if exit fails
+    } else {
+        put32le(output, 24, @intCast(entry));
+        put32le(output, 28, header_size);
+        put32le(output, 36, 0x05000000);
+        put16le(output, 40, 52);
+        put16le(output, 42, 32);
+        put16le(output, 44, 1);
+        put32le(output, 52, 1);
+        put32le(output, 56, code_offset);
+        put32le(output, 60, @intCast(entry));
+        put32le(output, 64, @intCast(entry));
+        put32le(output, 68, 16);
+        put32le(output, 72, 16);
+        put32le(output, 76, 5);
+        put32le(output, 80, 1);
+        put32le(output, code_offset, 0xe3a07003); // mov r7, #SYS_EXIT
+        put32le(output, code_offset + 4, 0xe3a00000); // mov r0, #0
+        put32le(output, code_offset + 8, 0xef000000); // svc #0
+        put32le(output, code_offset + 12, 0xeafffffe); // b . if exit fails
+    }
+    return output[0..total];
+}
+
+fn ensureAppExecutionFixture() bool {
+    var expected_buffer: [256]u8 = undefined;
+    const expected = makeAppExecutionElf(&expected_buffer) orelse return false;
+    if (syscall.open("/k9app.elf", abi.O_RDONLY)) |fd| {
+        var stored: [256]u8 = undefined;
+        const count = syscall.read(fd, &stored) catch {
+            syscall.close(fd) catch {};
+            return false;
+        };
+        syscall.close(fd) catch return false;
+        if (count != expected.len) return false;
+        return std.mem.eql(u8, stored[0..count], expected);
+    } else |_| {
+        const fd = syscall.open("/k9app.elf", abi.O_CREAT | abi.O_TRUNC | abi.O_RDWR) catch return false;
+        const written = syscall.writeFile(fd, expected) catch {
+            syscall.close(fd) catch {};
+            return false;
+        };
+        if (written != expected.len) {
+            syscall.close(fd) catch {};
+            return false;
+        }
+        syscall.close(fd) catch return false;
+        return true;
+    }
+}
+
 fn fileSyscallSelfTest() bool {
     const payload = "Nebula K6.4 file syscall roundtrip";
 
@@ -161,6 +267,9 @@ fn fileSyscallSelfTest() bool {
         }
         syscall.close(fd) catch return fileTestFailure("close-file");
     }
+
+    if (!ensureAppExecutionFixture()) return fileTestFailure("app-exec-fixture");
+    _ = syscall.write("NEBULA-INIT: app execution fixture ready PASS\\n") catch {};
 
     const directory = syscall.open("/", abi.O_RDONLY) catch return fileTestFailure("open-root");
     var entry: abi.DirectoryEntry = undefined;
