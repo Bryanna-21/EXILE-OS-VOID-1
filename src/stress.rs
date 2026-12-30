@@ -3,7 +3,7 @@
 //! These are host-side state-machine tests. They exercise real kernel primitives without
 //! claiming that hosted tests replace the separate ARM/QEMU or physical-board gates.
 
-use crate::frame::{PAGE};
+use crate::frame::PAGE;
 use crate::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
 use crate::handles::{HandleTable, ObjectType, RIGHT_READ, RIGHT_TRANSFER};
 use crate::ipc::{Message, Queue, QUEUE_CAPACITY};
