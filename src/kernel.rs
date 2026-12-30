@@ -4770,18 +4770,20 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 return f;
             }
         };
-        let bytes = unsafe {
-            core::slice::from_raw_parts_mut(
-                (&mut configuration as *mut nebula_core::net::DhcpConfiguration).cast::<u8>(),
-                core::mem::size_of::<nebula_core::net::DhcpConfiguration>(),
-            )
+        let config_size = core::mem::size_of::<nebula_core::net::DhcpConfiguration>();
+        let copied = {
+            let bytes = unsafe {
+                core::slice::from_raw_parts_mut(
+                    (&mut configuration as *mut nebula_core::net::DhcpConfiguration).cast::<u8>(),
+                    config_size,
+                )
+            };
+            copy_from_user(slot, a0, bytes, &readable)
         };
-        if !copy_from_user(slot, a0, bytes, &readable)
-            || crate::virtio_net::update_configuration(configuration).is_err()
-        {
+        if !copied || crate::virtio_net::update_configuration(configuration).is_err() {
             fr.set_ret(ERR);
         } else {
-            fr.set_ret(bytes.len() as u64);
+            fr.set_ret(config_size as u64);
         }
         return f;
     }
