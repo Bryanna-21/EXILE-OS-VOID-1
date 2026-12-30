@@ -539,17 +539,22 @@ pub export fn _start() noreturn {
         _ = syscall.write("NEBULA-INIT: block read unavailable\n") catch {};
     }
 
-    // Filesystem qualification runs before production services become resident.
+    // The odd-PID supervisor is the sole filesystem qualification writer.
+    // This avoids concurrent fixture creation by the two isolated init instances.
     // An unformatted/blank disk is non-fatal and is never modified by this check.
-    if (syscall.open("/", abi.O_RDONLY)) |root| {
-        syscall.close(root) catch {};
-        if (fileSyscallSelfTest()) {
-            _ = syscall.write("NEBULA-INIT: file syscalls PASS\n") catch {};
-        } else {
-            _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
+    if ((syscall.currentPid() & 1) == 1) {
+        if (syscall.open("/", abi.O_RDONLY)) |root| {
+            syscall.close(root) catch {};
+            if (fileSyscallSelfTest()) {
+                _ = syscall.write("NEBULA-INIT: file syscalls PASS\n") catch {};
+            } else {
+                _ = syscall.write("NEBULA-INIT: file syscalls FAIL\n") catch {};
+            }
+        } else |_| {
+            _ = syscall.write("NEBULA-INIT: filesystem unavailable\n") catch {};
         }
-    } else |_| {
-        _ = syscall.write("NEBULA-INIT: filesystem unavailable\n") catch {};
+    } else {
+        _ = syscall.write("NEBULA-INIT: filesystem checks assigned to supervisor\n") catch {};
     }
 
     if (boot_services.run()) |passed| {
