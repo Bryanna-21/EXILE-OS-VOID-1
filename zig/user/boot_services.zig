@@ -7,8 +7,8 @@ const service_manifest = @import("service_manifest.zig");
 const service_manager = @import("service_manager.zig");
 const build_options = @import("build_options");
 const runtime_manifest = app_registry.manifest_parser;
-const app_registry = @import("../runtime/registry.zig");
-const app_lifecycle = @import("../runtime/lifecycle.zig");
+const app_registry = @import("app_registry");
+const app_lifecycle = @import("runtime_lifecycle");
 const input_service = @import("input_service");
 
 const network_types = @import("network_types");
