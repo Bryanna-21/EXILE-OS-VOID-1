@@ -639,8 +639,8 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
         let queue = addr_of_mut!(RX_QUEUE);
         let buffers = addr_of_mut!(RX_BUFFERS);
         nebula_core::dma_cache::sync_for_cpu(
-            queue as usize,
-            core::mem::size_of::<LegacyQueue>(),
+            addr_of!((*queue).used) as usize,
+            core::mem::size_of::<UsedRing>(),
             DmaDirection::Bidirectional,
         )
         .map_err(|_| NetError::DmaViolation)?;
@@ -704,8 +704,8 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
             available.wrapping_add(1),
         );
         nebula_core::dma_cache::sync_for_device(
-            queue as usize,
-            core::mem::size_of::<LegacyQueue>(),
+            addr_of!((*queue).available) as usize,
+            core::mem::size_of::<AvailableRing>(),
             DmaDirection::Bidirectional,
         )
         .map_err(|_| NetError::DmaViolation)?;
