@@ -529,6 +529,18 @@ pub fn initialize(
             (*domain).revoke_device(GPU_DEVICE_ID);
             return Err(GpuError::DmaViolation);
         }
+        nebula_core::dma_cache::sync_for_device(
+            queue as usize,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaDirection::Bidirectional,
+        )
+        .map_err(|_| GpuError::DmaViolation)?;
+        nebula_core::dma_cache::sync_for_device(
+            control as usize,
+            core::mem::size_of::<ControlBuffer>(),
+            DmaDirection::Bidirectional,
+        )
+        .map_err(|_| GpuError::DmaViolation)?;
         mmio_write(base, REG_GUEST_PAGE_SIZE, PAGE_SIZE as u32);
         configure_queue(base, queue as u64)?;
         DEVICE_BASE = base;
