@@ -4886,10 +4886,7 @@ mod tests {
             power_lost: false,
         };
         let mut fs = Fat32::mount(crash).unwrap();
-        assert_eq!(
-            fs.rename("/HELLO.TXT", "/GREET.TXT"),
-            Err(KernelError::Io)
-        );
+        assert_eq!(fs.rename("/HELLO.TXT", "/GREET.TXT"), Err(KernelError::Io));
 
         let disk = fs.into_device().inner;
         let mut remounted = Fat32::mount(disk).unwrap();
@@ -5006,5 +5003,4 @@ mod tests {
         let mut fs = Fat32::mount(FlushFailureDisk(fixture())).unwrap();
         assert_eq!(fs.sync(), Err(KernelError::Io));
     }
-
 }
