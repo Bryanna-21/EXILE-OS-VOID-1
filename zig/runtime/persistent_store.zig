@@ -99,6 +99,7 @@ pub const Store = struct {
     fn beginCallback(context: *anyopaque, manifest: *const manifest_mod.Manifest, payload_len: usize) anyerror!void {
         const self: *Store = @ptrCast(@alignCast(context));
         if (self.stage_fd != null) return error.TransactionBusy;
+        if (self.active == null) _ = self.recover() catch return error.Io;
         if (payload_len == 0 or payload_len > max_package_bytes) return error.PackageTooLarge;
         const slot: u8 = if (self.active) |active| 1 - active.slot else 0;
         const fd = try self.io.open_fn(self.io.context, slot_paths[slot], O_RDWR_CREATE_TRUNC);
