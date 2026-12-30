@@ -175,8 +175,8 @@ pub const Connection = struct {
         }
 
         if (self.state == .fin_wait_1 or self.state == .fin_wait_2 or
-            self.state == .close_wait or self.state == .last_ack or
-            self.state == .time_wait)
+            self.state == .closing or self.state == .close_wait or
+            self.state == .last_ack or self.state == .time_wait)
         {
             return self.handleClosingSegment(segment, now);
         }
