@@ -298,3 +298,144 @@ fn decodeIndex(bytes: []const u8) Error!Recovered {
         .slot = bytes[12],
     };
 }
+
+
+test "persistent package slots recover the last committed package after an interrupted stage" {
+    const testing = std.testing;
+    const Fake = struct {
+        files: [4][512]u8 = [_][512]u8{[_]u8{0} ** 512} ** 4,
+        lengths: [4]usize = [_]usize{0} ** 4,
+        offsets: [4]usize = [_]usize{0} ** 4,
+        present: [4]bool = [_]bool{false} ** 4,
+
+        fn slot(path: []const u8) ?usize {
+            for (slot_paths, 0..) |candidate, index| if (std.mem.eql(u8, candidate, path)) return index;
+            for (index_paths, 0..) |candidate, index| if (std.mem.eql(u8, candidate, path)) return index + 2;
+            return null;
+        }
+        fn open(ctx: *anyopaque, path: []const u8, flags: u32) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            const index = slot(path) orelse return error.NotFound;
+            if (!self.present[index] and (flags & 0x40) == 0) return error.NotFound;
+            if ((flags & 0x40) != 0) self.present[index] = true;
+            if ((flags & 0x200) != 0) self.lengths[index] = 0;
+            self.offsets[index] = 0;
+            return index;
+        }
+        fn read(ctx: *anyopaque, fd: usize, output: []u8) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (fd >= 4 or !self.present[fd]) return error.BadFd;
+            const count = @min(output.len, self.lengths[fd] -| self.offsets[fd]);
+            @memcpy(output[0..count], self.files[fd][self.offsets[fd] .. self.offsets[fd] + count]);
+            self.offsets[fd] += count;
+            return count;
+        }
+        fn write(ctx: *anyopaque, fd: usize, input: []const u8) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (fd >= 4 or !self.present[fd] or input.len > self.files[fd].len -| self.offsets[fd]) return error.NoSpace;
+            @memcpy(self.files[fd][self.offsets[fd] .. self.offsets[fd] + input.len], input);
+            self.offsets[fd] += input.len;
+            self.lengths[fd] = @max(self.lengths[fd], self.offsets[fd]);
+            return input.len;
+        }
+        fn seek(ctx: *anyopaque, fd: usize, offset: u32) anyerror!u32 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (fd >= 4 or offset > self.files[fd].len) return error.BadFd;
+            self.offsets[fd] = offset;
+            return offset;
+        }
+        fn close(_: *anyopaque, _: usize) anyerror!void {}
+    };
+
+    var fake = Fake{};
+    const io = Io{
+        .context = &fake,
+        .open_fn = Fake.open,
+        .read_fn = Fake.read,
+        .write_fn = Fake.write,
+        .seek_fn = Fake.seek,
+        .close_fn = Fake.close,
+    };
+    const manifest = try manifest_mod.parse("id=org.nebula.persist\nname=Persistent Test\nversion=1.0.0\nexecutable=/apps/persist.elf\n");
+    var first = Store.init(io);
+    const backend = first.backend();
+    try backend.begin_fn(backend.context, &manifest, 21);
+    try backend.write_fn(backend.context, 0, "signed-envelope-first");
+    try backend.commit_fn(backend.context);
+
+    var interrupted = Store.init(io);
+    const interrupted_backend = interrupted.backend();
+    try interrupted_backend.begin_fn(interrupted_backend.context, &manifest, 22);
+    try interrupted_backend.write_fn(interrupted_backend.context, 0, "partial-envelope");
+    try interrupted_backend.rollback_fn(interrupted_backend.context);
+
+    var recovered = Store.init(io);
+    const active = (try recovered.recover()) orelse return error.TestExpectedEqual;
+    try testing.expectEqualStrings("org.nebula.persist", active.manifest.idSlice());
+    try testing.expectEqual(@as(usize, 21), active.payload_len);
+    var output: [64]u8 = undefined;
+    const loaded = try recovered.loadActive(&output);
+    try testing.expectEqualStrings("signed-envelope-first", loaded);
+}
+
+test "new package generation leaves the previous active slot recoverable" {
+    const testing = std.testing;
+    const Fake = struct {
+        files: [4][512]u8 = [_][512]u8{[_]u8{0} ** 512} ** 4,
+        lengths: [4]usize = [_]usize{0} ** 4,
+        offsets: [4]usize = [_]usize{0} ** 4,
+        present: [4]bool = [_]bool{false} ** 4,
+        fn slot(path: []const u8) ?usize {
+            for (slot_paths, 0..) |candidate, index| if (std.mem.eql(u8, candidate, path)) return index;
+            for (index_paths, 0..) |candidate, index| if (std.mem.eql(u8, candidate, path)) return index + 2;
+            return null;
+        }
+        fn open(ctx: *anyopaque, path: []const u8, flags: u32) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            const index = slot(path) orelse return error.NotFound;
+            if (!self.present[index] and (flags & 0x40) == 0) return error.NotFound;
+            if ((flags & 0x40) != 0) self.present[index] = true;
+            if ((flags & 0x200) != 0) self.lengths[index] = 0;
+            self.offsets[index] = 0;
+            return index;
+        }
+        fn read(ctx: *anyopaque, fd: usize, output: []u8) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            const count = @min(output.len, self.lengths[fd] -| self.offsets[fd]);
+            @memcpy(output[0..count], self.files[fd][self.offsets[fd] .. self.offsets[fd] + count]);
+            self.offsets[fd] += count;
+            return count;
+        }
+        fn write(ctx: *anyopaque, fd: usize, input: []const u8) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (input.len > self.files[fd].len -| self.offsets[fd]) return error.NoSpace;
+            @memcpy(self.files[fd][self.offsets[fd] .. self.offsets[fd] + input.len], input);
+            self.offsets[fd] += input.len;
+            self.lengths[fd] = @max(self.lengths[fd], self.offsets[fd]);
+            return input.len;
+        }
+        fn seek(ctx: *anyopaque, fd: usize, offset: u32) anyerror!u32 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.offsets[fd] = offset;
+            return offset;
+        }
+        fn close(_: *anyopaque, _: usize) anyerror!void {}
+    };
+    var fake = Fake{};
+    const io = Io{ .context = &fake, .open_fn = Fake.open, .read_fn = Fake.read, .write_fn = Fake.write, .seek_fn = Fake.seek, .close_fn = Fake.close };
+    const manifest_a = try manifest_mod.parse("id=org.nebula.persist\nname=Persistent Test\nversion=1.0.0\nexecutable=/apps/persist.elf\n");
+    const manifest_b = try manifest_mod.parse("id=org.nebula.persist\nname=Persistent Test\nversion=1.1.0\nexecutable=/apps/persist.elf\n");
+    var store = Store.init(io);
+    var backend = store.backend();
+    try backend.begin_fn(backend.context, &manifest_a, 5);
+    try backend.write_fn(backend.context, 0, "first");
+    try backend.commit_fn(backend.context);
+    try backend.begin_fn(backend.context, &manifest_b, 6);
+    try backend.write_fn(backend.context, 0, "second");
+    try backend.commit_fn(backend.context);
+    var recovered = Store.init(io);
+    const active = (try recovered.recover()) orelse return error.TestExpectedEqual;
+    try testing.expectEqualStrings("1.1.0", active.manifest.versionSlice());
+    var output: [16]u8 = undefined;
+    try testing.expectEqualStrings("second", try recovered.loadActive(&output));
+}
