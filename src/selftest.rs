@@ -525,6 +525,12 @@ pub extern "C" fn supervisor(_: usize) {
         init_results == Some((Some(EXITED), Some(EXITED))),
     );
     let init_frames_after = with_frames(|pool| pool.free_frames());
+    kprintln!(
+        "init frame accounting: before={} after={} delta={}",
+        init_frames_before,
+        init_frames_after,
+        init_frames_before as isize - init_frames_after as isize,
+    );
     check(
         "simultaneous managed ELF address spaces release all frames after reap",
         init_results == Some((Some(EXITED), Some(EXITED)))
