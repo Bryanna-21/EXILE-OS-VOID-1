@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The QEMU harness expects a NEBULA_SERVICE_TEST=1 image; production images keep services resident.
+# Kernel-only matrix profiles omit VirtIO devices and intentionally skip the resident service graph.
 # Boot the Rust kernel on QEMU virt with FDT-described virtio block, network, GPU and input devices.
 # The block path preserves unknown media; VirtIO network TX/RX is qualified with DHCP, ARP and a userspace UDP/DNS query.
 # Usage: ./run.sh aarch64|armv7 [extra qemu args...]
@@ -114,6 +116,7 @@ if [[ "${GPU_TIMEOUT_TEST:-0}" == "1" ]]; then
   grep -q "virtio-net: injected post-notify TX timeout recovery PASS; uncertain frame not replayed" "$log"
   grep -q "virtio-blk: injected post-notify read timeout recovery PASS; original request not replayed" "$log"
   grep -q "virtio-input: injected malformed completion recovery PASS; events not fabricated or replayed" "$log"
+  grep -q "NEBULA-SERVICE: input broker healthy after recovery PASS" "$log"
 fi
 if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
   grep -q "nebula-fs: existing volume mounted" "$log"
@@ -127,9 +130,15 @@ if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   if [[ "${DNS_TRANSPORT_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: DNS UDP transport PASS" "$log"
   fi
-  grep -q "NEBULA-INIT: VirtIO input event PASS" "$log"
+  grep -q "NEBULA-INPUT: KEY_A delivered by input broker PASS" "$log"
   grep -q "NEBULA-INIT: compositor GPU presentation PASS" "$log"
   grep -q "NEBULA-INIT: supervised services PASS" "$log"
+  grep -q "NEBULA-SERVICE: manifest and capability delegation PASS" "$log"
+  grep -q "NEBULA-SERVICE: persistent heartbeat PASS" "$log"
+  grep -q "NEBULA-SERVICE: crash restart PASS" "$log"
+  grep -q "NEBULA-SERVICE: hung worker watchdog restart PASS" "$log"
+  grep -q "NEBULA-SERVICE: graceful shutdown PASS" "$log"
+  grep -q "NEBULA-UI: persistent VirtIO-GPU scanout PASS" "$log"
   if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: file syscalls PASS" "$log"
     if [[ "${PERSISTENCE_TEST:-0}" == "1" ]]; then

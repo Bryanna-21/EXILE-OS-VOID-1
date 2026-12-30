@@ -94,8 +94,19 @@ pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
 }
 
 /// Block until the direct child exits, then return its encoded exit status.
+/// Terminate a direct child that has failed its supervisor heartbeat deadline.
+pub fn terminateChild(pid: u64, exit_code: u32) abi.Error!void {
+    _ = try abi.decode(invoke(abi.SYS_TERMINATE_CHILD, pid, exit_code));
+}
+
 pub fn wait(pid: u64) abi.Error!?u64 {
     const result = try abi.decode(invoke(abi.SYS_WAIT, pid, 0));
+    return if (result == 0) null else result;
+}
+
+/// Poll a direct child without blocking; null means the child is still running.
+pub fn waitNonblocking(pid: u64) abi.Error!?u64 {
+    const result = try abi.decode(invoke(abi.SYS_WAIT_NONBLOCK, pid, 0));
     return if (result == 0) null else result;
 }
 
@@ -175,6 +186,16 @@ pub fn capabilityInfo(handle: u64, output: *abi.CapabilityInfo) abi.Error!void {
     ));
 }
 
+/// Return the public device class for a capability owned by the caller.
+pub fn capabilityDeviceClass(handle: u64) abi.Error!u32 {
+    return @intCast(try abi.decode(invoke(abi.SYS_CAP_DEVICE_CLASS, handle, 0)));
+}
+
+/// Duplicate a transferable capability while retaining the caller's original grant.
+pub fn capabilityDuplicate(handle: u64, rights: u32) abi.Error!u64 {
+    return try abi.decode(invoke(abi.SYS_CAP_DUPLICATE, handle, rights));
+}
+
 /// Revoke a capability. Closing a file capability also closes its VFS descriptor.
 pub fn capabilityClose(handle: u64) abi.Error!void {
     _ = try abi.decode(invoke(abi.SYS_CAP_CLOSE, handle, 0));
@@ -210,6 +231,12 @@ pub fn send(pid: u64, message: *const abi.IpcMessage) abi.Error!usize {
 /// Block until a message is available, then copy it into the caller's buffer.
 pub fn receive(message: *abi.IpcMessage) abi.Error!?usize {
     const result = try abi.decode(invoke(abi.SYS_RECV, @intCast(@intFromPtr(message)), 0));
+    return if (result == 0) null else @as(usize, @intCast(result));
+}
+
+/// Poll the direct-child IPC queue without blocking the calling service.
+pub fn receiveNonblocking(message: *abi.IpcMessage) abi.Error!?usize {
+    const result = try abi.decode(invoke(abi.SYS_RECV_NONBLOCK, @intCast(@intFromPtr(message)), 0));
     return if (result == 0) null else @as(usize, @intCast(result));
 }
 

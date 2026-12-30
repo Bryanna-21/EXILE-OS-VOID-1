@@ -1,11 +1,12 @@
 const manifest_mod = @import("manifest.zig");
+pub const manifest_parser = manifest_mod;
 pub const max_apps: usize = 32;
 pub const Error = error{ CapacityExceeded, DuplicateApp, AppNotFound };
 const Entry = struct { manifest: manifest_mod.Manifest, installed: bool = true };
 pub const Registry = struct {
     entries: [max_apps]?Entry = [_]?Entry{null} ** max_apps,
     pub fn add(self: *Registry, manifest: manifest_mod.Manifest) Error!void {
-        for (self.entries) |entry| if (entry) |old| {
+        for (&self.entries) |*entry_ptr| if (entry_ptr.*) |old| {
             if (old.installed and @import("std").mem.eql(u8, old.manifest.idSlice(), manifest.idSlice())) return error.DuplicateApp;
         };
         for (&self.entries) |*entry| if (entry.* == null) {
@@ -24,14 +25,14 @@ pub const Registry = struct {
         return error.AppNotFound;
     }
     pub fn find(self: *const Registry, id: []const u8) ?manifest_mod.Manifest {
-        for (self.entries) |entry| if (entry) |old| {
+        for (&self.entries) |*entry_ptr| if (entry_ptr.*) |old| {
             if (@import("std").mem.eql(u8, old.manifest.idSlice(), id)) return old.manifest;
         };
         return null;
     }
     pub fn count(self: *const Registry) usize {
         var n: usize = 0;
-        for (self.entries) |entry| if (entry != null) {
+        for (&self.entries) |*entry_ptr| if (entry_ptr.* != null) {
             n += 1;
         };
         return n;

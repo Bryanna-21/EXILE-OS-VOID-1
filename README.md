@@ -12,7 +12,7 @@ Nebula Mobile is an experimental operating-system implementation. **Rust `no_std
 - Dynamically owned AArch64 and ARMv7-A page-table frames, checked address-space map/unmap/protect operations, shared mappings and intermediate-table reclamation, within documented fixed-capacity registries.
 - Page-by-page user-range validation, bounded syscall copy-in/copy-out and architecture-specific recoverable user-copy fault handling.
 - Fixed-capacity priority scheduler, architecture context switching, EL0/PL0 transitions, generation-tagged process IDs, ELF32/ELF64 validation and page-backed process loading.
-- Parent/child spawn, wait/reap and bounded IPC; process-owned file, device and IPC capabilities with explicit rights, revocation and restricted transfer.
+- Parent/child spawn, blocking/nonblocking wait and IPC; process-owned file, device and IPC capabilities with rights attenuation, duplication, transfer, revocation and direct-child lifecycle control.
 - GICv2 interrupt registration/dispatch, architectural timer, monotonic timekeeping, bounded deadlines and deferred work.
 - A bounded driver registry with resource-claim validation and lifecycle tracking for supported VirtIO devices.
 
@@ -26,14 +26,15 @@ This is not a journaled, crash-atomic storage stack. VirtIO block requests use a
 
 ## Networking
 
-The QEMU VirtIO network path performs DHCP discovery, bounded Ethernet frame send/receive through capability-checked syscalls, and a gateway ARP round trip. The Zig network layer includes IPv4/UDP/DNS parsing and a bounded UDP endpoint table; QEMU qualification exercises a single UDP/DNS transaction.
+The QEMU VirtIO network path performs DHCP discovery, bounded Ethernet frame send/receive through capability-checked syscalls, and gateway ARP probes. The resident Zig network service owns an attenuated network capability and reports health to the service supervisor. The Zig network layer includes IPv4/UDP/DNS parsing and a bounded UDP endpoint table; QEMU qualification exercises a single UDP/DNS transaction.
 
 TCP connection/stream support, Wi-Fi, DHCP renewal, a general concurrent network stack and physical NIC support are not implemented. Dedicated QEMU recovery builds inject a post-notify network TX timeout and block read timeout, then require checked reset, DMA revocation, queue rebuild and a successful new operation without replaying the ambiguous request.
 
 ## Graphics and input
 
 - VirtIO GPU 2D scanout is integrated with the Zig software compositor through capability-checked ABI v1 syscall 31. The kernel retains framebuffer and DMA ownership.
-- VirtIO input keyboard/pointer queues deliver validated events to Zig init through ABI v1 syscall 27.
+- VirtIO input keyboard/pointer queues deliver validated events through ABI v1 syscall 27 to a process-isolated input broker; the broker routes events to the resident system UI.
+- The system UI service owns an attenuated GPU write capability and maintains bounded status scanout frames. The runtime service owns a bounded application-manifest registry.
 - Input recovery is per-device: a dedicated QEMU qualification build injects one malformed used-ring completion after the real KEY_A event, then requires reset-before-DMA-revocation, queue rebuild and continued polling. Physical keyboard/touchscreen qualification remains open.
 
 There is no accelerated 3D, multiple-display support, complete gesture/layout/input stack or physical display/input qualification. Dedicated QEMU builds deterministically exercise GPU, network TX, block read and input queue-fault recovery; this does not establish physical hardware recovery.
@@ -42,16 +43,16 @@ There is no accelerated 3D, multiple-display support, complete gesture/layout/in
 
 Zig 0.13.0 is pinned in hosted workflows; Rust 1.88.0 is pinned in `rust-toolchain.toml`. Zig provides the user ABI/runtime, service manager and boot supervisor, storage/VFS abstractions, hardware registry, compositor/window model, input service, network protocol/UDP endpoint modules and application foundations.
 
-The boot supervisor currently qualifies short-lived worker launch, IPC handshakes and wait/reap. It is not yet a persistent production service manager. Several Zig modules remain host-tested abstractions rather than independent long-running services.
+The boot supervisor now launches a resident four-service graph: runtime metadata registry, network service, input broker and system UI. Services have declared dependencies, least-privilege device grants, heartbeats, nonblocking child polling, bounded crash restart, parent-only hung-child termination and reverse-order shutdown. Production builds keep services resident; a dedicated QEMU build mode runs the same daemons for a bounded test interval and then shuts them down cleanly. The runtime daemon validates/registers built-in manifests but does not yet provide general package-to-process execution.
 
 ## Hosted verification
 
-GitHub Actions runs Rust formatting, host tests and Clippy; Zig formatting and host tests; AArch64 and ARMv7-A builds; QEMU boot and acceptance tests; filesystem persistence checks; and Zig userspace/ABI validation. A queued, pending, cancelled or stale workflow is not a passing result. Use the current pull request's checks for the exact code head.
+GitHub Actions runs Rust formatting, host tests and Clippy; Zig formatting and host tests; AArch64 and ARMv7-A builds; QEMU boot and acceptance tests; filesystem persistence checks; Zig userspace/ABI validation; and resident-service heartbeat, crash-restart, hung-worker watchdog, input-broker and system-UI qualification. A queued, pending, cancelled or stale workflow is not a passing result. Use the current pull request's checks for the exact code head.
 
-For developers who already have the pinned toolchains:
+For developers who already have the pinned toolchains, build the finite QEMU qualification image first:
 
 ```sh
-./build.sh all
+NEBULA_SERVICE_TEST=1 ./build.sh all
 ./run.sh aarch64
 ./run.sh armv7
 ./matrix.sh
@@ -71,4 +72,4 @@ zig build integration-tests
 
 ## Release status
 
-**Nebula Mobile is not release ready.** Remaining gates include persistent production services and restart policy, storage crash consistency/flush semantics, broader network and input functionality, long-duration stress and security campaigns, reproducible performance baselines, independent security review and physical-device/SoC qualification.
+**Nebula Mobile is not release ready.** K8 now integrates resident process-isolated services and QEMU-qualified restart/watchdog/shutdown behavior. K9 remains: general application execution and package installation, complete TCP/DHCP-renewal networking, flush-aware and crash-consistent storage, long-duration stress/security campaigns, reproducible performance baselines, verified system-image release packaging and independent security review. Physical-device/SoC qualification remains a separate board-port gate; QEMU results do not establish hardware readiness.

@@ -490,7 +490,9 @@ pub extern "C" fn supervisor(_: usize) {
         let parent = sched().current;
         let mut first_result = None;
         let mut second_result = None;
-        for _ in 0..1000 {
+        // The designated init now performs bounded resident-service qualification
+        // before exiting in CI; allow slower ARMv7-A boots adequate time to reap.
+        for _ in 0..2500 {
             if first_result.is_none() {
                 match crate::kernel::wait_child(parent, first) {
                     Some(0) => {}

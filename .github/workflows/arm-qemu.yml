@@ -17,6 +17,8 @@ jobs:
   arm-qemu:
     name: Build and boot ARM32 + ARM64
     runs-on: ubuntu-latest
+    env:
+      NEBULA_SERVICE_TEST: "1"
     timeout-minutes: 35
     steps:
       - name: Check out source

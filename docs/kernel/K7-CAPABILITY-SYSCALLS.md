@@ -16,6 +16,13 @@ an object identifier.
 | 23 | `SYS_CAP_INFO` | `handle, CapabilityInfo*` | Zero after owner-checked inspection |
 | 24 | `SYS_CAP_CLOSE` | `handle, 0` | Zero after revocation |
 | 25 | `SYS_CAP_TRANSFER` | `handle, CapabilityTransfer*` | New generation-tagged handle owned by the target |
+| 32 | `SYS_CAP_DEVICE_CLASS` | `handle, 0` | Public block/network/input/GPU class; kernel object IDs remain hidden |
+| 33 | `SYS_CAP_DUPLICATE` | `handle, rights` | New owner-local handle, limited to existing rights |
+| 34 | `SYS_TERMINATE_CHILD` | `direct_child_pid, exit_code` | Stops only a live direct child of the caller |
+| 35 | `SYS_WAIT_NONBLOCK` | `direct_child_pid, 0` | Exit status, zero while still running |
+| 36 | `SYS_RECV_NONBLOCK` | `IpcMessage*` | Message length, zero when queue is empty |
+
+The process supervisor uses the separate nonblocking polling syscalls 35 and 36. Existing blocking `SYS_RECV` (9) and `SYS_WAIT` (7) are unchanged.
 
 Both pointer arguments are copied through the kernel's checked user-copy
 routines. Invalid, unmapped, read-only, overflowing, or truncated structures

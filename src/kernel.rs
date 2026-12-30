@@ -22,7 +22,9 @@ use nebula_core::elf::{self, LoadPlan, Machine};
 use nebula_core::fdt::{self, GicKind, PsciConduit};
 use nebula_core::frame::PAGE;
 use nebula_core::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
-use nebula_core::handles::{HandleTable, ObjectType, RIGHT_CONTROL, RIGHT_READ, RIGHT_WRITE};
+use nebula_core::handles::{
+    HandleTable, ObjectType, RIGHT_CONTROL, RIGHT_READ, RIGHT_TRANSFER, RIGHT_WRITE,
+};
 use nebula_core::heap::KernelHeap;
 use nebula_core::interrupt::{
     DeferredHandler, DeferredWorkQueue, InterruptTable, IrqError, IrqHandler, WorkQueueError,
@@ -73,6 +75,16 @@ pub const SYS_INPUT_READ: u64 = 27;
 pub const SYS_NET_SEND: u64 = 28;
 pub const SYS_NET_RECV: u64 = 29;
 pub const SYS_GPU_PRESENT: u64 = 31;
+pub const SYS_CAP_DEVICE_CLASS: u64 = 32;
+pub const SYS_CAP_DUPLICATE: u64 = 33;
+pub const SYS_TERMINATE_CHILD: u64 = 34;
+pub const SYS_WAIT_NONBLOCK: u64 = 35;
+pub const SYS_RECV_NONBLOCK: u64 = 36;
+
+const DEVICE_CLASS_BLOCK: u64 = 1;
+const DEVICE_CLASS_NETWORK: u64 = 2;
+const DEVICE_CLASS_INPUT: u64 = 3;
+const DEVICE_CLASS_GPU: u64 = 4;
 const MAX_NETWORK_FRAME_BYTES: usize = crate::virtio_net::MAX_FRAME_BYTES;
 /// Internal sleep primitive that reports elapsed scheduler ticks atomically.
 pub const SYS_SLEEP_REPORT: u64 = 15;
@@ -3480,7 +3492,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
             pid,
             BLOCK_DEVICE_OBJECT_ID,
             ObjectType::Device,
-            RIGHT_READ | RIGHT_WRITE,
+            RIGHT_READ | RIGHT_WRITE | RIGHT_TRANSFER,
         )
     });
     if grant.is_err() {
@@ -3491,7 +3503,7 @@ pub fn spawn_embedded_init() -> Option<u64> {
             pid,
             NETWORK_DEVICE_OBJECT_ID,
             ObjectType::Device,
-            RIGHT_READ | RIGHT_WRITE,
+            RIGHT_READ | RIGHT_WRITE | RIGHT_TRANSFER,
         )
     });
     if network_grant.is_err() {
@@ -3499,7 +3511,12 @@ pub fn spawn_embedded_init() -> Option<u64> {
     }
     if crate::virtio_input::device_count() != 0 {
         let input_grant = locked(|| {
-            handle_table().insert(pid, INPUT_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_READ)
+            handle_table().insert(
+                pid,
+                INPUT_DEVICE_OBJECT_ID,
+                ObjectType::Device,
+                RIGHT_READ | RIGHT_TRANSFER,
+            )
         });
         if input_grant.is_err() {
             fatal("could not grant embedded init its input-event capability");
@@ -3509,7 +3526,12 @@ pub fn spawn_embedded_init() -> Option<u64> {
     // Child processes never inherit device authority implicitly.
     if (pid & 1) == 1 && crate::virtio_gpu::is_initialized() {
         let gpu_grant = locked(|| {
-            handle_table().insert(pid, GPU_DEVICE_OBJECT_ID, ObjectType::Device, RIGHT_WRITE)
+            handle_table().insert(
+                pid,
+                GPU_DEVICE_OBJECT_ID,
+                ObjectType::Device,
+                RIGHT_WRITE | RIGHT_TRANSFER,
+            )
         });
         if gpu_grant.is_err() {
             fatal("could not grant designated init its GPU presentation capability");
@@ -3714,6 +3736,37 @@ fn process_id(slot: usize) -> u64 {
 
 /// Return Some(0) while a child is still running, its encoded exit result when reaped,
 /// and None when the PID is not a live child of this caller.
+fn terminate_child_locked(parent_slot: usize, pid: u64, code: u32) -> Option<usize> {
+    // SAFETY: caller holds the IRQ-masked single-core kernel lock.
+    unsafe {
+        let parent_pid = PROCESS_IDS[parent_slot];
+        for child in 1..MAX_THREADS {
+            if PROCESS_IDS[child] != pid
+                || PARENT_IDS[child] != parent_pid
+                || !IS_USER[child]
+                || matches!(
+                    sched().threads[child].state,
+                    ThreadState::Zombie | ThreadState::Dead | ThreadState::Free
+                )
+            {
+                continue;
+            }
+            if process_table()
+                .transition(pid, ProcessState::Exited(code as i32))
+                .is_err()
+            {
+                return None;
+            }
+            OUTCOME[child].store(EXITED | code as u64, SeqCst);
+            USER_DATA_MAPPED[child].store(false, SeqCst);
+            defer_release_user_image_locked(child);
+            sched().threads[child].state = ThreadState::Zombie;
+            return Some(child);
+        }
+    }
+    None
+}
+
 fn wait_child_locked(parent_slot: usize, pid: u64) -> Option<u64> {
     // SAFETY: caller holds the IRQ-masked single-CPU kernel lock.
     unsafe {
@@ -3883,6 +3936,7 @@ fn send_message(sender_slot: usize, destination_pid: u64, payload: &[u8]) -> boo
 fn receive_message_or_block(
     slot: usize,
     frame: *mut Frame,
+    block_if_empty: bool,
 ) -> Result<Option<nebula_core::ipc::Message>, ()> {
     locked(|| unsafe {
         let receiver_pid = PROCESS_IDS[slot];
@@ -3900,6 +3954,9 @@ fn receive_message_or_block(
         }
         if let Some(message) = IPC_QUEUES[slot].dequeue() {
             return Ok(Some(message));
+        }
+        if !block_if_empty {
+            return Ok(None);
         }
         let key = sched().thread_key(slot).ok_or(())?;
         IPC_WAITERS[slot].enqueue(key).map_err(|_| ())?;
@@ -4028,6 +4085,21 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         }
         return f;
     }
+    if n == SYS_TERMINATE_CHILD {
+        if !from_user || a1 > i32::MAX as u64 || a0 == 0 {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let parent = sched().current;
+        let child = locked(|| terminate_child_locked(parent, a0, a1 as u32));
+        if let Some(child_slot) = child {
+            close_vfs_owner(child_slot);
+            fr.set_ret(0);
+        } else {
+            fr.set_ret(ERR);
+        }
+        return f;
+    }
     if n == SYS_WAIT {
         if !from_user {
             fr.set_ret(ERR);
@@ -4066,6 +4138,19 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                 );
                 fr.set_ret(ERR);
             }
+        }
+        return f;
+    }
+    if n == SYS_WAIT_NONBLOCK {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let parent = sched().current;
+        match locked(|| wait_child_locked(parent, a0)) {
+            Some(0) => fr.set_ret(0),
+            Some(value) => fr.set_ret(value),
+            None => fr.set_ret(ERR),
         }
         return f;
     }
@@ -4658,6 +4743,39 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
         );
         return f;
     }
+    if n == SYS_CAP_DUPLICATE {
+        if !from_user || a1 == 0 || a1 > u16::MAX as u64 {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let owner = process_id(sched().current);
+        let duplicated =
+            locked(|| handle_table().duplicate(owner, a0, a1 as nebula_core::handles::Rights));
+        fr.set_ret(duplicated.unwrap_or(ERR));
+        return f;
+    }
+    if n == SYS_CAP_DEVICE_CLASS {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let owner = process_id(sched().current);
+        let class = locked(|| {
+            let entry = handle_table().lookup(owner, a0).ok()?;
+            if entry.object_type != ObjectType::Device {
+                return None;
+            }
+            match entry.object_id {
+                BLOCK_DEVICE_OBJECT_ID => Some(DEVICE_CLASS_BLOCK),
+                NETWORK_DEVICE_OBJECT_ID => Some(DEVICE_CLASS_NETWORK),
+                INPUT_DEVICE_OBJECT_ID => Some(DEVICE_CLASS_INPUT),
+                GPU_DEVICE_OBJECT_ID => Some(DEVICE_CLASS_GPU),
+                _ => None,
+            }
+        });
+        fr.set_ret(class.unwrap_or(ERR));
+        return f;
+    }
     if n == SYS_CAP_INFO {
         if !from_user {
             fr.set_ret(ERR);
@@ -4837,7 +4955,8 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         }
-        match receive_message_or_block(slot, f) {
+        let block_if_empty = true;
+        match receive_message_or_block(slot, f, block_if_empty) {
             Ok(Some(message)) => {
                 let mut user_message = UserIpcMessage {
                     len: message.len as u32,
@@ -4857,7 +4976,48 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
                     ERR
                 });
             }
-            Ok(None) => return reschedule(f),
+            Ok(None) if block_if_empty => return reschedule(f),
+            Ok(None) => fr.set_ret(0),
+            Err(()) => fr.set_ret(ERR),
+        }
+        return f;
+    }
+
+    if n == SYS_RECV_NONBLOCK {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let writable = writable_user_ranges(slot);
+        let size = core::mem::size_of::<UserIpcMessage>();
+        if !user_buffer_valid(slot, a0, size as u64, true, &writable) {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let block_if_empty = false;
+        match receive_message_or_block(slot, f, block_if_empty) {
+            Ok(Some(message)) => {
+                let mut user_message = UserIpcMessage {
+                    len: message.len as u32,
+                    bytes: [0; nebula_core::ipc::MESSAGE_CAPACITY],
+                };
+                user_message.bytes[..message.len as usize].copy_from_slice(message.payload());
+                // SAFETY: user_message is a valid kernel object for the duration of the copy.
+                let message_bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        (&user_message as *const UserIpcMessage).cast::<u8>(),
+                        size,
+                    )
+                };
+                fr.set_ret(if copy_to_user(slot, a0, message_bytes, &writable) {
+                    message.len as u64
+                } else {
+                    ERR
+                });
+            }
+            Ok(None) if block_if_empty => return reschedule(f),
+            Ok(None) => fr.set_ret(0),
             Err(()) => fr.set_ret(ERR),
         }
         return f;
