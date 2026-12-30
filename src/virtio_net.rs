@@ -565,6 +565,7 @@ fn receive_dhcp_offer(
             )
             .map_err(|_| NetError::DmaViolation)?;
             fence(Ordering::SeqCst);
+            mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
             if let Some(configuration) = accepted {
                 return Ok(configuration);
             }
@@ -716,6 +717,7 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
         )
         .map_err(|_| NetError::DmaViolation)?;
         fence(Ordering::SeqCst);
+        mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
         if !valid_length {
             return Err(NetError::InvalidCompletion);
         }
