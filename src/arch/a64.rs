@@ -347,9 +347,9 @@ static mut SPACES: [Space; MAX_THREADS] = [Space {
 
 // High MMIO is identity-mapped through shared kernel-only tables. The bounded
 // pool avoids allocating page-table memory before the frame allocator is ready.
-const MAX_HIGH_MMIO_L2: usize = 16;
-const MAX_HIGH_MMIO_L3: usize = 32;
-const MAX_HIGH_MMIO_PAGES: usize = 4096;
+const MAX_HIGH_MMIO_L2: usize = 2;
+const MAX_HIGH_MMIO_L3: usize = 4;
+const MAX_HIGH_MMIO_PAGES: usize = 2048;
 const HIGH_MMIO_FIRST_GB: u64 = RAM_BASE + (2 << 30);
 #[repr(C, align(4096))]
 #[derive(Clone, Copy)]
