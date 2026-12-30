@@ -4950,13 +4950,13 @@ mod tests {
             power_lost: false,
         };
         let mut fs = Fat32::mount(crash).unwrap();
-        assert_eq!(fs.mkdir("/CUT") , Err(KernelError::Io));
+        assert_eq!(fs.mkdir("/CUT"), Err(KernelError::Io));
 
         let disk = fs.into_device().inner;
         let mut remounted = Fat32::mount(disk).unwrap();
         assert_eq!(remounted.lookup("/CUT"), Err(KernelError::NotFound));
         // The allocation is an orphan, but no namespace entry exposes it.
-        assert!(remounted.audit_primary_fat().unwrap().linked_clusters >= 1);
+        assert_eq!(remounted.fat_entry(4).unwrap(), 0x0fff_ffff);
     }
 
     #[test]
