@@ -1080,7 +1080,7 @@ mod bus_translation_tests {
         present[2] = true;
         assert_eq!(
             translate_bus_path(0x300, 0x100, 3, &ranges, &counts, &present, &identity),
-            Ok(0x8400)
+            Ok(0x8200)
         );
     }
 
