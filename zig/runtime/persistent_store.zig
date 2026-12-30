@@ -299,7 +299,6 @@ fn decodeIndex(bytes: []const u8) Error!Recovered {
     };
 }
 
-
 test "persistent package slots recover the last committed package after an interrupted stage" {
     const testing = std.testing;
     const Fake = struct {
