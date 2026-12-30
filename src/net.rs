@@ -132,7 +132,12 @@ pub fn parse_dhcp_offer(frame: &[u8], transaction_id: u32) -> Option<DhcpConfigu
     let mut gateway = [0u8; 4];
     let mut dns = [0u8; 4];
     let mut lease_seconds = 3600u32;
-    let mut server = [frame[ip + 12], frame[ip + 13], frame[ip + 14], frame[ip + 15]];
+    let mut server = [
+        frame[ip + 12],
+        frame[ip + 13],
+        frame[ip + 14],
+        frame[ip + 15],
+    ];
     let mut message_is_offer = false;
     let mut cursor = dhcp + BOOTP_FIXED + 4;
     while cursor < options_end {
