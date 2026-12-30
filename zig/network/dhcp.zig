@@ -195,7 +195,7 @@ pub fn parseReply(
     }
     if (message_type == 6) return error.Nak;
     if (message_type != 5 or !have_lease or !have_server) return error.MissingLease;
-    if (result.address == [4]u8{ 0, 0, 0, 0 } or result.address[0] >= 224) return error.InvalidPacket;
+    if (std.mem.eql(u8, &result.address, &[_]u8{ 0, 0, 0, 0 }) or result.address[0] >= 224) return error.InvalidPacket;
     return result;
 }
 
