@@ -136,6 +136,13 @@ pub const Supervisor = struct {
         return status;
     }
 
+    /// Cancel a pending retry when shutting down a failed service graph.
+    pub fn cancelPendingRestart(self: *Supervisor, id: Id) (service_manager.Error || Error)!void {
+        if (@as(usize, id) >= self.manager.count) return error.UnknownService;
+        if (self.launches[id].pid != null) return error.InvalidState;
+        try self.manager.cancelRestart(id);
+    }
+
     pub fn processId(self: *const Supervisor, id: Id) ?u64 {
         if (@as(usize, id) >= self.manager.count) return null;
         return self.launches[id].pid;
