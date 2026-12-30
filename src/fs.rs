@@ -340,6 +340,37 @@ mod tests {
         }
     }
 
+    /// A sector device that simulates power loss after a fixed number of
+    /// successful sector writes. The failed write is not applied.
+    struct PowerCutDisk {
+        sectors: std::vec::Vec<[u8; SECTOR_SIZE]>,
+        writes_before_cut: usize,
+    }
+
+    impl BlockDevice for PowerCutDisk {
+        type Error = ();
+
+        fn sector_count(&self) -> u64 {
+            self.sectors.len() as u64
+        }
+
+        fn read_sector(&mut self, s: u64, out: &mut [u8; SECTOR_SIZE]) -> Result<(), ()> {
+            let src = self.sectors.get(s as usize).ok_or(())?;
+            out.copy_from_slice(src);
+            Ok(())
+        }
+
+        fn write_sector(&mut self, s: u64, data: &[u8; SECTOR_SIZE]) -> Result<(), ()> {
+            if self.writes_before_cut == 0 {
+                return Err(());
+            }
+            self.writes_before_cut -= 1;
+            let dst = self.sectors.get_mut(s as usize).ok_or(())?;
+            dst.copy_from_slice(data);
+            Ok(())
+        }
+    }
+
     #[test]
     fn data_survives_unmount_and_remount() {
         let mut fs = NebulaFs::format(disk()).unwrap();
@@ -352,6 +383,59 @@ mod tests {
         let mut out = [0; 32];
         let n = fs.read_file(b"hello.txt", 0, &mut out).unwrap();
         assert_eq!(&out[..n], b"persistent data");
+    }
+
+    #[test]
+    fn power_cut_matrix_documents_in_place_write_visibility_after_remount() {
+        let mut formatted = NebulaFs::format(disk()).unwrap();
+        formatted.create(b"power.bin").unwrap();
+        let old = [0x35u8; MAX_FILE_BYTES];
+        assert_eq!(
+            formatted.write_file(b"power.bin", 0, &old).unwrap(),
+            old.len()
+        );
+        let baseline = formatted.into_device().sectors;
+
+        // Four data sectors are overwritten before the inode record is updated.
+        // A cut after N successful writes therefore leaves N new sectors and
+        // the remaining old sectors. This is an explicit non-atomicity test,
+        // not a claim that NebulaFS v1 is crash-consistent.
+        for writes_before_cut in 0..=4 {
+            let faulted = PowerCutDisk {
+                sectors: baseline.clone(),
+                writes_before_cut,
+            };
+            let mut fs = NebulaFs::mount(faulted).unwrap();
+            let new = [0xA7u8; MAX_FILE_BYTES];
+            assert_eq!(
+                fs.write_file(b"power.bin", 0, &new),
+                Err(FsError::Device(()))
+            );
+            let interrupted = fs.into_device().sectors;
+            let mut recovered = NebulaFs::mount(MemDisk {
+                sectors: interrupted,
+            })
+            .expect("metadata remains mountable after a data-write interruption");
+            let mut observed = [0u8; MAX_FILE_BYTES];
+            assert_eq!(
+                recovered.read_file(b"power.bin", 0, &mut observed).unwrap(),
+                MAX_FILE_BYTES
+            );
+            for sector in 0..4 {
+                let start = sector * SECTOR_SIZE;
+                let expected = if sector < writes_before_cut {
+                    0xA7
+                } else {
+                    0x35
+                };
+                assert!(
+                    observed[start..start + SECTOR_SIZE]
+                        .iter()
+                        .all(|byte| *byte == expected),
+                    "unexpected recovered contents after {writes_before_cut} successful writes in sector {sector}"
+                );
+            }
+        }
     }
 
     #[test]

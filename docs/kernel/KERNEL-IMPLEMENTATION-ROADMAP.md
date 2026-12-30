@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
 **Roadmap revision:** 2026-12-30  
-**Active milestone:** one integrated K11 persistent-package and DHCP lease-resilience branch. No numbered sub-milestones are used.
+**Active milestone:** K12 filesystem reliability and release qualification. K11 is present on main; no numbered sub-milestones are used.
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -130,7 +130,7 @@ See K10-LIVE-TCP-NETWORK-SERVICE.md.
 
 ## K11 — Persistent application package store and DHCP lease resilience
 
-**Implemented in the integrated branch, pending exact-head CI and manual merge.**
+**Implemented on main.**
 
 - Persist complete NBLPKG2 signed envelopes through the existing capability-checked VFS file syscalls. The package manager verifies Ed25519 signatures before installation and revalidates the stored envelope and manifest metadata before returning a package for launch.
 - Add a bounded six-application catalog, dual payload slots and per-app activation indexes, plus alternating catalog records. Recovery checks package length and CRC and falls back to the previous valid generation after an interrupted stage or torn record.
@@ -142,7 +142,7 @@ See K10-LIVE-TCP-NETWORK-SERVICE.md.
 
 ## K12 — Filesystem reliability and release qualification
 
-One integrated branch should define the supported crash-consistency contract for NebulaFS and FAT32, add deterministic interruption/reboot tests around metadata and data writes, add long-duration process/memory/IPC/service/storage/network stress, capture reproducible performance baselines with thresholds, verify release-image contents and checksums, and produce a versioned QEMU release candidate with build metadata and rollback instructions. Independent security review and physical-board qualification remain separate gates; do not claim them complete from CI.
+One integrated branch should define the supported crash-consistency contract for NebulaFS and FAT32, add deterministic interruption/reboot tests around metadata and data writes, add long-duration process/memory/IPC/service/storage/network stress, capture reproducible performance baselines with thresholds, verify release-image contents and checksums, and produce a versioned QEMU release candidate with build metadata and rollback instructions. The active qualification work is tracked in docs/release/K12-RELIABILITY-QUALIFICATION.md. Independent security review and physical-board qualification remain separate gates; do not claim them complete from CI.
 
 ## CI and branch policy
 

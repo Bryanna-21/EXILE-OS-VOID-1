@@ -29,6 +29,8 @@ jobs:
         run: zig fmt --check build.zig zig
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
+      - name: Test deterministic system-image packaging
+        run: python3 scripts/test-system-image.py
       - name: Run Zig host tests
         run: zig build test
       - name: Run Rust host tests
