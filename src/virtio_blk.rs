@@ -465,8 +465,8 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
         let mut completed = false;
         for _ in 0..POLL_LIMIT {
             nebula_core::dma_cache::sync_for_cpu(
-                queue as usize,
-                core::mem::size_of::<LegacyQueue>(),
+                addr_of!((*queue).used) as usize,
+                core::mem::size_of::<UsedRing>(),
                 DmaDirection::Bidirectional,
             )
             .map_err(|_| BlockError::DmaViolation)?;
@@ -576,8 +576,8 @@ pub fn flush() -> Result<(), BlockError> {
         let mut completed = false;
         for _ in 0..POLL_LIMIT {
             nebula_core::dma_cache::sync_for_cpu(
-                queue as usize,
-                core::mem::size_of::<LegacyQueue>(),
+                addr_of!((*queue).used) as usize,
+                core::mem::size_of::<UsedRing>(),
                 DmaDirection::Bidirectional,
             )
             .map_err(|_| BlockError::DmaViolation)?;
@@ -719,8 +719,8 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
         let mut completed = false;
         for _ in 0..POLL_LIMIT {
             nebula_core::dma_cache::sync_for_cpu(
-                queue as usize,
-                core::mem::size_of::<LegacyQueue>(),
+                addr_of!((*queue).used) as usize,
+                core::mem::size_of::<UsedRing>(),
                 DmaDirection::Bidirectional,
             )
             .map_err(|_| BlockError::DmaViolation)?;
