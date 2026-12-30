@@ -249,46 +249,6 @@ pub fn build(b: *std.Build) void {
     b.step("network-tests", "Run U7 network protocol and service host tests").dependOn(&run_network_tests.step);
     const runtime_tests = b.addTest(.{ .root_source_file = b.path("zig/runtime/tests.zig"), .target = b.graph.host, .optimize = .Debug });
     runtime_tests.root_module.addImport("manifest.zig", host_runtime_manifest_module);
-    const host_runtime_package_module = b.createModule(.{
-        .root_source_file = b.path("zig/runtime/package.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-    });
-    host_runtime_package_module.addImport("manifest.zig", host_runtime_manifest_module);
-    const host_runtime_installer_module = b.createModule(.{
-        .root_source_file = b.path("zig/runtime/installer.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-    });
-    host_runtime_installer_module.addImport("manifest.zig", host_runtime_manifest_module);
-    host_runtime_installer_module.addImport("package.zig", host_runtime_package_module);
-    const host_persistent_store_module = b.createModule(.{
-        .root_source_file = b.path("zig/runtime/persistent_store.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-    });
-    host_persistent_store_module.addImport("manifest.zig", host_runtime_manifest_module);
-    host_persistent_store_module.addImport("installer.zig", host_runtime_installer_module);
-    const host_trust_store_module = b.createModule(.{
-        .root_source_file = b.path("zig/runtime/trust_store.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-    });
-    host_trust_store_module.addImport("persistent_store.zig", host_persistent_store_module);
-    host_trust_store_module.addImport("package.zig", host_runtime_package_module);
-    host_trust_store_module.addImport("installer.zig", host_runtime_installer_module);
-    const host_package_manager_module = b.createModule(.{
-        .root_source_file = b.path("zig/runtime/package_manager.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-    });
-    host_package_manager_module.addImport("persistent_store.zig", host_persistent_store_module);
-    host_package_manager_module.addImport("trust_store.zig", host_trust_store_module);
-    host_package_manager_module.addImport("package.zig", host_runtime_package_module);
-    host_package_manager_module.addImport("installer.zig", host_runtime_installer_module);
-    runtime_tests.root_module.addImport("persistent_store.zig", host_persistent_store_module);
-    runtime_tests.root_module.addImport("trust_store.zig", host_trust_store_module);
-    runtime_tests.root_module.addImport("package_manager.zig", host_package_manager_module);
     const run_runtime_tests = b.addRunArtifact(runtime_tests);
     b.step("runtime-tests", "Run U8 application metadata, package and lifecycle tests").dependOn(&run_runtime_tests.step);
     const app_tests = b.addTest(.{ .root_source_file = b.path("zig/apps_tests.zig"), .target = b.graph.host, .optimize = .Debug });
