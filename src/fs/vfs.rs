@@ -109,7 +109,7 @@ impl<F: FileSystem> Vfs<F> {
             Err(KernelError::NotFound) if flags & O_CREAT != 0 => {
                 created = true;
                 self.fs.create(path)
-            },
+            }
             other => other,
         }?;
         if node.is_dir && writing {
@@ -204,11 +204,7 @@ impl<F: FileSystem> Vfs<F> {
         }
         let dirty = self.files[slot].is_some_and(|file| file.dirty);
         self.files[slot] = None;
-        if dirty {
-            self.fs.sync()
-        } else {
-            Ok(())
-        }
+        if dirty { self.fs.sync() } else { Ok(()) }
     }
 
     pub fn close_owner(&mut self, owner: usize) -> Result<()> {
@@ -280,17 +276,30 @@ mod tests {
     impl FileSystem for MockFs {
         fn lookup(&mut self, path: &str) -> Result<Node> {
             match path {
-                "/file" => Ok(Node { start: 0, size: 0, is_dir: false, entry: 1 }),
-                "/other" | "/new" if self.created => {
-                    Ok(Node { start: 0, size: 0, is_dir: false, entry: 2 })
-                },
+                "/file" => Ok(Node {
+                    start: 0,
+                    size: 0,
+                    is_dir: false,
+                    entry: 1,
+                }),
+                "/other" | "/new" if self.created => Ok(Node {
+                    start: 0,
+                    size: 0,
+                    is_dir: false,
+                    entry: 2,
+                }),
                 _ => Err(KernelError::NotFound),
             }
         }
 
         fn create(&mut self, _path: &str) -> Result<Node> {
             self.created = true;
-            Ok(Node { start: 0, size: 0, is_dir: false, entry: 2 })
+            Ok(Node {
+                start: 0,
+                size: 0,
+                is_dir: false,
+                entry: 2,
+            })
         }
 
         fn read(&mut self, _node: &Node, _offset: u32, _buf: &mut [u8]) -> Result<usize> {
@@ -312,7 +321,12 @@ mod tests {
         }
 
         fn mkdir(&mut self, path: &str) -> Result<Node> {
-            Ok(Node { start: 0, size: 0, is_dir: true, entry: path.len() as u64 })
+            Ok(Node {
+                start: 0,
+                size: 0,
+                is_dir: true,
+                entry: path.len() as u64,
+            })
         }
 
         fn unlink(&mut self, _path: &str) -> Result<()> {
@@ -335,7 +349,10 @@ mod tests {
 
     #[test]
     fn read_only_close_does_not_issue_flush() {
-        let mut vfs = Vfs::new(MockFs { sync_count: 0, created: true });
+        let mut vfs = Vfs::new(MockFs {
+            sync_count: 0,
+            created: true,
+        });
         let fd = vfs.open(7, "/file", O_RDONLY).unwrap();
         vfs.close(7, fd).unwrap();
         assert_eq!(vfs.filesystem().sync_count, 0);
@@ -352,7 +369,10 @@ mod tests {
 
     #[test]
     fn create_and_truncate_close_flush_metadata() {
-        let mut vfs = Vfs::new(MockFs { sync_count: 0, created: false });
+        let mut vfs = Vfs::new(MockFs {
+            sync_count: 0,
+            created: false,
+        });
         let created = vfs.open(7, "/new", O_CREAT | O_RDWR).unwrap();
         vfs.close(7, created).unwrap();
         assert_eq!(vfs.filesystem().sync_count, 1);
