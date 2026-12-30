@@ -620,7 +620,11 @@ fn runQualificationAfterStart(
     }
     var crash_wait: usize = 0;
     while (!status.crash_notice_seen and crash_wait < 2000) : (crash_wait += 1) {
-        if (!receiveOne(status, true)) return false;
+        // IPC receive can legitimately return no message before the child has
+        // been scheduled on ARMv7-A. Poll and yield rather than treating that
+        // transient empty queue as a failed crash-notification test.
+        _ = receiveOne(status, false);
+        if (!status.crash_notice_seen) syscall.sleep(1);
     }
     if (!status.crash_notice_seen) {
         return failQualification("NEBULA-SERVICE: runtime crash notice missing\n");
