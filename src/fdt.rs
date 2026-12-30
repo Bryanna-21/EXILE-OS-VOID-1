@@ -60,13 +60,13 @@ pub struct InterruptController {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 struct BusRange {
     child_base: u64,
     parent_base: u64,
     size: u64,
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct VirtioMmio {
     pub base: u64,
     pub size: u64,
@@ -874,4 +874,89 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         virtio_count,
         total_size: total as u32,
     })
+}
+
+
+#[cfg(test)]
+mod bus_translation_tests {
+    use super::*;
+
+    #[test]
+    fn translates_address_inside_soc_window_with_offset() {
+        let ranges = [
+            Some(BusRange {
+                child_base: 0x1000,
+                parent_base: 0x8000_0000,
+                size: 0x4000,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(
+            translate_bus_range(0x1800, 0x100, &ranges, 1),
+            Ok(0x8000_0800)
+        );
+    }
+
+    #[test]
+    fn rejects_range_crossing_and_unmapped_addresses() {
+        let ranges = [
+            Some(BusRange {
+                child_base: 0x1000,
+                parent_base: 0x8000_0000,
+                size: 0x1000,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(
+            translate_bus_range(0x1f00, 0x200, &ranges, 1),
+            Err(FdtError::UnmappedBusAddress)
+        );
+        assert_eq!(
+            translate_bus_range(0x3000, 0x100, &ranges, 1),
+            Err(FdtError::UnmappedBusAddress)
+        );
+    }
+
+    #[test]
+    fn validates_mmio_ranges_against_ram_and_each_other() {
+        let mut mmio = [None; MAX_MMIO_REGIONS];
+        mmio[0] = Some(MemoryRegion { base: 0x1000, size: 0x1000 });
+        let mut ram = [None; MAX_MEMORY_BANKS];
+        ram[0] = Some(MemoryRegion { base: 0x4000, size: 0x2000 });
+        let reserved = [None; MAX_RESERVED_REGIONS];
+        assert_eq!(
+            validate_mmio_regions(&mmio, 1, &ram, 1, &reserved, 0),
+            Ok(())
+        );
+        mmio[0] = Some(MemoryRegion { base: 0x4800, size: 0x1000 });
+        assert_eq!(
+            validate_mmio_regions(&mmio, 1, &ram, 1, &reserved, 0),
+            Err(FdtError::OverlappingBlocks)
+        );
+    }
+
+    #[test]
+    fn rejects_overlapping_mmio_windows() {
+        let mut mmio = [None; MAX_MMIO_REGIONS];
+        mmio[0] = Some(MemoryRegion { base: 0x1000, size: 0x1000 });
+        mmio[1] = Some(MemoryRegion { base: 0x1800, size: 0x1000 });
+        let ram = [None; MAX_MEMORY_BANKS];
+        let reserved = [None; MAX_RESERVED_REGIONS];
+        assert_eq!(
+            validate_mmio_regions(&mmio, 2, &ram, 0, &reserved, 0),
+            Err(FdtError::OverlappingBlocks)
+        );
+    }
 }
