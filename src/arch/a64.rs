@@ -355,10 +355,8 @@ const HIGH_MMIO_FIRST_GB: u64 = RAM_BASE + (2 << 30);
 #[derive(Clone, Copy)]
 struct HighMmioTable([u64; 512]);
 const EMPTY_HIGH_MMIO: HighMmioTable = HighMmioTable([0; 512]);
-static mut HIGH_MMIO_L2: [HighMmioTable; MAX_HIGH_MMIO_L2] =
-    [EMPTY_HIGH_MMIO; MAX_HIGH_MMIO_L2];
-static mut HIGH_MMIO_L3: [HighMmioTable; MAX_HIGH_MMIO_L3] =
-    [EMPTY_HIGH_MMIO; MAX_HIGH_MMIO_L3];
+static mut HIGH_MMIO_L2: [HighMmioTable; MAX_HIGH_MMIO_L2] = [EMPTY_HIGH_MMIO; MAX_HIGH_MMIO_L2];
+static mut HIGH_MMIO_L3: [HighMmioTable; MAX_HIGH_MMIO_L3] = [EMPTY_HIGH_MMIO; MAX_HIGH_MMIO_L3];
 static mut HIGH_MMIO_L2_ROOTS: [u16; MAX_HIGH_MMIO_L2] = [u16::MAX; MAX_HIGH_MMIO_L2];
 static mut HIGH_MMIO_L3_KEYS: [(u16, u16); MAX_HIGH_MMIO_L3] =
     [(u16::MAX, u16::MAX); MAX_HIGH_MMIO_L3];
@@ -674,8 +672,7 @@ fn install_high_mmio(
                     l2_roots[index] = root_key;
                     l2_used += 1;
                     for space in spaces.iter_mut() {
-                        space.l1.0[root_index] =
-                            pt::table_desc(l2_tables[index].0.as_ptr() as u64);
+                        space.l1.0[root_index] = pt::table_desc(l2_tables[index].0.as_ptr() as u64);
                     }
                     index
                 }
@@ -704,7 +701,9 @@ fn install_high_mmio(
                 return Err("overlapping high MMIO page mappings");
             }
             l3_tables[l3_slot].0[page_index] = pt::page_desc(page, Kind::Device);
-            page = page.checked_add(PAGE).ok_or("MMIO page iteration overflow")?;
+            page = page
+                .checked_add(PAGE)
+                .ok_or("MMIO page iteration overflow")?;
         }
     }
     Ok(())
