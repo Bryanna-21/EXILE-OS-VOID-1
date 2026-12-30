@@ -165,7 +165,7 @@ pub const Store = struct {
             self.io.close_fn(self.io.context, index_fd) catch {};
             return error.Io;
         };
-        if (written_count != length) {
+        if (count != length) {
             self.io.close_fn(self.io.context, index_fd) catch {};
             return error.Io;
         }
@@ -385,7 +385,7 @@ pub const Catalog = struct {
             self.io.close_fn(self.io.context, fd) catch {};
             return error.Io;
         };
-        if (count != length) {
+        if (written_count != length) {
             self.io.close_fn(self.io.context, fd) catch {};
             return error.Io;
         }
