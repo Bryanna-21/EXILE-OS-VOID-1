@@ -151,9 +151,40 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     runtime_lifecycle_module.addImport("manifest.zig", runtime_manifest_module);
+
+    const runtime_package_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/package.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    runtime_package_module.addImport("manifest.zig", runtime_manifest_module);
+    const runtime_installer_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/installer.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    runtime_installer_module.addImport("manifest.zig", runtime_manifest_module);
+    runtime_installer_module.addImport("package.zig", runtime_package_module);
+    const runtime_persistent_store_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/persistent_store.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    runtime_persistent_store_module.addImport("manifest.zig", runtime_manifest_module);
+    runtime_persistent_store_module.addImport("installer.zig", runtime_installer_module);
+    const runtime_trust_store_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/trust_store.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    runtime_trust_store_module.addImport("persistent_store.zig", runtime_persistent_store_module);
+    runtime_trust_store_module.addImport("package.zig", runtime_package_module);
+    runtime_trust_store_module.addImport("installer.zig", runtime_installer_module);
     userspace.root_module.addImport("runtime_manifest", runtime_manifest_module);
     userspace.root_module.addImport("app_registry", app_registry_module);
     userspace.root_module.addImport("runtime_lifecycle", runtime_lifecycle_module);
+    userspace.root_module.addImport("persistent_store", runtime_persistent_store_module);
+    userspace.root_module.addImport("trust_store", runtime_trust_store_module);
 
     userspace.entry = .{ .symbol_name = "_start" };
     userspace.setLinkerScript(b.path(if (std.mem.eql(u8, user_arch_name, "aarch64")) "linker-user-a64.ld" else "linker-user-a32.ld"));
