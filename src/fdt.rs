@@ -426,22 +426,19 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             if tuple_bytes == 0 || !soc_ranges_len.is_multiple_of(tuple_bytes) {
                                 return Err(FdtError::BadMemoryReg);
                             }
-                            for tuple in soc_ranges_raw[..soc_ranges_len].chunks_exact(tuple_bytes) {
+                            for tuple in soc_ranges_raw[..soc_ranges_len].chunks_exact(tuple_bytes)
+                            {
                                 if soc_ranges_count == soc_ranges.len() {
                                     return Err(FdtError::TooManyRegions);
                                 }
                                 let (child_base, child_used) =
                                     cells(tuple, addr_cells).ok_or(FdtError::BadMemoryReg)?;
-                                let (parent_base, parent_used) = cells(
-                                    &tuple[child_used..],
-                                    root_addr_cells,
-                                )
-                                .ok_or(FdtError::BadMemoryReg)?;
-                                let (range_size, size_used) = cells(
-                                    &tuple[child_used + parent_used..],
-                                    size_cells,
-                                )
-                                .ok_or(FdtError::BadMemoryReg)?;
+                                let (parent_base, parent_used) =
+                                    cells(&tuple[child_used..], root_addr_cells)
+                                        .ok_or(FdtError::BadMemoryReg)?;
+                                let (range_size, size_used) =
+                                    cells(&tuple[child_used + parent_used..], size_cells)
+                                        .ok_or(FdtError::BadMemoryReg)?;
                                 if child_used + parent_used + size_used != tuple.len()
                                     || range_size == 0
                                     || child_base.checked_add(range_size).is_none()
@@ -498,7 +495,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         if expected == 0 || reg.len() != expected {
                             return Err(FdtError::BadMemoryReg);
                         }
-                        let (raw_base, used) = cells(reg, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        let (raw_base, used) =
+                            cells(reg, addr_cells).ok_or(FdtError::BadMemoryReg)?;
                         let (size, _) =
                             cells(&reg[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
                         if size == 0 || raw_base.checked_add(size).is_none() {
@@ -508,12 +506,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             if soc_ranges_identity {
                                 raw_base
                             } else if soc_ranges_present {
-                                translate_bus_range(
-                                    raw_base,
-                                    size,
-                                    &soc_ranges,
-                                    soc_ranges_count,
-                                )?
+                                translate_bus_range(raw_base, size, &soc_ranges, soc_ranges_count)?
                             } else {
                                 return Err(FdtError::UnmappedBusAddress);
                             }
@@ -932,15 +925,24 @@ mod bus_translation_tests {
     #[test]
     fn validates_mmio_ranges_against_ram_and_each_other() {
         let mut mmio = [None; MAX_MMIO_REGIONS];
-        mmio[0] = Some(MemoryRegion { base: 0x1000, size: 0x1000 });
+        mmio[0] = Some(MemoryRegion {
+            base: 0x1000,
+            size: 0x1000,
+        });
         let mut ram = [None; MAX_MEMORY_BANKS];
-        ram[0] = Some(MemoryRegion { base: 0x4000, size: 0x2000 });
+        ram[0] = Some(MemoryRegion {
+            base: 0x4000,
+            size: 0x2000,
+        });
         let reserved = [None; MAX_RESERVED_REGIONS];
         assert_eq!(
             validate_mmio_regions(&mmio, 1, &ram, 1, &reserved, 0),
             Ok(())
         );
-        mmio[0] = Some(MemoryRegion { base: 0x4800, size: 0x1000 });
+        mmio[0] = Some(MemoryRegion {
+            base: 0x4800,
+            size: 0x1000,
+        });
         assert_eq!(
             validate_mmio_regions(&mmio, 1, &ram, 1, &reserved, 0),
             Err(FdtError::OverlappingBlocks)
@@ -951,7 +953,10 @@ mod bus_translation_tests {
     fn rejects_overlapping_mmio_windows() {
         let mut mmio = [None; MAX_MMIO_REGIONS];
         mmio[0] = Some(MemoryRegion { base: 0x1000, size: 0x1000 });
-        mmio[1] = Some(MemoryRegion { base: 0x1800, size: 0x1000 });
+        mmio[1] = Some(MemoryRegion {
+            base: 0x1800,
+            size: 0x1000,
+        });
         let ram = [None; MAX_MEMORY_BANKS];
         let reserved = [None; MAX_RESERVED_REGIONS];
         assert_eq!(
