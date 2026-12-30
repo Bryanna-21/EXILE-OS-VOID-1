@@ -124,8 +124,7 @@ pub const Manager = struct {
             }
             const action = c.onSegment(packet.ip.source, packet.ip.destination, packet.segment, now) catch |err| return err;
             switch (action) {
-                .connected, .acknowledge_data, .acknowledge_peer_close, .send_ack, .duplicate_ack =>
-                    return try emit(slot, c.send_next, c.receive_next, 0x010, output),
+                .connected, .acknowledge_data, .acknowledge_peer_close, .send_ack, .duplicate_ack => return try emit(slot, c.send_next, c.receive_next, 0x010, output),
                 else => return null,
             }
         }
@@ -141,8 +140,7 @@ pub const Manager = struct {
             switch (c.onTimeout(now)) {
                 .retransmit => {
                     const syn = c.state == .syn_sent;
-                    return try emit(slot, if (syn) c.send_unacked else c.send_next -% 1,
-                        c.receive_next, if (syn) 0x002 else 0x011, output);
+                    return try emit(slot, if (syn) c.send_unacked else c.send_next -% 1, c.receive_next, if (syn) 0x002 else 0x011, output);
                 },
                 .timed_out, .closed, .reset => {
                     slot.active = false;
