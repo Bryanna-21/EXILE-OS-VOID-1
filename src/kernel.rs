@@ -3416,7 +3416,10 @@ fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
     }
     let _busy_guard = BusyGuard;
 
-    let fd = with_nebula_vfs(|filesystem| filesystem.open(slot, path, 0))??;
+    let fd = match with_nebula_vfs(|filesystem| filesystem.open(slot, path, 0)) {
+        Some(Ok(fd)) => fd,
+        _ => return None,
+    };
     let mut image_len = 0usize;
     let mut failed = false;
     loop {
