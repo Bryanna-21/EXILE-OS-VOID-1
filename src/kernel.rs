@@ -4612,6 +4612,25 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let slot = sched().current;
+        let Ok(flags) = u32::try_from(a1) else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        let access_mode = flags & 0x3;
+        if access_mode > 2 {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let needs_read = access_mode == 0 || access_mode == 2;
+        let needs_write = access_mode == 1
+            || access_mode == 2
+            || (flags & (0x40 | 0x200 | 0x400)) != 0;
+        if (needs_read && !process_has_block_right(slot, RIGHT_READ))
+            || (needs_write && !process_has_block_right(slot, RIGHT_WRITE))
+        {
+            fr.set_ret(ERR);
+            return f;
+        }
         let mut path_bytes = [0u8; nebula_core::fs::vfs::MAX_PATH];
         let Some(path_len) = copy_user_path(slot, a0, &mut path_bytes) else {
             fr.set_ret(ERR);
@@ -4621,11 +4640,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         };
-        if a1 > u32::MAX as u64 {
-            fr.set_ret(ERR);
-            return f;
-        }
-        let opened = with_nebula_vfs(|filesystem| filesystem.open(slot, path, a1 as u32));
+        let opened = with_nebula_vfs(|filesystem| filesystem.open(slot, path, flags));
         let Some(Ok(fd)) = opened else {
             fr.set_ret(ERR);
             return f;
