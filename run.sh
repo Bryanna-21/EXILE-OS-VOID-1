@@ -105,6 +105,7 @@ cat "$log"
 wait "$inject_pid" || true
 grep -q "NEBULA-MOBILE SELFTEST: PASS" "$log"
 grep -q "virtio-mmio: Block" "$log"
+grep -q "virtio-blk: flush barrier PASS" "$log"
 grep -q "virtio-mmio: Network" "$log"
 grep -q "virtio-mmio: Gpu" "$log"
 grep -q "virtio-mmio: Input" "$log"
