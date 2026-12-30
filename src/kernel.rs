@@ -3538,7 +3538,10 @@ fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
     let child_slot = match load_result {
         Ok(child_slot) => child_slot,
         Err(mapped_pages) => {
-            kprintln!("file-exec: ELF spawn failed after {} mapped pages", mapped_pages);
+            kprintln!(
+                "file-exec: ELF spawn failed after {} mapped pages",
+                mapped_pages
+            );
             return None;
         }
     };
