@@ -7,6 +7,7 @@ test {
     _ = @import("socket.zig");
     _ = @import("tcp.zig");
     _ = @import("transport.zig");
+    _ = @import("tcp_service.zig");
     _ = @import("dns.zig");
     _ = @import("wifi.zig");
     _ = @import("service.zig");
