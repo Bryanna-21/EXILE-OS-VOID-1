@@ -69,6 +69,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     tcp_session_module.addImport("types", network_types_module);
+    tcp_session_module.addImport("transport.zig", tcp_transport_module);
     userspace.root_module.addImport("tcp_service", tcp_session_module);
     const network_service_module = b.createModule(.{
         .root_source_file = b.path("zig/network/service.zig"),
