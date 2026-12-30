@@ -280,12 +280,14 @@ fn initialize_slot(
             return Err(InputError::DmaViolation);
         }
 
-        nebula_core::dma_cache::sync_for_device(
-            region as usize,
-            core::mem::size_of::<DmaRegion>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| InputError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                region as usize,
+                core::mem::size_of::<DmaRegion>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| InputError::DmaViolation)?;
+}
         mmio_write(base, REG_GUEST_PAGE_SIZE, PAGE_SIZE as u32);
         mmio_write(base, REG_QUEUE_NUM, QUEUE_SIZE as u32);
         mmio_write(base, REG_QUEUE_ALIGN, PAGE_SIZE as u32);
@@ -334,12 +336,14 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
     } {
         return Err(InputError::DmaViolation);
     }
+    unsafe {
     nebula_core::dma_cache::sync_for_cpu(
-        addr_of!((*queue).used) as usize,
-        core::mem::size_of::<UsedRing>(),
-        DmaDirection::Bidirectional,
-    )
-    .map_err(|_| InputError::DmaViolation)?;
+            addr_of!((*queue).used) as usize,
+            core::mem::size_of::<UsedRing>(),
+            DmaDirection::Bidirectional,
+        )
+        .map_err(|_| InputError::DmaViolation)?;
+}
     if unsafe { FAULT_INJECTION_ARMED[slot] } && INPUT_FAULT_TEST_ENABLED {
         // Insert one malformed completion into the kernel-owned used ring.
         // This exercises the same validation/error path as a corrupt device completion.
@@ -359,20 +363,24 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
                 addr_of_mut!((*queue).used.index),
                 used_index.wrapping_add(1),
             );
-            nebula_core::dma_cache::sync_for_device(
-                addr_of!((*queue).used) as usize,
-                core::mem::size_of::<UsedRing>(),
-                DmaDirection::Bidirectional,
-            )
-            .map_err(|_| InputError::DmaViolation)?;
+            unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                    addr_of!((*queue).used) as usize,
+                    core::mem::size_of::<UsedRing>(),
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| InputError::DmaViolation)?;
+}
         }
     }
+    unsafe {
     nebula_core::dma_cache::sync_for_cpu(
-        addr_of!((*queue).used) as usize,
-        core::mem::size_of::<UsedRing>(),
-        DmaDirection::Bidirectional,
-    )
-    .map_err(|_| InputError::DmaViolation)?;
+            addr_of!((*queue).used) as usize,
+            core::mem::size_of::<UsedRing>(),
+            DmaDirection::Bidirectional,
+        )
+        .map_err(|_| InputError::DmaViolation)?;
+}
     fence(Ordering::SeqCst);
     let used = unsafe { read_volatile(addr_of!((*queue).used.index)) };
     let last = unsafe { LAST_USED[slot] };
@@ -387,12 +395,14 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
         return Err(InputError::InvalidCompletion);
     }
     let id = element.id as usize;
+    unsafe {
     nebula_core::dma_cache::sync_for_cpu(
-        addr_of!((*region).events[id]) as usize,
-        core::mem::size_of::<InputEvent>(),
-        DmaDirection::FromDevice,
-    )
-    .map_err(|_| InputError::DmaViolation)?;
+            addr_of!((*region).events[id]) as usize,
+            core::mem::size_of::<InputEvent>(),
+            DmaDirection::FromDevice,
+        )
+        .map_err(|_| InputError::DmaViolation)?;
+}
     let event = unsafe { read_volatile(addr_of!((*region).events[id])) };
     unsafe {
         LAST_USED[slot] = last.wrapping_add(1);
@@ -406,18 +416,22 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
             addr_of_mut!((*queue).available.index),
             available.wrapping_add(1),
         );
-        nebula_core::dma_cache::sync_for_device(
-            addr_of!((*queue).available) as usize,
-            core::mem::size_of::<AvailableRing>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| InputError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(
-            addr_of_mut!((*region).events[id]) as usize,
-            core::mem::size_of::<InputEvent>(),
-            DmaDirection::FromDevice,
-        )
-        .map_err(|_| InputError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                addr_of!((*queue).available) as usize,
+                core::mem::size_of::<AvailableRing>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| InputError::DmaViolation)?;
+}
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                addr_of_mut!((*region).events[id]) as usize,
+                core::mem::size_of::<InputEvent>(),
+                DmaDirection::FromDevice,
+            )
+            .map_err(|_| InputError::DmaViolation)?;
+}
         fence(Ordering::SeqCst);
         mmio_write(base, REG_QUEUE_NOTIFY, 0);
     }
