@@ -25,10 +25,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rustfmt
-      - name: Print Zig formatter changes (temporary)
-        run: |
-          zig fmt build.zig zig
-          git diff -- zig/runtime/package.zig zig/network/tcp.zig
+      - name: Check Zig formatting
+        run: zig fmt --check build.zig zig
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Run Zig host tests
