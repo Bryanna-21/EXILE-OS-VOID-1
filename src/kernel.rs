@@ -3441,12 +3441,14 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<usi
 /// pointer or device DMA address is ever passed to the ELF loader.
 fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
     if !process_has_block_right(slot, RIGHT_READ) {
+        kprintln!("file-exec: caller lacks block READ capability");
         return None;
     }
     if EXEC_IMAGE_BUSY
         .compare_exchange(false, true, SeqCst, SeqCst)
         .is_err()
     {
+        kprintln!("file-exec: staging buffer is busy");
         return None;
     }
     struct BusyGuard;
@@ -3459,7 +3461,14 @@ fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
 
     let fd = match with_nebula_vfs(|filesystem| filesystem.open(slot, path, 0)) {
         Some(Ok(fd)) => fd,
-        _ => return None,
+        Some(Err(error)) => {
+            kprintln!("file-exec: VFS open failed: {:?}", error);
+            return None;
+        }
+        None => {
+            kprintln!("file-exec: VFS is unavailable");
+            return None;
+        }
     };
     let mut image_len = 0usize;
     let mut failed = false;
@@ -3484,7 +3493,18 @@ fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
                 }
                 image_len = end;
             }
-            _ => {
+            Some(Err(error)) => {
+                kprintln!("file-exec: VFS read failed: {:?}", error);
+                failed = true;
+                break;
+            }
+            None => {
+                kprintln!("file-exec: VFS read unavailable");
+                failed = true;
+                break;
+            }
+            Some(Ok(count)) => {
+                kprintln!("file-exec: invalid VFS read count {}", count);
                 failed = true;
                 break;
             }
@@ -3492,6 +3512,12 @@ fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
     }
     let close = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
     if failed || !matches!(close, Some(Ok(()))) || image_len == 0 {
+        if !matches!(close, Some(Ok(()))) {
+            kprintln!("file-exec: VFS close failed");
+        }
+        if image_len == 0 {
+            kprintln!("file-exec: executable is empty");
+        }
         unsafe {
             EXEC_IMAGE_BUFFER[..image_len].fill(0);
         }
@@ -3508,7 +3534,13 @@ fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
     unsafe {
         EXEC_IMAGE_BUFFER[..image_len].fill(0);
     }
-    let child_slot = load_result.ok()?;
+    let child_slot = match load_result {
+        Ok(child_slot) => child_slot,
+        Err(mapped_pages) => {
+            kprintln!("file-exec: ELF spawn failed after {} mapped pages", mapped_pages);
+            return None;
+        }
+    };
     Some(process_id(child_slot))
 }
 
