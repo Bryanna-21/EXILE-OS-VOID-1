@@ -73,11 +73,25 @@ fn cache_line_size() -> usize {
     64
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Clean,
     Invalidate,
     CleanInvalidate,
+}
+
+fn device_operation(direction: DmaDirection) -> Operation {
+    match direction {
+        DmaDirection::ToDevice => Operation::Clean,
+        DmaDirection::FromDevice | DmaDirection::Bidirectional => Operation::CleanInvalidate,
+    }
+}
+
+fn cpu_operation(direction: DmaDirection) -> Option<Operation> {
+    match direction {
+        DmaDirection::ToDevice => None,
+        DmaDirection::FromDevice | DmaDirection::Bidirectional => Some(Operation::Invalidate),
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -195,11 +209,7 @@ pub fn sync_for_device(
     length: usize,
     direction: DmaDirection,
 ) -> Result<(), DmaCacheError> {
-    let operation = match direction {
-        DmaDirection::ToDevice => Operation::Clean,
-        DmaDirection::FromDevice | DmaDirection::Bidirectional => Operation::CleanInvalidate,
-    };
-    maintain(address, length, operation)
+    maintain(address, length, device_operation(direction))
 }
 
 /// Make device-written data visible to the CPU after completion has been observed.
@@ -208,13 +218,11 @@ pub fn sync_for_cpu(
     length: usize,
     direction: DmaDirection,
 ) -> Result<(), DmaCacheError> {
-    match direction {
-        DmaDirection::ToDevice => {
+    match cpu_operation(direction) {
+        Some(operation) => maintain(address, length, operation),
+        None => {
             completion_barrier();
             Ok(())
-        }
-        DmaDirection::FromDevice | DmaDirection::Bidirectional => {
-            maintain(address, length, Operation::Invalidate)
         }
     }
 }
@@ -243,6 +251,31 @@ mod tests {
         assert_eq!(
             aligned_span(0x1000, 8, 48),
             Err(DmaCacheError::InvalidCacheLineSize)
+        );
+    }
+
+    #[test]
+    fn dma_directions_select_safe_cache_operations() {
+        assert_eq!(
+            device_operation(DmaDirection::ToDevice),
+            Operation::Clean
+        );
+        assert_eq!(
+            device_operation(DmaDirection::FromDevice),
+            Operation::CleanInvalidate
+        );
+        assert_eq!(
+            device_operation(DmaDirection::Bidirectional),
+            Operation::CleanInvalidate
+        );
+        assert_eq!(cpu_operation(DmaDirection::ToDevice), None);
+        assert_eq!(
+            cpu_operation(DmaDirection::FromDevice),
+            Some(Operation::Invalidate)
+        );
+        assert_eq!(
+            cpu_operation(DmaDirection::Bidirectional),
+            Some(Operation::Invalidate)
         );
     }
 
