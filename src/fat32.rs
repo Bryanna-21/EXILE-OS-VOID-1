@@ -5121,7 +5121,13 @@ mod tests {
             let disk = fs.into_device().inner;
             let mut recovered = Fat32::mount(disk)
                 .unwrap_or_else(|_| panic!("unlink remount failed at write {cut_after}"));
-            assert_eq!(recovered.lookup("/HELLO.TXT"), Err(KernelError::NotFound));
+            if cut_after == 0 {
+                let original = recovered.lookup("/HELLO.TXT").unwrap();
+                assert_eq!(original.start, 3);
+                assert_eq!(original.size, 5);
+            } else {
+                assert_eq!(recovered.lookup("/HELLO.TXT"), Err(KernelError::NotFound));
+            }
             if cut_after < total_writes {
                 assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
             } else {
@@ -5157,9 +5163,14 @@ mod tests {
             let disk = fs.into_device().inner;
             let mut recovered = Fat32::mount(disk)
                 .unwrap_or_else(|_| panic!("truncate remount failed at write {cut_after}"));
-            let empty = recovered.lookup("/HELLO.TXT").unwrap();
-            assert_eq!(empty.start, 0, "cluster still visible at cut {cut_after}");
-            assert_eq!(empty.size, 0, "old length visible at cut {cut_after}");
+            let recovered_file = recovered.lookup("/HELLO.TXT").unwrap();
+            if cut_after == 0 {
+                assert_eq!(recovered_file.start, 3);
+                assert_eq!(recovered_file.size, 5);
+            } else {
+                assert_eq!(recovered_file.start, 0, "cluster still visible at cut {cut_after}");
+                assert_eq!(recovered_file.size, 0, "old length visible at cut {cut_after}");
+            }
             if cut_after < total_writes {
                 assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
             } else {
