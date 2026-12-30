@@ -4,17 +4,6 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub const UART: usize = 0x0900_0000;
 pub const RAM_BASE: u64 = 0x4000_0000;
-pub const MMIO_APERTURE_END: u64 = RAM_BASE;
-
-/// The current early identity map marks [0, RAM_BASE) as Device memory.
-/// Reject a DTB resource unless its complete range is inside that mapped aperture.
-pub fn mmio_range_is_mapped(base: u64, size: u64) -> bool {
-    size != 0
-        && base < MMIO_APERTURE_END
-        && base
-            .checked_add(size)
-            .is_some_and(|end| end <= MMIO_APERTURE_END)
-}
 pub const TIMER_PPI: u32 = 30;
 static UART_BASE: AtomicUsize = AtomicUsize::new(UART);
 
@@ -28,8 +17,8 @@ fn mmio_w(a: usize, v: u32) {
 }
 
 pub fn uart_configure(base: u64) -> Result<(), &'static str> {
-    if base >= (1 << 30) || !base.is_multiple_of(4) {
-        return Err("PL011 address outside the mapped MMIO window");
+    if base > usize::MAX as u64 || !base.is_multiple_of(4) {
+        return Err("PL011 address is not representable or aligned");
     }
     UART_BASE.store(base as usize, Ordering::Relaxed);
     uart_init();
@@ -81,8 +70,12 @@ pub struct Gic {
 
 impl Gic {
     pub fn init(dist: u64, cpu: u64) -> Result<Gic, &'static str> {
-        if dist >= RAM_BASE || cpu >= RAM_BASE {
-            return Err("GIC outside the mapped MMIO window");
+        if dist > usize::MAX as u64
+            || cpu > usize::MAX as u64
+            || !dist.is_multiple_of(4)
+            || !cpu.is_multiple_of(4)
+        {
+            return Err("GIC address is not representable or aligned");
         }
         let g = Gic {
             dist: dist as usize,

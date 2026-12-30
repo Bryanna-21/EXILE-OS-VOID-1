@@ -1404,8 +1404,12 @@ fn discover_platform(blob: &[u8]) -> fdt::BootInfo {
     }
 }
 
-fn architecture_mmu_init(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> u64 {
-    match arch::mmu_enable(banks, reserved) {
+fn architecture_mmu_init(
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    mmio: &[(u64, u64)],
+) -> u64 {
+    match arch::mmu_enable(banks, reserved, mmio) {
         Ok(mapped) => mapped,
         Err(error) => fatal(error),
     }
@@ -1463,11 +1467,6 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     // SAFETY: BootHandoff checked alignment, RAM containment, bounded size and image overlap.
     let blob = unsafe { core::slice::from_raw_parts(dtb_ptr as *const u8, total as usize) };
     let info = discover_platform(blob);
-    for mmio in info.mmio_regions.iter().flatten() {
-        if !virt::mmio_range_is_mapped(mmio.base, mmio.size) {
-            fatal("DTB MMIO resource is outside the currently mapped Device aperture");
-        }
-    }
     let mut memory_map = MemoryHandoff::new();
     for bank in info.memory_banks.iter().flatten() {
         if memory_map
@@ -1576,9 +1575,16 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     }
     reserved_ranges[reserved_count] = (dtb_range.start, dtb_range.end - dtb_range.start);
     reserved_count += 1;
+    let mut mmio_ranges = [(0u64, 0u64); fdt::MAX_MMIO_REGIONS];
+    let mut mmio_count = 0usize;
+    for region in info.mmio_regions.iter().flatten() {
+        mmio_ranges[mmio_count] = (region.base, region.size);
+        mmio_count += 1;
+    }
     let banks = &bank_ranges[..bank_count];
     let reserved = &reserved_ranges[..reserved_count];
-    let mapped = architecture_mmu_init(banks, reserved);
+    let mmio = &mmio_ranges[..mmio_count];
+    let mapped = architecture_mmu_init(banks, reserved, mmio);
     kprintln!(
         "mmu: on, {} MiB mapped; image {:#x}..{:#x}",
         mapped >> 20,
