@@ -263,6 +263,39 @@ test "supervisor polls crashed children without blocking and schedules bounded r
     try t.expectEqual(@as(usize, 2), fake.spawns);
 }
 
+test "supervisor cancels a pending restart during graph shutdown" {
+    const t = @import("std").testing;
+    const Fake = struct {
+        exited: bool = false,
+        fn spawn(_: *anyopaque, _: usize, _: usize) anyerror!u64 {
+            return 0x66;
+        }
+        fn wait(_: *anyopaque, _: u64) anyerror!u64 {
+            return 1;
+        }
+        fn poll(ctx: *anyopaque, _: u64) anyerror!?u64 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return if (self.exited) @as(?u64, 1) else null;
+        }
+    };
+    var fake = Fake{};
+    const backend = Backend{
+        .context = &fake,
+        .spawn = Fake.spawn,
+        .wait = Fake.wait,
+        .poll = Fake.poll,
+    };
+    var supervisor = Supervisor{};
+    const id = try supervisor.register("runtime", &.{}, .on_failure, 1, 0x1000, 0);
+    _ = try supervisor.startNext(backend);
+    fake.exited = true;
+    try t.expectEqual(@as(?u64, 1), try supervisor.pollExit(id, backend));
+    try t.expectEqual(State.restart_pending, supervisor.state(id).?);
+    try supervisor.cancelPendingRestart(id);
+    try t.expectEqual(State.stopped, supervisor.state(id).?);
+    try t.expectEqual(@as(?u64, null), supervisor.processId(id));
+}
+
 test "supervisor rejects invalid launch entries and records spawn failures" {
     const t = @import("std").testing;
     const Fake = struct {
