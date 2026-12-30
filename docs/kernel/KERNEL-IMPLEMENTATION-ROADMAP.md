@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
 **Roadmap revision:** 2026-12-30  
-**Active milestone:** one integrated K10 live TCP network-service branch, followed by integrated release-hardening branches. No numbered sub-milestones are used.
+**Active milestone:** one integrated K11 persistent-package and DHCP lease-resilience branch. No numbered sub-milestones are used.
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -79,7 +79,7 @@ See K8-INTEGRATION-AND-QUALIFICATION.md for the service graph, ABI semantics, pr
 
 **Merged:** PRs #93, #94 and #95. The merged work adds file-backed static-ELF execution, runtime process lifecycle support, Ed25519 package v2 validation and installer contract, negotiated VirtIO block flush, TCP state logic, the Ethernet/IPv4/TCP codec and a bounded active-open TCP session engine.
 
-K9 remains a partially completed release milestone: its package backend and trust-key provisioning are not production-integrated, TCP had not yet been connected to the resident service, DHCP renewal is absent, and crash-consistency and release evidence remain open.
+K9 implementation is merged, with its initial package backend and trust policy intentionally left for K11. K10 has since connected TCP control-packet handling to the resident network service. K11 now adds persistent package storage, publisher trust provisioning APIs and DHCP renewal/rebinding/expiry handling; production root-key configuration, DHCP rediscovery after expiry and crash-consistency/release evidence remain open.
 
 **Current integrated K9 branch work:** adds syscall 37 for capability-checked VFS static-ELF execution, a Zig application lifecycle backend with full-width process handles, a filesystem-seeded AArch64/ARMv7-A executable launch test, Ed25519-signed package v2 validation and a rollback-capable installer interface with an explicit atomic-commit backend contract, a bounded TCP connection/stream state machine, and negotiated VirtIO block flush with QEMU completion evidence. These changes are one integrated K9 branch; they are not split into K9.x milestones.
 
@@ -94,7 +94,7 @@ K9 remains a partially completed release milestone: its package backend and trus
 
 - Complete the bounded IPv4/UDP transport and socket syscalls needed by the runtime, with concurrent endpoint ownership and backpressure tests.
 - Implemented in the integrated branch: bounded TCP active-open, sequence/acknowledgement checks, receive buffering, FIN/TIME_WAIT and finite retransmission tests. Remaining: Ethernet/IP packet-path integration, socket syscalls, retransmission timer integration and end-to-end QEMU host-network tests.
-- Remaining: DHCP lease renewal/rebinding and expiry, DNS retry/cache policy and network-service recovery tests. Do not claim Wi-Fi support without a real radio driver and hardware qualification.
+- K11 implements DHCP T1 renewal, T2 rebinding, ACK/NAK validation and expiry pause through capability-checked ABI 38. Remaining: full DHCP rediscovery after expiry, DNS retry/cache policy and network-service recovery tests. Do not claim Wi-Fi support without a real radio driver and hardware qualification.
 
 ### Storage and reliability
 
@@ -124,13 +124,21 @@ The two-week completion target is a QEMU-qualified release candidate for the sta
 - Require a QEMU active-open SYN to a deliberately unused gateway port and a returned RST to pass through RX validation and session cleanup on AArch64 and ARMv7-A.
 - Keep lifecycle IPC, heartbeats, watchdog recovery and graceful service shutdown operational while the network worker polls packets.
 
-**K10 boundary:** this proves live TCP control-packet transport and RST cleanup, not established external TCP streams or general internet connectivity. Active-open only remains; application stream-write, listen/accept, congestion control, a general socket ABI and TCP application traffic remain future work. DHCP lease renewal/rebinding remains open.
+**K10 boundary:** this proves live TCP control-packet transport and RST cleanup, not established external TCP streams or general internet connectivity. Active-open only remains; application stream-write, listen/accept, congestion control, a general socket ABI and TCP application traffic remain future work. DHCP renewal/rebinding/expiry is K11 work; full rediscovery after expiry remains open.
 
 See K10-LIVE-TCP-NETWORK-SERVICE.md.
 
 ## K11 — Persistent application package store and DHCP lease resilience
 
-One integrated branch should connect signed package validation to a real persistent VFS-backed staging/activation store, provision trusted publisher keys without embedding private keys, recover package registry state after reboot, and implement bounded DHCP renewal/rebinding/expiry behavior in the network service. Require interruption and invalid-signature tests before mutation and explicit rollback/recovery evidence.
+**Implemented in the integrated branch, pending exact-head CI and manual merge.**
+
+- Persist complete NBLPKG2 signed envelopes through the existing capability-checked VFS file syscalls. The package manager verifies Ed25519 signatures before installation and revalidates the stored envelope and manifest metadata before returning a package for launch.
+- Add a bounded six-application catalog, dual payload slots and per-app activation indexes, plus alternating catalog records. Recovery checks package length and CRC and falls back to the previous valid generation after an interrupted stage or torn record.
+- Add root-signed publisher-key bundle provisioning with two alternating trust slots. Publisher/root private keys are never embedded; the release owner supplies the immutable root public key. The software volume has no hardware anti-rollback counter.
+- Keep the six-package cap aligned with NebulaFS v1's 32 file slots. NebulaFS individual files are limited to 2 KiB; larger package envelopes require FAT32. Uninstall, garbage collection, user-facing package-store UI and multi-user ownership remain open.
+- Retain DHCP lease seconds and server identity in the kernel network configuration. The resident Zig worker performs T1 unicast renewal, T2 broadcast rebinding, bounded retries, DHCPACK/NAK validation and expiry pause. ABI 38 updates the kernel configuration only for a process with network WRITE authority and the existing NIC identity.
+- Host tests cover package-catalog multi-app recovery/upgrades, interrupted staging, root-signed publisher bundles, DHCP packet validation and T1/T2/expiry transitions. QEMU NebulaFS/FAT32 persistence profiles require package recovery markers across reboot and architecture handoff; QEMU boot on both architectures requires the lease-manager readiness marker.
+- Remaining: configure the production root public key, full DHCP rediscovery after expiry, app launcher integration, anti-rollback hardware, larger packages on NebulaFS, long-duration soak and independent security review. The default long QEMU lease does not provide a live T1/T2 server exchange.
 
 ## K12 — Filesystem reliability and release qualification
 
