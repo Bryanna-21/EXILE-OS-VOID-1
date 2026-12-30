@@ -298,7 +298,10 @@ mod tests {
 
     #[test]
     fn every_dma_direction_has_a_valid_maintenance_path() {
-        assert_eq!(unsafe { sync_for_device(0x1003, 32, DmaDirection::ToDevice) }, Ok(()));
+        assert_eq!(
+            unsafe { sync_for_device(0x1003, 32, DmaDirection::ToDevice) },
+            Ok(())
+        );
         assert_eq!(
             unsafe { sync_for_device(0x1003, 32, DmaDirection::FromDevice) },
             Ok(())
@@ -307,6 +310,9 @@ mod tests {
             unsafe { sync_for_device(0x1003, 32, DmaDirection::Bidirectional) },
             Ok(())
         );
-        assert_eq!(unsafe { sync_for_cpu(0x1003, 32, DmaDirection::FromDevice) }, Ok(()));
+        assert_eq!(
+            unsafe { sync_for_cpu(0x1003, 32, DmaDirection::FromDevice) },
+            Ok(())
+        );
     }
 }
