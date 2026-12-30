@@ -387,6 +387,12 @@ unsafe fn poll_slot(slot: usize) -> Result<Option<InputEvent>, InputError> {
         return Err(InputError::InvalidCompletion);
     }
     let id = element.id as usize;
+    nebula_core::dma_cache::sync_for_cpu(
+        addr_of!((*region).events[id]) as usize,
+        core::mem::size_of::<InputEvent>(),
+        DmaDirection::FromDevice,
+    )
+    .map_err(|_| InputError::DmaViolation)?;
     let event = unsafe { read_volatile(addr_of!((*region).events[id])) };
     unsafe {
         LAST_USED[slot] = last.wrapping_add(1);
