@@ -235,7 +235,7 @@ fn runtimeRegistrySelfTest() bool {
     const manifests = [_][]const u8{
         "id=org.nebula.launcher\nname=Nebula Launcher\nversion=1.0.0\nexecutable=/apps/launcher.elf\npermissions=display,input\n",
         "id=org.nebula.settings\nname=Settings\nversion=1.0.0\nexecutable=/apps/settings.elf\npermissions=storage,display\n",
-        "id=org.nebula.terminal\nname=Terminal\nversion=1.0.0\nexecutable=/apps/terminal.elf\npermissions=none\n",
+        "id=org.nebula.terminal\nname=Terminal\nversion=1.0.0\nexecutable=/apps/terminal.elf\n",
     };
     for (manifests) |source| {
         const manifest = runtime_manifest.parse(source) catch return false;
@@ -256,9 +256,9 @@ fn appExecutionSelfTest() ?bool {
     syscall.close(fd) catch return false;
 
     const manifest_source = if (builtin.cpu.arch == .aarch64)
-        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a64.elf\npermissions=none\n"
+        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a64.elf\n"
     else
-        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a32.elf\npermissions=none\n";
+        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a32.elf\n";
     const manifest = runtime_manifest.parse(manifest_source) catch return false;
     var manager = app_lifecycle.Manager{};
     manager.attachBackend(backend_mod.applicationBackend());
