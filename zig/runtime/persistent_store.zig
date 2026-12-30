@@ -235,7 +235,6 @@ pub const Store = struct {
     }
 };
 
-
 pub const CatalogEntry = struct {
     id: [manifest_mod.max_id]u8 = [_]u8{0} ** manifest_mod.max_id,
     id_len: u8 = 0,
@@ -767,7 +766,6 @@ test "new package generation leaves the previous active slot recoverable" {
     var output: [16]u8 = undefined;
     try testing.expectEqualStrings("second", try recovered.loadActive(&output));
 }
-
 
 test "package catalog persists multiple applications and recovers upgrades" {
     const testing = std.testing;
