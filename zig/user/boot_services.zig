@@ -207,7 +207,13 @@ fn startNextService(
     const pid = supervisor.processId(id) orelse return false;
     if (id == system_ui_id) status.ui_pid = pid;
     if (!delegateDeviceCapability(id, pid)) {
-        _ = syscall.write("NEBULA-SERVICE: device capability delegation failed\n") catch {};
+        const message = switch (id) {
+            .runtime => "NEBULA-SERVICE: runtime block capability delegation failed\n",
+            .network => "NEBULA-SERVICE: network capability delegation failed\n",
+            .input_broker => "NEBULA-SERVICE: input capability delegation failed\n",
+            .system_ui => "NEBULA-SERVICE: display capability delegation failed\n",
+        };
+        _ = syscall.write(message) catch {};
         return false;
     }
     status.ready[id] = false;
