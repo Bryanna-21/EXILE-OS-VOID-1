@@ -188,6 +188,8 @@ fn maintain(address: usize, length: usize, operation: Operation) -> Result<(), D
     let Some((start, end)) = aligned_span(address, length, line_size)? else {
         return Ok(());
     };
+    // Order all earlier CPU/device observations before touching the cache lines.
+    completion_barrier();
     let mut line = start;
     while line < end {
         // SAFETY: drivers pass exclusive, direct-mapped DMA allocations and the
