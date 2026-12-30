@@ -1,0 +1,298 @@
+const std = @import("std");
+const manifest_mod = @import("manifest.zig");
+const installer = @import("installer.zig");
+
+pub const Error = error{
+    Io,
+    Corrupt,
+    NoActivePackage,
+    BufferTooSmall,
+    PackageTooLarge,
+    InvalidSequence,
+    TransactionBusy,
+};
+
+pub const max_package_bytes: usize = 16 * 1024 * 1024;
+const max_index_bytes: usize = 320;
+const index_magic = "NBLIDX1\x00";
+const slot_paths = [_][]const u8{ "/nebula-package-a.bin", "/nebula-package-b.bin" };
+const index_paths = [_][]const u8{ "/nebula-package-index-a", "/nebula-package-index-b" };
+const O_RDONLY: u32 = 0;
+const O_RDWR_CREATE_TRUNC: u32 = 0x40 | 2 | 0x200;
+
+pub const Io = struct {
+    context: *anyopaque,
+    open_fn: *const fn (*anyopaque, []const u8, u32) anyerror!usize,
+    read_fn: *const fn (*anyopaque, usize, []u8) anyerror!usize,
+    write_fn: *const fn (*anyopaque, usize, []const u8) anyerror!usize,
+    seek_fn: *const fn (*anyopaque, usize, u32) anyerror!u32,
+    close_fn: *const fn (*anyopaque, usize) anyerror!void,
+};
+
+pub const Recovered = struct {
+    manifest: manifest_mod.Manifest,
+    payload_len: usize,
+    generation: u32,
+    slot: u8,
+};
+
+pub const Store = struct {
+    io: Io,
+    active: ?Recovered = null,
+    active_index: u8 = 1,
+    stage_fd: ?usize = null,
+    stage_slot: u8 = 0,
+    expected_len: usize = 0,
+    written_len: usize = 0,
+    staged_manifest: manifest_mod.Manifest = .{},
+
+    pub fn init(io: Io) Store {
+        return .{ .io = io };
+    }
+
+    /// Select the newest valid index whose referenced payload file is complete.
+    /// An interrupted stage or torn index write leaves the previous index usable.
+    pub fn recover(self: *Store) Error!?Recovered {
+        var best: ?Recovered = null;
+        var best_index: u8 = 1;
+        for (index_paths, 0..) |path, index| {
+            const record = self.readIndex(path) catch continue;
+            if (best == null or newer(record.generation, best.?.generation)) {
+                if (self.validateSlot(record.slot, record.payload_len)) {
+                    best = record;
+                    best_index = @intCast(index);
+                }
+            }
+        }
+        self.active = best;
+        self.active_index = best_index;
+        return best;
+    }
+
+    pub fn backend(self: *Store) installer.Backend {
+        return .{
+            .context = self,
+            .begin_fn = beginCallback,
+            .write_fn = writeCallback,
+            .commit_fn = commitCallback,
+            .rollback_fn = rollbackCallback,
+        };
+    }
+
+    pub fn loadActive(self: *Store, output: []u8) Error![]const u8 {
+        const active = self.active orelse return error.NoActivePackage;
+        if (active.payload_len > output.len) return error.BufferTooSmall;
+        const fd = self.io.open_fn(self.io.context, slot_paths[active.slot], O_RDONLY) catch return error.Io;
+        defer self.io.close_fn(self.io.context, fd) catch {};
+        var offset: usize = 0;
+        while (offset < active.payload_len) {
+            const count = self.io.read_fn(self.io.context, fd, output[offset..active.payload_len]) catch return error.Io;
+            if (count == 0 or count > active.payload_len - offset) return error.Corrupt;
+            offset += count;
+        }
+        var probe: [1]u8 = undefined;
+        const extra = self.io.read_fn(self.io.context, fd, &probe) catch return error.Io;
+        if (extra != 0) return error.Corrupt;
+        return output[0..offset];
+    }
+
+    fn beginCallback(context: *anyopaque, manifest: *const manifest_mod.Manifest, payload_len: usize) anyerror!void {
+        const self: *Store = @ptrCast(@alignCast(context));
+        if (self.stage_fd != null) return error.TransactionBusy;
+        if (payload_len == 0 or payload_len > max_package_bytes) return error.PackageTooLarge;
+        const slot: u8 = if (self.active) |active| 1 - active.slot else 0;
+        const fd = try self.io.open_fn(self.io.context, slot_paths[slot], O_RDWR_CREATE_TRUNC);
+        self.stage_fd = fd;
+        self.stage_slot = slot;
+        self.expected_len = payload_len;
+        self.written_len = 0;
+        self.staged_manifest = manifest.*;
+    }
+
+    fn writeCallback(context: *anyopaque, offset: usize, bytes: []const u8) anyerror!void {
+        const self: *Store = @ptrCast(@alignCast(context));
+        const fd = self.stage_fd orelse return error.InvalidSequence;
+        if (offset != self.written_len or bytes.len > self.expected_len - self.written_len) return error.InvalidSequence;
+        var written: usize = 0;
+        while (written < bytes.len) {
+            const count = try self.io.write_fn(self.io.context, fd, bytes[written..]);
+            if (count == 0 or count > bytes.len - written) return error.Io;
+            written += count;
+        }
+        self.written_len += written;
+    }
+
+    fn commitCallback(context: *anyopaque) anyerror!void {
+        const self: *Store = @ptrCast(@alignCast(context));
+        const fd = self.stage_fd orelse return error.InvalidSequence;
+        if (self.written_len != self.expected_len) return error.InvalidSequence;
+        try self.io.close_fn(self.io.context, fd);
+        self.stage_fd = null;
+
+        var record: [max_index_bytes]u8 = [_]u8{0} ** max_index_bytes;
+        const length = encodeIndex(
+            &record,
+            self.nextGeneration(),
+            self.stage_slot,
+            self.expected_len,
+            &self.staged_manifest,
+        ) catch return error.Io;
+        const next_index: u8 = 1 - self.active_index;
+        const index_fd = try self.io.open_fn(self.io.context, index_paths[next_index], O_RDWR_CREATE_TRUNC);
+        var wrote = false;
+        self.io.write_fn(self.io.context, index_fd, record[0..length]) catch {
+            self.io.close_fn(self.io.context, index_fd) catch {};
+            return error.Io;
+        };
+        wrote = true;
+        self.io.close_fn(self.io.context, index_fd) catch return error.Io;
+        if (!wrote) return error.Io;
+
+        self.active = .{
+            .manifest = self.staged_manifest,
+            .payload_len = self.expected_len,
+            .generation = self.nextGeneration(),
+            .slot = self.stage_slot,
+        };
+        self.active_index = next_index;
+        self.expected_len = 0;
+        self.written_len = 0;
+    }
+
+    fn rollbackCallback(context: *anyopaque) anyerror!void {
+        const self: *Store = @ptrCast(@alignCast(context));
+        if (self.stage_fd) |fd| try self.io.close_fn(self.io.context, fd);
+        self.stage_fd = null;
+        self.expected_len = 0;
+        self.written_len = 0;
+    }
+
+    fn nextGeneration(self: *const Store) u32 {
+        return if (self.active) |active| active.generation +% 1 else 1;
+    }
+
+    fn readIndex(self: *Store, path: []const u8) Error!Recovered {
+        const fd = self.io.open_fn(self.io.context, path, O_RDONLY) catch return error.Io;
+        defer self.io.close_fn(self.io.context, fd) catch {};
+        var bytes: [max_index_bytes]u8 = undefined;
+        var length: usize = 0;
+        while (length < bytes.len) {
+            const count = self.io.read_fn(self.io.context, fd, bytes[length..]) catch return error.Io;
+            if (count == 0) break;
+            if (count > bytes.len - length) return error.Corrupt;
+            length += count;
+        }
+        if (length == bytes.len) {
+            var probe: [1]u8 = undefined;
+            if ((self.io.read_fn(self.io.context, fd, &probe) catch return error.Io) != 0) return error.Corrupt;
+        }
+        return decodeIndex(bytes[0..length]);
+    }
+
+    fn validateSlot(self: *Store, slot: u8, expected_len: usize) bool {
+        if (slot > 1 or expected_len == 0 or expected_len > max_package_bytes) return false;
+        const fd = self.io.open_fn(self.io.context, slot_paths[slot], O_RDONLY) catch return false;
+        defer self.io.close_fn(self.io.context, fd) catch {};
+        var buffer: [2048]u8 = undefined;
+        var total: usize = 0;
+        while (total < expected_len) {
+            const wanted = @min(buffer.len, expected_len - total);
+            const count = self.io.read_fn(self.io.context, fd, buffer[0..wanted]) catch return false;
+            if (count == 0 or count > wanted) return false;
+            total += count;
+        }
+        return true;
+    }
+};
+
+fn write32(bytes: []u8, offset: usize, value: u32) void {
+    bytes[offset] = @truncate(value);
+    bytes[offset + 1] = @truncate(value >> 8);
+    bytes[offset + 2] = @truncate(value >> 16);
+    bytes[offset + 3] = @truncate(value >> 24);
+}
+
+fn read32(bytes: []const u8, offset: usize) u32 {
+    return @as(u32, bytes[offset]) |
+        (@as(u32, bytes[offset + 1]) << 8) |
+        (@as(u32, bytes[offset + 2]) << 16) |
+        (@as(u32, bytes[offset + 3]) << 24);
+}
+
+fn crc32(bytes: []const u8) u32 {
+    var crc: u32 = 0xffff_ffff;
+    for (bytes) |byte| {
+        crc ^= byte;
+        for (0..8) |_| {
+            const mask = @as(u32, 0) -% (crc & 1);
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    return ~crc;
+}
+
+fn newer(a: u32, b: u32) bool {
+    return @as(i32, @bitCast(a -% b)) > 0;
+}
+
+fn encodeIndex(output: []u8, generation: u32, slot: u8, payload_len: usize, manifest: *const manifest_mod.Manifest) Error!usize {
+    const id = manifest.idSlice();
+    const name = manifest.nameSlice();
+    const version = manifest.versionSlice();
+    const executable = manifest.executableSlice();
+    const length = 24 + id.len + name.len + version.len + executable.len + 4;
+    if (length > output.len or slot > 1 or payload_len > max_package_bytes) return error.Io;
+    @memcpy(output[0..8], index_magic);
+    write32(output, 8, generation);
+    output[12] = slot;
+    output[13] = @intCast(id.len);
+    output[14] = @intCast(name.len);
+    output[15] = @intCast(version.len);
+    output[16] = @intCast(executable.len);
+    output[17] = manifest.permissions;
+    write32(output, 20, @intCast(payload_len));
+    var cursor: usize = 24;
+    for ([_][]const u8{ id, name, version, executable }) |field| {
+        @memcpy(output[cursor .. cursor + field.len], field);
+        cursor += field.len;
+    }
+    write32(output, cursor, crc32(output[0..cursor]));
+    return cursor + 4;
+}
+
+fn decodeIndex(bytes: []const u8) Error!Recovered {
+    if (bytes.len < 28 or !std.mem.eql(u8, bytes[0..8], index_magic)) return error.Corrupt;
+    const id_len: usize = bytes[13];
+    const name_len: usize = bytes[14];
+    const version_len: usize = bytes[15];
+    const executable_len: usize = bytes[16];
+    const expected = 24 + id_len + name_len + version_len + executable_len + 4;
+    if (bytes[12] > 1 or id_len == 0 or id_len > manifest_mod.max_id or
+        name_len == 0 or name_len > manifest_mod.max_name or
+        version_len == 0 or version_len > manifest_mod.max_version or
+        executable_len < 2 or executable_len > manifest_mod.max_executable or
+        expected != bytes.len or crc32(bytes[0 .. expected - 4]) != read32(bytes, expected - 4))
+    {
+        return error.Corrupt;
+    }
+    var manifest = manifest_mod.Manifest{};
+    var cursor: usize = 24;
+    @memcpy(manifest.id[0..id_len], bytes[cursor .. cursor + id_len]);
+    manifest.id_len = @intCast(id_len);
+    cursor += id_len;
+    @memcpy(manifest.name[0..name_len], bytes[cursor .. cursor + name_len]);
+    manifest.name_len = @intCast(name_len);
+    cursor += name_len;
+    @memcpy(manifest.version[0..version_len], bytes[cursor .. cursor + version_len]);
+    manifest.version_len = @intCast(version_len);
+    cursor += version_len;
+    @memcpy(manifest.executable[0..executable_len], bytes[cursor .. cursor + executable_len]);
+    manifest.executable_len = @intCast(executable_len);
+    manifest.permissions = bytes[17];
+    return .{
+        .manifest = manifest,
+        .payload_len = read32(bytes, 20),
+        .generation = read32(bytes, 8),
+        .slot = bytes[12],
+    };
+}
