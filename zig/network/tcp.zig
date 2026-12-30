@@ -342,7 +342,7 @@ test "TCP connection performs bounded handshake and ordered stream delivery" {
 }
 
 test "TCP close handshake and time-wait expiry are bounded" {
-    const t = std.testing;
+    const t = @import("std").testing;
     var connection = Connection{};
     const local = [4]u8{ 198, 51, 100, 1 };
     const remote = [4]u8{ 198, 51, 100, 2 };
