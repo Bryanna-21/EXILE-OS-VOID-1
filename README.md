@@ -22,13 +22,13 @@ The kernel remains single-core: SMP execution is disabled and GICv3 is unsupport
 
 The QEMU boot path probes the configured VirtIO block device and mounts an existing validated NebulaFS v1 or FAT32 volume through `NebulaVfs`. ABI v1 file operations include open/create, read, write, seek, close and directory enumeration. AArch64 and ARMv7-A QEMU tests exercise retained volumes across reboot and cross-architecture mounts.
 
-This is not a journaled, crash-atomic storage stack. VirtIO block requests use a bounded serialized polling queue; flush barriers, power-loss durability and physical-media qualification are not claimed.
+VirtIO block negotiates VIRTIO_BLK_F_FLUSH only when advertised and submits a real flush request; unsupported devices return Unsupported rather than false success. The QEMU harness requires a completed flush barrier. This is not a journaled, crash-atomic storage stack: arbitrary power-loss durability and physical-media qualification are not claimed.
 
 ## Networking
 
 The QEMU VirtIO network path performs DHCP discovery, bounded Ethernet frame send/receive through capability-checked syscalls, and gateway ARP probes. The resident Zig network service owns an attenuated network capability and reports health to the service supervisor. The Zig network layer includes IPv4/UDP/DNS parsing and a bounded UDP endpoint table; QEMU qualification exercises a single UDP/DNS transaction.
 
-TCP connection/stream support, Wi-Fi, DHCP renewal, a general concurrent network stack and physical NIC support are not implemented. Dedicated QEMU recovery builds inject a post-notify network TX timeout and block read timeout, then require checked reset, DMA revocation, queue rebuild and a successful new operation without replaying the ambiguous request.
+The Zig TCP module includes a bounded active-open/stream state machine with sequence validation, receive buffering, FIN/TIME_WAIT handling and finite retransmission tests. It is not yet connected to the live Ethernet/IP packet path or socket syscalls, so end-to-end TCP is not claimed. Wi-Fi, DHCP renewal, a general concurrent network stack and physical NIC support also remain open. Dedicated QEMU recovery builds inject network TX and block read timeouts, then require checked reset, DMA revocation, queue rebuild and a successful new operation without replaying the ambiguous request.
 
 ## Graphics and input
 
@@ -41,13 +41,13 @@ There is no accelerated 3D, multiple-display support, complete gesture/layout/in
 
 ## Zig userspace
 
-Zig 0.13.0 is pinned in hosted workflows; Rust 1.88.0 is pinned in `rust-toolchain.toml`. Zig provides the user ABI/runtime, service manager and boot supervisor, storage/VFS abstractions, hardware registry, compositor/window model, input service, network protocol/UDP endpoint modules and application foundations.
+Zig 0.13.0 is pinned in hosted workflows; Rust 1.88.0 is pinned in `rust-toolchain.toml`. Zig provides the user ABI/runtime, service manager and boot supervisor, storage/VFS abstractions, hardware registry, compositor/window model, input service, network protocol/UDP endpoint modules, bounded TCP protocol state, signed package validation and transactional installer interfaces.
 
-The boot supervisor now launches a resident four-service graph: runtime metadata registry, network service, input broker and system UI. Services have declared dependencies, least-privilege device grants, heartbeats, nonblocking child polling, bounded crash restart, parent-only hung-child termination and reverse-order shutdown. Production builds keep services resident; a dedicated QEMU build mode runs the same daemons for a bounded test interval and then shuts them down cleanly. The runtime daemon validates/registers built-in manifests but does not yet provide general package-to-process execution.
+The boot supervisor launches a resident four-service graph: runtime, network, input broker and system UI. Services have declared dependencies, least-privilege device grants, heartbeats, nonblocking child polling, bounded crash restart, parent-only hung-child termination and reverse-order shutdown. The kernel now provides additive ABI v1 syscall 37 for capability-checked, file-backed static ELF execution; the runtime service can launch and supervise direct child applications. Filesystem QEMU profiles seed a tiny architecture-native ELF and require a successful launch/exit marker. Package v2 uses Ed25519 signatures and the installer requires a backend with an atomic activation contract, but a production persistent package-store backend and trusted-key provisioning are not yet integrated.
 
 ## Hosted verification
 
-GitHub Actions runs Rust formatting, host tests and Clippy; Zig formatting and host tests; AArch64 and ARMv7-A builds; QEMU boot and acceptance tests; filesystem persistence checks; Zig userspace/ABI validation; and resident-service heartbeat, crash-restart, hung-worker watchdog, input-broker and system-UI qualification. A queued, pending, cancelled or stale workflow is not a passing result. Use the current pull request's checks for the exact code head.
+GitHub Actions runs Rust formatting, host tests and Clippy; Zig formatting and host tests; AArch64 and ARMv7-A builds; QEMU boot and acceptance tests; negotiated block flush checks; filesystem persistence and file-backed app execution; Zig userspace/ABI validation; and resident-service heartbeat, crash-restart, hung-worker watchdog, input-broker and system-UI qualification. A queued, pending, cancelled or stale workflow is not a passing result. Use the current pull request's checks for the exact code head.
 
 For developers who already have the pinned toolchains, build the finite QEMU qualification image first:
 
@@ -72,4 +72,4 @@ zig build integration-tests
 
 ## Release status
 
-**Nebula Mobile is not release ready.** K8 now integrates resident process-isolated services and QEMU-qualified restart/watchdog/shutdown behavior. K9 remains: general application execution and package installation, complete TCP/DHCP-renewal networking, flush-aware and crash-consistent storage, long-duration stress/security campaigns, reproducible performance baselines, verified system-image release packaging and independent security review. Physical-device/SoC qualification remains a separate board-port gate; QEMU results do not establish hardware readiness.
+**Nebula Mobile is not release ready.** K8 integrates resident process-isolated services and QEMU-qualified restart/watchdog/shutdown behavior. K9 now adds file-backed static ELF execution, a runtime app lifecycle backend, Ed25519-authenticated package validation, a transactional installer contract, a bounded TCP state machine and a negotiated VirtIO flush barrier. Remaining release gates include a persistent package-store backend and trust-key provisioning, TCP packet/socket integration, DHCP renewal, crash-consistent filesystem metadata, long-duration stress/security campaigns, reproducible performance baselines, release-image verification and independent security review. Physical-device/SoC qualification remains a separate board-port gate; QEMU results do not establish hardware readiness.
