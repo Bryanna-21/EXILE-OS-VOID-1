@@ -658,7 +658,6 @@ fn networkTcpPacketPathSelfTest() bool {
 }
 
 fn runNetworkWorkerLoop(id: u8) noreturn {
-    const parent = syscall.parentPid();
     var last_heartbeat = syscall.ticks();
     while (true) {
         var command = abi.IpcMessage{ .len = 0, .bytes = [_]u8{0} ** 64 };
@@ -740,7 +739,6 @@ fn runUiWorker(id: u8) noreturn {
 }
 
 fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
-    const parent = syscall.parentPid();
     var last_heartbeat = syscall.ticks();
     var last_presentation = last_heartbeat;
     var key_seen = false;
