@@ -60,7 +60,7 @@ pub fn buildRequest(
     rebind: bool,
     output: []u8,
 ) ?usize {
-    const option_bytes: usize = if (rebind) 9 else 15;
+    const option_bytes: usize = 4;
     const dhcp_bytes = bootp_len + 4 + option_bytes;
     const frame_len = eth_len + ip_len + udp_len + dhcp_bytes;
     if (output.len < frame_len or lease.lease_seconds == 0) return null;
@@ -103,12 +103,6 @@ pub fn buildRequest(
     output[cursor + 1] = 1;
     output[cursor + 2] = 3; // DHCPREQUEST
     cursor += 3;
-    if (!rebind) {
-        output[cursor] = 54;
-        output[cursor + 1] = 4;
-        @memcpy(output[cursor + 2 .. cursor + 6], &lease.server);
-        cursor += 6;
-    }
     output[cursor] = 255;
     return frame_len;
 }
@@ -128,7 +122,7 @@ pub fn parseReply(
     if (ihl < ip_len or frame.len < eth_len + ihl + udp_len or frame[ip + 9] != 17) return error.InvalidPacket;
     const ip_total: usize = read16(frame, ip + 2);
     if (ip_total < ihl + udp_len + bootp_len + 4 or ip_total > frame.len - eth_len) return error.InvalidPacket;
-    if ((read16(frame, ip + 6) & 0x1fff) != 0) return error.InvalidPacket;
+    if ((read16(frame, ip + 6) & 0x3fff) != 0) return error.InvalidPacket;
     const udp = ip + ihl;
     if (read16(frame, udp) != 67 or read16(frame, udp + 2) != 68) return error.InvalidPacket;
     const udp_bytes: usize = read16(frame, udp + 4);
@@ -209,6 +203,7 @@ pub const LeaseManager = struct {
     }
 
     pub fn poll(self: *LeaseManager, now: u64) Action {
+        if (self.phase == .expired) return .expired;
         const duration = @as(u64, self.lease.config.lease_seconds) * ticks_per_second;
         const elapsed = now -| self.lease.acquired_at;
         if (elapsed >= duration) {
@@ -227,6 +222,10 @@ pub const LeaseManager = struct {
             if (now -| self.last_request >= retry_interval_ticks) return .renew;
         }
         return .none;
+    }
+
+    pub fn expire(self: *LeaseManager) void {
+        self.phase = .expired;
     }
 
     pub fn requestSent(self: *LeaseManager, now: u64) void {
