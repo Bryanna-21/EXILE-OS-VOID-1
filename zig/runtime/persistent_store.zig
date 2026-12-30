@@ -124,7 +124,7 @@ pub const Store = struct {
         self.expected_len = payload_len;
         self.written_len = 0;
         self.stage_crc = 0xffff_ffff;
-        self.staged_manifest = manifest.*;
+        self.staged_manifest = manifest_value.*;
     }
 
     fn writeCallback(context: *anyopaque, offset: usize, bytes: []const u8) anyerror!void {
@@ -362,10 +362,10 @@ pub const Catalog = struct {
         var bytes: [max_catalog_bytes]u8 = undefined;
         var length: usize = 0;
         while (length < bytes.len) {
-            const count = self.io.read_fn(self.io.context, fd, bytes[length..]) catch return error.Io;
-            if (count == 0) break;
-            if (count > bytes.len - length) return error.Corrupt;
-            length += count;
+            const read_count = self.io.read_fn(self.io.context, fd, bytes[length..]) catch return error.Io;
+            if (read_count == 0) break;
+            if (read_count > bytes.len - length) return error.Corrupt;
+            length += read_count;
         }
         if (length == bytes.len) {
             var probe: [1]u8 = undefined;
@@ -403,7 +403,7 @@ pub const Catalog = struct {
         return null;
     }
 
-    fn beginCallback(context: *anyopaque, manifest: *const manifest_mod.Manifest, payload_len: usize) anyerror!void {
+    fn beginCallback(context: *anyopaque, manifest_value: *const manifest_mod.Manifest, payload_len: usize) anyerror!void {
         const self: *Catalog = @ptrCast(@alignCast(context));
         if (self.transaction_slot != null) return error.TransactionBusy;
         if (!self.recovered) _ = self.recover() catch return error.Io;
