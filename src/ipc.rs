@@ -137,7 +137,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn sustained_enqueue_dequeue_cycles_preserve_fifo_and_capacity() {
         let mut queue = Queue::new();
         for batch in 0..4096u32 {
@@ -157,6 +156,8 @@ mod tests {
             assert!(queue.is_empty());
         }
     }
+
+    #[test]
     fn clear_discards_all_pending_messages() {
         let mut q = Queue::new();
         q.enqueue(Message::new(1, &[1, 2, 3]).unwrap()).unwrap();
