@@ -37,3 +37,341 @@ test "TCP parser rejects truncated and malformed headers" {
     const packet = [_]u8{0} ** 19;
     try t.expectError(error.Truncated, parse(&packet, .{ 0, 0, 0, 0 }, .{ 0, 0, 0, 0 }));
 }
+
+
+pub const State = enum {
+    closed,
+    syn_sent,
+    established,
+    fin_wait_1,
+    fin_wait_2,
+    close_wait,
+    last_ack,
+    time_wait,
+    reset,
+};
+
+pub const Action = enum {
+    none,
+    send_syn,
+    send_syn_ack,
+    send_ack,
+    connected,
+    data_received,
+    acknowledge_data,
+    acknowledge_peer_close,
+    send_fin,
+    closed,
+    retransmit,
+    timed_out,
+    reset,
+    duplicate_ack,
+};
+
+pub const ConnectionError = error{
+    InvalidState,
+    WrongPeer,
+    UnexpectedSyn,
+    InvalidAcknowledgement,
+    ReceiveWindowFull,
+    PayloadTooLarge,
+};
+
+pub const max_stream_payload: usize = 1024;
+pub const max_retries: u8 = 4;
+pub const initial_rto_ticks: u64 = 10;
+
+const flag_fin: u9 = 0x001;
+const flag_syn: u9 = 0x002;
+const flag_rst: u9 = 0x004;
+const flag_ack: u9 = 0x010;
+
+fn sequenceBefore(left: u32, right: u32) bool {
+    return @as(i32, @bitCast(left -% right)) < 0;
+}
+
+fn sequenceBetween(value: u32, first: u32, last: u32) bool {
+    return !sequenceBefore(value, first) and !sequenceBefore(last, value);
+}
+
+/// Bounded TCP endpoint state. Packet I/O is deliberately supplied by the
+/// network service; this object owns protocol state and stream buffering only.
+pub const Connection = struct {
+    state: State = .closed,
+    local_address: [4]u8 = .{ 0, 0, 0, 0 },
+    remote_address: [4]u8 = .{ 0, 0, 0, 0 },
+    local_port: u16 = 0,
+    remote_port: u16 = 0,
+    send_unacked: u32 = 0,
+    send_next: u32 = 0,
+    receive_next: u32 = 0,
+    receive_buffer: [max_stream_payload]u8 = [_]u8{0} ** max_stream_payload,
+    receive_head: usize = 0,
+    receive_count: usize = 0,
+    retries: u8 = 0,
+    retransmit_deadline: u64 = 0,
+    time_wait_deadline: u64 = 0,
+
+    pub fn activeOpen(
+        self: *Connection,
+        local_address: [4]u8,
+        remote_address: [4]u8,
+        local_port: u16,
+        remote_port: u16,
+        initial_sequence: u32,
+        now: u64,
+    ) ConnectionError!Action {
+        if (self.state != .closed or local_port == 0 or remote_port == 0) {
+            return error.InvalidState;
+        }
+        self.local_address = local_address;
+        self.remote_address = remote_address;
+        self.local_port = local_port;
+        self.remote_port = remote_port;
+        self.send_unacked = initial_sequence;
+        self.send_next = initial_sequence +% 1;
+        self.receive_next = 0;
+        self.retries = 0;
+        self.retransmit_deadline = now + initial_rto_ticks;
+        self.receive_head = 0;
+        self.receive_count = 0;
+        self.state = .syn_sent;
+        return .send_syn;
+    }
+
+    pub fn onSegment(
+        self: *Connection,
+        source_address: [4]u8,
+        destination_address: [4]u8,
+        segment: Segment,
+        now: u64,
+    ) ConnectionError!Action {
+        if (!sameAddress(source_address, self.remote_address) or
+            !sameAddress(destination_address, self.local_address) or
+            segment.source_port != self.remote_port or
+            segment.destination_port != self.local_port)
+        {
+            return error.WrongPeer;
+        }
+        if ((segment.flags & flag_rst) != 0) {
+            self.state = .reset;
+            self.receive_count = 0;
+            return .reset;
+        }
+
+        if (self.state == .syn_sent) {
+            if ((segment.flags & (flag_syn | flag_ack)) != (flag_syn | flag_ack)) {
+                return error.InvalidState;
+            }
+            if (segment.acknowledgement != self.send_next) {
+                return error.InvalidAcknowledgement;
+            }
+            self.receive_next = segment.sequence +% 1;
+            self.send_unacked = segment.acknowledgement;
+            self.retries = 0;
+            self.retransmit_deadline = 0;
+            self.state = .established;
+            return .connected;
+        }
+
+        if (self.state == .fin_wait_1 or self.state == .fin_wait_2 or
+            self.state == .close_wait or self.state == .last_ack or
+            self.state == .time_wait)
+        {
+            return self.handleClosingSegment(segment, now);
+        }
+        if (self.state != .established) return error.InvalidState;
+        if ((segment.flags & flag_syn) != 0) return error.UnexpectedSyn;
+
+        if ((segment.flags & flag_ack) != 0) {
+            if (!sequenceBetween(segment.acknowledgement, self.send_unacked, self.send_next)) {
+                return error.InvalidAcknowledgement;
+            }
+            self.send_unacked = segment.acknowledgement;
+        }
+        if (segment.sequence != self.receive_next) {
+            return .duplicate_ack;
+        }
+        if (segment.payload.len > max_stream_payload - self.receive_count) {
+            return error.ReceiveWindowFull;
+        }
+        for (segment.payload) |byte| {
+            const tail = (self.receive_head + self.receive_count) % max_stream_payload;
+            self.receive_buffer[tail] = byte;
+            self.receive_count += 1;
+        }
+        self.receive_next +%= @intCast(segment.payload.len);
+
+        if ((segment.flags & flag_fin) != 0) {
+            self.receive_next +%= 1;
+            self.state = .close_wait;
+            return .acknowledge_peer_close;
+        }
+        if (segment.payload.len != 0) return .acknowledge_data;
+        return .none;
+    }
+
+    fn handleClosingSegment(self: *Connection, segment: Segment, now: u64) ConnectionError!Action {
+        const ack_fin = (segment.flags & flag_ack) != 0 and
+            segment.acknowledgement == self.send_next;
+        const has_fin = (segment.flags & flag_fin) != 0;
+        if (ack_fin) self.send_unacked = segment.acknowledgement;
+        switch (self.state) {
+            .fin_wait_1 => {
+                if (ack_fin and has_fin and segment.sequence == self.receive_next) {
+                    self.receive_next +%= 1;
+                    self.state = .time_wait;
+                    self.time_wait_deadline = now + 2 * initial_rto_ticks;
+                    return .acknowledge_peer_close;
+                }
+                if (ack_fin) {
+                    self.state = .fin_wait_2;
+                    return .send_ack;
+                }
+                if (has_fin and segment.sequence == self.receive_next) {
+                    self.receive_next +%= 1;
+                    self.state = .time_wait;
+                    self.time_wait_deadline = now + 2 * initial_rto_ticks;
+                    return .acknowledge_peer_close;
+                }
+            },
+            .fin_wait_2 => if (has_fin and segment.sequence == self.receive_next) {
+                self.receive_next +%= 1;
+                self.state = .time_wait;
+                self.time_wait_deadline = now + 2 * initial_rto_ticks;
+                return .acknowledge_peer_close;
+            },
+            .close_wait => return .none,
+            .last_ack => if (ack_fin) {
+                self.state = .closed;
+                return .closed;
+            },
+            .time_wait => {
+                if (has_fin) {
+                    self.time_wait_deadline = now + 2 * initial_rto_ticks;
+                    return .acknowledge_peer_close;
+                }
+            },
+            else => return error.InvalidState,
+        }
+        return .duplicate_ack;
+    }
+
+    pub fn close(self: *Connection) ConnectionError!Action {
+        if (self.state == .established) {
+            self.state = .fin_wait_1;
+            self.send_next +%= 1;
+            return .send_fin;
+        }
+        if (self.state == .close_wait) {
+            self.state = .last_ack;
+            self.send_next +%= 1;
+            return .send_fin;
+        }
+        return error.InvalidState;
+    }
+
+    pub fn read(self: *Connection, output: []u8) usize {
+        const count = @min(output.len, self.receive_count);
+        for (0..count) |index| {
+            output[index] = self.receive_buffer[(self.receive_head + index) % max_stream_payload];
+        }
+        self.receive_head = (self.receive_head + count) % max_stream_payload;
+        self.receive_count -= count;
+        return count;
+    }
+
+    pub fn onTimeout(self: *Connection, now: u64) Action {
+        if (self.retransmit_deadline != 0 and now >= self.retransmit_deadline and
+            (self.state == .syn_sent or self.state == .fin_wait_1 or self.state == .last_ack))
+        {
+            if (self.retries >= max_retries) {
+                self.state = .reset;
+                return .timed_out;
+            }
+            self.retries += 1;
+            const shift: u6 = @min(self.retries, 5);
+            self.retransmit_deadline = now + (initial_rto_ticks << shift);
+            return .retransmit;
+        }
+        if (self.state == .time_wait and now >= self.time_wait_deadline) {
+            self.state = .closed;
+            return .closed;
+        }
+        return .none;
+    }
+
+    fn sameAddress(left: [4]u8, right: [4]u8) bool {
+        return left[0] == right[0] and left[1] == right[1] and
+            left[2] == right[2] and left[3] == right[3];
+    }
+};
+
+test "TCP connection performs bounded handshake and ordered stream delivery" {
+    const t = @import("std").testing;
+    var connection = Connection{};
+    const local = [4]u8{ 192, 0, 2, 10 };
+    const remote = [4]u8{ 192, 0, 2, 20 };
+    try t.expectEqual(Action.send_syn, try connection.activeOpen(local, remote, 40000, 443, 100, 0));
+    const syn_ack = Segment{
+        .source_port = 443,
+        .destination_port = 40000,
+        .sequence = 900,
+        .acknowledgement = 101,
+        .flags = flag_syn | flag_ack,
+        .window = 4096,
+        .payload = "",
+    };
+    try t.expectEqual(Action.connected, try connection.onSegment(remote, local, syn_ack, 1));
+    try t.expectEqual(State.established, connection.state);
+    const data = Segment{
+        .source_port = 443,
+        .destination_port = 40000,
+        .sequence = 901,
+        .acknowledgement = 101,
+        .flags = flag_ack,
+        .window = 4096,
+        .payload = "nebula",
+    };
+    try t.expectEqual(Action.acknowledge_data, try connection.onSegment(remote, local, data, 2));
+    var output: [8]u8 = undefined;
+    const count = connection.read(&output);
+    try t.expectEqual(@as(usize, 6), count);
+    try t.expectEqualStrings("nebula", output[0..count]);
+    try t.expectEqual(Action.duplicate_ack, try connection.onSegment(remote, local, data, 3));
+}
+
+test "TCP close handshake and time-wait expiry are bounded" {
+    const t = std.testing;
+    var connection = Connection{};
+    const local = [4]u8{ 198, 51, 100, 1 };
+    const remote = [4]u8{ 198, 51, 100, 2 };
+    _ = try connection.activeOpen(local, remote, 41000, 80, 10, 0);
+    _ = try connection.onSegment(remote, local, .{
+        .source_port = 80, .destination_port = 41000, .sequence = 50,
+        .acknowledgement = 11, .flags = flag_syn | flag_ack, .window = 1024, .payload = "",
+    }, 1);
+    try t.expectEqual(Action.send_fin, try connection.close());
+    try t.expectEqual(State.fin_wait_1, connection.state);
+    const peer_fin = Segment{
+        .source_port = 80, .destination_port = 41000, .sequence = 51,
+        .acknowledgement = 12, .flags = flag_fin | flag_ack, .window = 1024, .payload = "",
+    };
+    try t.expectEqual(Action.acknowledge_peer_close, try connection.onSegment(remote, local, peer_fin, 2));
+    try t.expectEqual(State.time_wait, connection.state);
+    try t.expectEqual(Action.none, connection.onTimeout(21));
+    try t.expectEqual(Action.closed, connection.onTimeout(22));
+}
+
+test "TCP retransmission budget expires instead of retrying forever" {
+    const t = std.testing;
+    var connection = Connection{};
+    _ = try connection.activeOpen(.{ 192, 0, 2, 1 }, .{ 192, 0, 2, 2 }, 42000, 80, 1, 0);
+    var now: u64 = initial_rto_ticks;
+    for (0..max_retries) |_| {
+        try t.expectEqual(Action.retransmit, connection.onTimeout(now));
+        now = connection.retransmit_deadline;
+    }
+    try t.expectEqual(Action.timed_out, connection.onTimeout(now));
+    try t.expectEqual(State.reset, connection.state);
+}
