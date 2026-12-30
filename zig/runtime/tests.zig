@@ -3,6 +3,8 @@ test {
     _ = @import("registry.zig");
     _ = @import("package.zig");
     _ = @import("installer.zig");
+    _ = @import("persistent_store.zig");
+    _ = @import("trust_store.zig");
     _ = @import("permissions.zig");
     _ = @import("lifecycle.zig");
 }
