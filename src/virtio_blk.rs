@@ -482,8 +482,6 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
         }
         nebula_core::dma_cache::sync_for_cpu(status as usize, 1, DmaDirection::FromDevice)
             .map_err(|_| BlockError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_cpu(status as usize, 1, DmaDirection::FromDevice)
-            .map_err(|_| BlockError::DmaViolation)?;
         fence(Ordering::SeqCst);
         let request_status = read_volatile(status);
         if request_status != 0 {
@@ -593,6 +591,8 @@ pub fn flush() -> Result<(), BlockError> {
         if !completed {
             return Err(BlockError::Timeout);
         }
+        nebula_core::dma_cache::sync_for_cpu(status as usize, 1, DmaDirection::FromDevice)
+            .map_err(|_| BlockError::DmaViolation)?;
         fence(Ordering::SeqCst);
         let request_status = read_volatile(status);
         if request_status != 0 {
@@ -734,13 +734,13 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
         if !completed {
             return Err(BlockError::Timeout);
         }
+        nebula_core::dma_cache::sync_for_cpu(status as usize, 1, DmaDirection::FromDevice)
+            .map_err(|_| BlockError::DmaViolation)?;
         fence(Ordering::SeqCst);
         let request_status = read_volatile(status);
         if request_status != 0 {
             return Err(BlockError::IoError(request_status));
         }
-        nebula_core::dma_cache::sync_for_cpu(data as usize, SECTOR_BYTES, DmaDirection::FromDevice)
-            .map_err(|_| BlockError::DmaViolation)?;
         nebula_core::dma_cache::sync_for_cpu(data as usize, SECTOR_BYTES, DmaDirection::FromDevice)
             .map_err(|_| BlockError::DmaViolation)?;
         for (index, byte) in output.iter_mut().enumerate() {
