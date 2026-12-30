@@ -8,12 +8,12 @@
 | ARP | Fixed-capacity neighbour cache, request encoder and endpoint-checked reply parser; live gateway and DNS-server ARP resolution on QEMU | No general neighbour discovery/aging engine, retries, conflict detection or unsolicited learning |
 | IPv4 | Bounded header encoder plus version, IHL, total length, header checksum and fragment rejection | No fragmentation/reassembly, ICMP, forwarding or IPv6 transport |
 | UDP | Bounded datagram encoder with IPv4 pseudo-header checksum, parser with checksum verification, and standards-permitted zero-checksum IPv4 retry; QEMU DNS request/response | No general socket table, port binding API, datagram queues or concurrent application delivery |
-| TCP | Header, data-offset and IPv4 pseudo-header checksum validation | No TCP connection state machine, handshake, retransmission, congestion control or stream sockets |
+| TCP | Bounded active-open state machine, Ethernet/IPv4/TCP codec, resident-service RX/TX and timeout integration; QEMU live SYN/RST and stale-session retirement check | No application stream-write, listen/accept, congestion control, general socket syscall API or established external stream qualification |
 | DNS | Bounded A-query encoder and response parser; QEMU userspace sends an A query to the DHCP-provided DNS server and validates a matching answer | No resolver cache, search domains, full compressed-name expansion, retries or TCP fallback |
 | Wi-Fi | Backend interface, scan/connect/disconnect states | No chipset driver, radio control, WPA supplicant or verified hardware |
 
 ## Deliberately absent
 
-There is still no complete TCP/IP stack, ICMP implementation, general-purpose socket API, TCP delivery, packet scheduler, firewall, NAT, TLS, or working network utility executable. DHCP remains a boot-time kernel exchange, not a lease-renewing userspace client. UDP/DNS now has a bounded single-transaction path over capability-checked raw Ethernet, but this is not a general socket API.
+There is still no complete TCP/IP stack, ICMP implementation, general-purpose socket API, TCP application data-stream service, packet scheduler, firewall, NAT, TLS, or working network utility executable. DHCP remains a boot-time kernel exchange, not a lease-renewing userspace client. UDP/DNS now has a bounded single-transaction path over capability-checked raw Ethernet, but this is not a general socket API.
 
 The protocol modules are bounded components, not a production network stack. CRC/checksum validation is not cryptographic authentication. QEMU user networking does not establish physical NIC, Wi-Fi, internet availability, or handset readiness.

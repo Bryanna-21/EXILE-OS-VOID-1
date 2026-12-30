@@ -1,7 +1,7 @@
 # Nebula Mobile Rust Kernel — Implementation Roadmap
 
-**Roadmap revision:** 2026-12-29  
-**Active milestone:** one integrated K8 branch, followed by one integrated K9 branch. No numbered sub-milestones are used.
+**Roadmap revision:** 2026-12-30  
+**Active milestone:** one integrated K10 live TCP network-service branch, followed by integrated release-hardening branches. No numbered sub-milestones are used.
 
 Rust remains the authoritative `no_std` kernel. Assembly is limited to CPU entry, exception vectors, context switching and privilege transitions. Zig remains userspace and system-services code. SMP stays disabled.
 
@@ -77,7 +77,9 @@ See K8-INTEGRATION-AND-QUALIFICATION.md for the service graph, ABI semantics, pr
 
 ## K9 — Application runtime, networking and release hardening
 
-**Next integrated milestone:** convert the K8 service foundation into a coherent QEMU release candidate. Build this as one complete branch rather than splitting it into numbered sub-milestones.
+**Merged:** PRs #93, #94 and #95. The merged work adds file-backed static-ELF execution, runtime process lifecycle support, Ed25519 package v2 validation and installer contract, negotiated VirtIO block flush, TCP state logic, the Ethernet/IPv4/TCP codec and a bounded active-open TCP session engine.
+
+K9 remains a partially completed release milestone: its package backend and trust-key provisioning are not production-integrated, TCP had not yet been connected to the resident service, DHCP renewal is absent, and crash-consistency and release evidence remain open.
 
 **Current integrated K9 branch work:** adds syscall 37 for capability-checked VFS static-ELF execution, a Zig application lifecycle backend with full-width process handles, a filesystem-seeded AArch64/ARMv7-A executable launch test, Ed25519-signed package v2 validation and a rollback-capable installer interface with an explicit atomic-commit backend contract, a bounded TCP connection/stream state machine, and negotiated VirtIO block flush with QEMU completion evidence. These changes are one integrated K9 branch; they are not split into K9.x milestones.
 
@@ -110,6 +112,29 @@ See K8-INTEGRATION-AND-QUALIFICATION.md for the service graph, ABI semantics, pr
 ### Release boundary
 
 The two-week completion target is a QEMU-qualified release candidate for the stated ARM64/ARMv7-A virtual platform. Physical SoC support is a separate board-port and validation program requiring a named target board, boot firmware, memory map, device inventory, power/thermal policy and physical test evidence. A QEMU-green K9 branch must not be represented as physical-device-ready.
+
+## K10 — Live TCP network-service integration
+
+**Current integrated branch:** connect the K9 TCP session manager to the resident Zig network worker and qualify the live packet path on both supported QEMU architectures.
+
+- Preserve the DHCP-derived local address and gateway MAC learned through the validated ARP exchange.
+- Drive the session manager from the resident network service's capability-checked Ethernet receive loop and monotonic timer.
+- Validate Ethernet-II/IPv4 before handing TCP frames to the TCP session manager; emit ACK and bounded retransmission frames through the existing kernel packet-send syscall.
+- Retire sessions on peer RST, timeout or close, increment the generation on slot reuse and reject stale handles.
+- Require a QEMU active-open SYN to a deliberately unused gateway port and a returned RST to pass through RX validation and session cleanup on AArch64 and ARMv7-A.
+- Keep lifecycle IPC, heartbeats, watchdog recovery and graceful service shutdown operational while the network worker polls packets.
+
+**K10 boundary:** this proves live TCP control-packet transport and RST cleanup, not established external TCP streams or general internet connectivity. Active-open only remains; application stream-write, listen/accept, congestion control, a general socket ABI and TCP application traffic remain future work. DHCP lease renewal/rebinding remains open.
+
+See K10-LIVE-TCP-NETWORK-SERVICE.md.
+
+## K11 — Persistent application package store and DHCP lease resilience
+
+One integrated branch should connect signed package validation to a real persistent VFS-backed staging/activation store, provision trusted publisher keys without embedding private keys, recover package registry state after reboot, and implement bounded DHCP renewal/rebinding/expiry behavior in the network service. Require interruption and invalid-signature tests before mutation and explicit rollback/recovery evidence.
+
+## K12 — Filesystem reliability and release qualification
+
+One integrated branch should define the supported crash-consistency contract for NebulaFS and FAT32, add deterministic interruption/reboot tests around metadata and data writes, add long-duration process/memory/IPC/service/storage/network stress, capture reproducible performance baselines with thresholds, verify release-image contents and checksums, and produce a versioned QEMU release candidate with build metadata and rollback instructions. Independent security review and physical-board qualification remain separate gates; do not claim them complete from CI.
 
 ## CI and branch policy
 

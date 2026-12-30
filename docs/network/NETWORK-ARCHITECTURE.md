@@ -29,7 +29,7 @@ The QEMU path also performs a single bounded DNS A query over UDP using the DHCP
 
 The Zig network service provides a bounded UDP endpoint table over validated IPv4/UDP payloads. It is a userspace primitive and host-tested; it is not a kernel socket syscall, concurrent socket scheduler or TCP stream implementation.
 
-TCP connection/stream support, Wi-Fi drivers, DHCP renewal, route discovery, address conflict detection, DNS caching/retries, firewall policy, interrupt-driven queues, arbitrary DMA mappings and physical NIC support are not implemented. Network TX-timeout recovery is wired through checked transport reset and queue rebuild, but deterministic network timeout injection remains open. The software DMA domain is not an IOMMU.
+The K10 resident network worker now drives the bounded active-open TCP session manager from its Ethernet RX loop, emits ACK/retransmission frames through the capability-checked TX syscall, and retires sessions on peer RST or timeout. QEMU qualifies a real SYN/RST exchange with the gateway on both architectures. This is control-packet integration only: no established external stream test, application stream-write, listen/accept or general socket syscall API is claimed. Wi-Fi drivers, DHCP renewal, route discovery, address conflict detection, DNS caching/retries, firewall policy, interrupt-driven queues, arbitrary DMA mappings and physical NIC support remain open. Network TX-timeout recovery is wired through checked transport reset and queue rebuild, but deterministic network timeout injection remains open. The software DMA domain is not an IOMMU.
 
 ## Verification boundary
 
@@ -44,3 +44,8 @@ Ethernet-II, IPv4 and TCP headers using caller-owned buffers. Host tests cover
 tuple/sequence/flags/payload round trips and checksum rejection. This codec is
 not yet attached to the live VirtIO network polling loop or exposed as a socket
 syscall; the TCP state machine remains a separately tested protocol component.
+
+
+## K10 live TCP service path
+
+The resident network worker retains the validated DHCP address and gateway MAC, validates Ethernet-II and IPv4 framing, dispatches TCP frames to the bounded session manager, transmits generated ACK/retry frames through ABI v1 packet syscalls, and services session deadlines. Peer RST and local timeout retire generation-tagged sessions. The QEMU service-test build requires the live SYN/RST marker on AArch64 and ARMv7-A. This is not yet a general TCP socket service or application data-stream implementation.

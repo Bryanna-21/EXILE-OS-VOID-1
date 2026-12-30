@@ -12,7 +12,7 @@ The two-week target is a QEMU-qualified release candidate for the documented ARM
 | Parent/child IPC and capabilities | Bounded policy, explicit rights attenuation, duplicate/transfer, nonblocking polling and direct-child watchdog termination | Independent security review and broader abuse testing |
 | GICv2, timer and scheduler | Operational on QEMU virt | Interrupt/timer stress; SMP remains unsupported |
 | VirtIO block and mounted NebulaFS/FAT32 | QEMU-tested; retained-volume reboot and cross-architecture tests | Flush negotiation, crash consistency and physical media testing |
-| VirtIO network | DHCP discovery, bounded raw Ethernet/ARP, UDP/DNS transaction; bounded TCP connection state machine host-tested | TCP connection-state integration with the new Ethernet/IPv4/TCP codec, socket syscalls, DHCP renewal, DNS retry/cache policy and physical NICs |
+| VirtIO network | DHCP discovery, bounded raw Ethernet/ARP, UDP/DNS transaction; resident service drives TCP RX/TX, timeout and RST cleanup with a live QEMU SYN/RST check | Established TCP stream I/O, listen/accept, general socket API, DHCP renewal, DNS retry/cache policy and physical NICs |
 | UDP/DNS | Bounded UDP endpoint table and one QEMU DNS transaction | General socket syscalls, concurrent delivery and resilient DNS policy |
 | VirtIO GPU/compositor | 2D scanout, compositor syscall and K8 resident system-UI worker | Complete window/focus integration, accelerated rendering and physical display |
 | VirtIO input | Keyboard/pointer delivery through K8 input broker | Complete gesture/focus policy and physical devices |
@@ -32,7 +32,7 @@ The QEMU image uses `NEBULA_SERVICE_TEST=1` to exercise the same resident worker
 
 ## K9 release gates
 
-K9 is the final integrated QEMU release-candidate milestone. The current integrated branch adds capability-checked VFS ELF execution, a runtime app lifecycle backend, Ed25519-authenticated package validation, a transactional installer contract, bounded TCP connection state and negotiated VirtIO flush. Remaining K9 work includes a persistent package backend and trusted-key provisioning, TCP packet/socket integration, DHCP renewal, filesystem crash-consistency evidence, long-duration service/process/storage/network stress, reproducible benchmarks, and verified system-image release artifacts.
+K9 is the final integrated QEMU release-candidate milestone. The merged K9 work adds capability-checked VFS ELF execution, a runtime app lifecycle backend, Ed25519-authenticated package validation, a transactional installer contract, bounded TCP connection state and negotiated VirtIO flush. K10 connects the TCP session manager to the resident network worker and adds a live QEMU SYN/RST control-packet check. Remaining work includes a persistent package backend and trusted-key provisioning, established TCP stream I/O and a general socket API, DHCP renewal, filesystem crash-consistency evidence, long-duration service/process/storage/network stress, reproducible benchmarks, and verified system-image release artifacts.
 
 No CRC-only package metadata may be described as authenticated. No unsupported flush may be described as durable. No userspace manifest permission may be described as a kernel-enforced sandbox. No QEMU result may be described as physical-device qualification.
 

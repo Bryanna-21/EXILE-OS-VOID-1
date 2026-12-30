@@ -29,6 +29,18 @@ fn usableIp(ip: [4]u8) bool {
 }
 pub const Manager = struct {
     slots: [MAX_CONNECTIONS]Slot = [_]Slot{.{}} ** MAX_CONNECTIONS,
+    /// Diagnostic counters let the service distinguish a peer reset from a
+    /// local retransmission timeout without exposing internal slot identities.
+    reset_count: u32 = 0,
+    timeout_count: u32 = 0,
+
+    pub fn activeCount(self: *const Manager) usize {
+        var count: usize = 0;
+        for (self.slots) |slot| {
+            if (slot.active) count += 1;
+        }
+        return count;
+    }
 
     fn get(self: *Manager, handle: Handle) Error!*Slot {
         if (handle.slot >= MAX_CONNECTIONS) return error.InvalidHandle;
@@ -125,6 +137,13 @@ pub const Manager = struct {
             const action = c.onSegment(packet.ip.source, packet.ip.destination, packet.segment, now) catch |err| return err;
             switch (action) {
                 .connected, .acknowledge_data, .acknowledge_peer_close, .send_ack, .duplicate_ack => return try emit(slot, c.send_next, c.receive_next, 0x010, output),
+                .reset => {
+                    slot.active = false;
+                    slot.connection = .{};
+                    slot.generation = nextGeneration(slot.generation);
+                    self.reset_count +%= 1;
+                    return null;
+                },
                 else => return null,
             }
         }
@@ -143,6 +162,7 @@ pub const Manager = struct {
                     return try emit(slot, if (syn) c.send_unacked else c.send_next -% 1, c.receive_next, if (syn) 0x002 else 0x011, output);
                 },
                 .timed_out, .closed, .reset => {
+                    if (c.state == .reset) self.timeout_count +%= 1;
                     slot.active = false;
                     slot.connection = .{};
                     slot.generation = nextGeneration(slot.generation);
@@ -259,5 +279,22 @@ test "TCP session engine retransmits SYN finitely and invalidates expired handle
     }
     now = manager.slots[opened.handle.slot].connection.retransmit_deadline;
     _ = try manager.pollTimeouts(now, &output);
+    try t.expectError(error.InvalidHandle, manager.state(opened.handle));
+}
+
+test "peer RST retires a TCP session and invalidates its generation handle" {
+    const t = std.testing;
+    const lm = types.MacAddress{ .octets = .{ 2, 0, 0, 0, 0, 1 } };
+    const rm = types.MacAddress{ .octets = .{ 2, 0, 0, 0, 0, 2 } };
+    const lip = [4]u8{ 10, 0, 2, 15 };
+    const rip = [4]u8{ 10, 0, 2, 2 };
+    var manager = Manager{};
+    var tx: [1600]u8 = undefined;
+    var rx: [1600]u8 = undefined;
+    const opened = try manager.connect(lm, rm, lip, rip, 43000, 65000, 123, 0, &tx);
+    const rst = try transport.encode(rm, lm, rip, lip, 65000, 43000, 0, 124, 0x014, 0, "", 9, &rx);
+    try t.expect((try manager.ingest(rst, &tx, 1)) == null);
+    try t.expectEqual(@as(u32, 1), manager.reset_count);
+    try t.expectEqual(@as(usize, 0), manager.activeCount());
     try t.expectError(error.InvalidHandle, manager.state(opened.handle));
 }
