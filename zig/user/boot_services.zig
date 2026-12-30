@@ -680,7 +680,7 @@ fn runNetworkWorkerLoop(id: u8) noreturn {
 
         const now = syscall.ticks();
         if (now -| last_heartbeat >= heartbeat_interval) {
-            if (!sendParent('H', id)) syscall.exit(46);
+            if (!sendParentReliable('H', id)) syscall.exit(46);
             last_heartbeat = now;
         }
         serviceDhcpLease(now);
@@ -768,7 +768,7 @@ fn runWorkerLoop(id: u8, input: ?*input_service.Service) noreturn {
 
         const now = syscall.ticks();
         if (now -| last_heartbeat >= heartbeat_interval) {
-            if (!sendParent('H', id)) syscall.exit(46);
+            if (!sendParentReliable('H', id)) syscall.exit(46);
             last_heartbeat = now;
         }
 
