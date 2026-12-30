@@ -116,10 +116,14 @@ pub fn parseReply(
 ) ReplyError!Configuration {
     if (frame.len < eth_len + ip_len + udp_len + bootp_len + 4) return error.Truncated;
     if (read16(frame, 12) != 0x0800) return error.InvalidPacket;
+    const is_local = std.mem.eql(u8, frame[0..6], &current.mac);
+    const is_broadcast = std.mem.eql(u8, frame[0..6], &[_]u8{ 255, 255, 255, 255, 255, 255 });
+    if (!is_local and !is_broadcast) return error.InvalidPacket;
     const ip = eth_len;
     if (frame[ip] >> 4 != 4) return error.InvalidPacket;
     const ihl: usize = @as(usize, frame[ip] & 0x0f) * 4;
     if (ihl < ip_len or frame.len < eth_len + ihl + udp_len or frame[ip + 9] != 17) return error.InvalidPacket;
+    if (checksum(frame[ip .. ip + ihl]) != 0) return error.InvalidPacket;
     const ip_total: usize = read16(frame, ip + 2);
     if (ip_total < ihl + udp_len + bootp_len + 4 or ip_total > frame.len - eth_len) return error.InvalidPacket;
     if ((read16(frame, ip + 6) & 0x3fff) != 0) return error.InvalidPacket;
