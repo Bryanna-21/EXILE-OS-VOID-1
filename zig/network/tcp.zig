@@ -221,6 +221,7 @@ pub const Connection = struct {
             .fin_wait_1 => {
                 if (ack_fin and has_fin and segment.sequence == self.receive_next) {
                     self.receive_next +%= 1;
+                    self.retransmit_deadline = 0;
                     self.state = .time_wait;
                     self.time_wait_deadline = now + 2 * initial_rto_ticks;
                     return .acknowledge_peer_close;
@@ -250,6 +251,7 @@ pub const Connection = struct {
             },
             .close_wait => return .none,
             .last_ack => if (ack_fin) {
+                self.retransmit_deadline = 0;
                 self.state = .closed;
                 return .closed;
             },
@@ -391,4 +393,46 @@ test "TCP retransmission budget expires instead of retrying forever" {
     }
     try t.expectEqual(Action.timed_out, connection.onTimeout(now));
     try t.expectEqual(State.reset, connection.state);
+}
+
+
+test "TCP simultaneous close retains FIN retransmission until acknowledgement" {
+    const t = @import("std").testing;
+    var connection = Connection{};
+    const local = [4]u8{ 203, 0, 113, 1 };
+    const remote = [4]u8{ 203, 0, 113, 2 };
+    _ = try connection.activeOpen(local, remote, 43000, 80, 10, 0);
+    _ = try connection.onSegment(remote, local, .{
+        .source_port = 80,
+        .destination_port = 43000,
+        .sequence = 50,
+        .acknowledgement = 11,
+        .flags = flag_syn | flag_ack,
+        .window = 1024,
+        .payload = "",
+    }, 1);
+    try t.expectEqual(Action.send_fin, try connection.close(2));
+    const peer_fin = Segment{
+        .source_port = 80,
+        .destination_port = 43000,
+        .sequence = 51,
+        .acknowledgement = 11,
+        .flags = flag_fin | flag_ack,
+        .window = 1024,
+        .payload = "",
+    };
+    try t.expectEqual(Action.acknowledge_peer_close, try connection.onSegment(remote, local, peer_fin, 3));
+    try t.expectEqual(State.closing, connection.state);
+    try t.expectEqual(Action.retransmit, connection.onTimeout(12));
+    const peer_ack = Segment{
+        .source_port = 80,
+        .destination_port = 43000,
+        .sequence = 52,
+        .acknowledgement = 12,
+        .flags = flag_ack,
+        .window = 1024,
+        .payload = "",
+    };
+    try t.expectEqual(Action.send_ack, try connection.onSegment(remote, local, peer_ack, 13));
+    try t.expectEqual(State.time_wait, connection.state);
 }
