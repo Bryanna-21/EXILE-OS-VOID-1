@@ -283,3 +283,60 @@ test "lease manager follows T1 renewal T2 rebinding and expiry with bounded retr
     manager.apply(config, 10100);
     try testing.expectEqual(Action.none, manager.poll(10101));
 }
+
+
+test "DHCPACK parser validates transaction and client then refreshes lease parameters" {
+    const testing = std.testing;
+    const current = Configuration{
+        .address = .{ 10, 0, 2, 15 }, .prefix = 24,
+        .gateway = .{ 10, 0, 2, 2 }, .dns = .{ 10, 0, 2, 3 },
+        .mac = .{ 0x52, 0x54, 0, 0x12, 0x34, 0x56 },
+        .lease_seconds = 60, .server = .{ 10, 0, 2, 2 },
+    };
+    var frame: [400]u8 = [_]u8{0} ** 400;
+    @memset(frame[0..6], 0xff);
+    @memcpy(frame[6..12], &current.mac);
+    write16(&frame, 12, 0x0800);
+    const ip: usize = 14;
+    frame[ip] = 0x45;
+    frame[ip + 8] = 64;
+    frame[ip + 9] = 17;
+    @memcpy(frame[ip + 12 .. ip + 16], &current.server);
+    @memcpy(frame[ip + 16 .. ip + 20], &current.address);
+    const udp: usize = ip + 20;
+    write16(&frame, udp, 67);
+    write16(&frame, udp + 2, 68);
+    const bootp: usize = udp + 8;
+    frame[bootp] = 2;
+    frame[bootp + 1] = 1;
+    frame[bootp + 2] = 6;
+    write32(&frame, bootp + 4, 0x12345678);
+    @memcpy(frame[bootp + 16 .. bootp + 20], &current.address);
+    @memcpy(frame[bootp + 28 .. bootp + 34], &current.mac);
+    @memcpy(frame[bootp + bootp_len .. bootp + bootp_len + 4], &cookie);
+    var cursor = bootp + bootp_len + 4;
+    const options = [_]u8{
+        53, 1, 5,
+        51, 4, 0, 0, 0, 120,
+        54, 4, 10, 0, 2, 2,
+        1, 4, 255, 255, 255, 0,
+        3, 4, 10, 0, 2, 2,
+        6, 4, 10, 0, 2, 3,
+        255,
+    };
+    @memcpy(frame[cursor .. cursor + options.len], &options);
+    cursor += options.len;
+    const udp_bytes = cursor - udp;
+    const ip_bytes = 20 + udp_bytes;
+    write16(&frame, udp + 4, @intCast(udp_bytes));
+    write16(&frame, ip + 2, @intCast(ip_bytes));
+    write16(&frame, ip + 10, checksum(frame[ip .. ip + 20]));
+    const parsed = try parseReply(frame[0 .. 14 + ip_bytes], 0x12345678, current);
+    try testing.expectEqual(@as(u32, 120), parsed.lease_seconds);
+    try testing.expectEqual(@as(u8, 24), parsed.prefix);
+    try testing.expectEqualSlices(u8, &current.gateway, &parsed.gateway);
+    try testing.expectError(error.WrongTransaction, parseReply(frame[0 .. 14 + ip_bytes], 0x12345679, current));
+
+    frame[bootp + bootp_len + 6] = 6; // DHCPNAK message type
+    try testing.expectError(error.Nak, parseReply(frame[0 .. 14 + ip_bytes], 0x12345678, current));
+}
