@@ -15,8 +15,9 @@ pub const Error = error{
 pub const max_package_bytes: usize = 16 * 1024 * 1024 + 1104;
 const max_index_bytes: usize = 320;
 const index_magic = "NBLIDX1\x00";
-const slot_paths = [_][]const u8{ "/nebula-package-a.bin", "/nebula-package-b.bin" };
-const index_paths = [_][]const u8{ "/nebula-package-index-a", "/nebula-package-index-b" };
+pub const max_packages: usize = 24;
+const catalog_magic = "NBLCAT1\\x00";
+const catalog_paths = [_][]const u8{ "/nebula-catalog-a", "/nebula-catalog-b" };
 const O_RDONLY: u32 = 0;
 const O_RDWR_CREATE_TRUNC: u32 = 0x40 | 2 | 0x200;
 
@@ -38,6 +39,7 @@ pub const Recovered = struct {
 
 pub const Store = struct {
     io: Io,
+    storage_slot: u8 = 0,
     active: ?Recovered = null,
     active_index: u8 = 1,
     stage_fd: ?usize = null,
@@ -47,7 +49,11 @@ pub const Store = struct {
     staged_manifest: manifest_mod.Manifest = .{},
 
     pub fn init(io: Io) Store {
-        return .{ .io = io };
+        return initSlot(io, 0);
+    }
+
+    pub fn initSlot(io: Io, storage_slot: u8) Store {
+        return .{ .io = io, .storage_slot = storage_slot };
     }
 
     /// Select the newest valid index whose referenced payload file is complete.
@@ -55,7 +61,9 @@ pub const Store = struct {
     pub fn recover(self: *Store) Error!?Recovered {
         var best: ?Recovered = null;
         var best_index: u8 = 1;
-        for (index_paths, 0..) |path, index| {
+        for (0..2) |index| {
+            var path_buffer: [6]u8 = undefined;
+            const path = storagePath("ni", self.storage_slot, @intCast(index), &path_buffer);
             const record = self.readIndex(path) catch continue;
             if (best == null or newer(record.generation, best.?.generation)) {
                 if (self.validateSlot(record.slot, record.payload_len)) {
@@ -82,7 +90,9 @@ pub const Store = struct {
     pub fn loadActive(self: *Store, output: []u8) Error![]const u8 {
         const active = self.active orelse return error.NoActivePackage;
         if (active.payload_len > output.len) return error.BufferTooSmall;
-        const fd = self.io.open_fn(self.io.context, slot_paths[active.slot], O_RDONLY) catch return error.Io;
+        var path_buffer: [6]u8 = undefined;
+        const path = storagePath("np", self.storage_slot, active.slot, &path_buffer);
+        const fd = self.io.open_fn(self.io.context, path, O_RDONLY) catch return error.Io;
         defer self.io.close_fn(self.io.context, fd) catch {};
         var offset: usize = 0;
         while (offset < active.payload_len) {
@@ -102,7 +112,9 @@ pub const Store = struct {
         if (self.active == null) _ = self.recover() catch return error.Io;
         if (payload_len == 0 or payload_len > max_package_bytes) return error.PackageTooLarge;
         const slot: u8 = if (self.active) |active| 1 - active.slot else 0;
-        const fd = try self.io.open_fn(self.io.context, slot_paths[slot], O_RDWR_CREATE_TRUNC);
+        var path_buffer: [6]u8 = undefined;
+        const path = storagePath("np", self.storage_slot, slot, &path_buffer);
+        const fd = try self.io.open_fn(self.io.context, path, O_RDWR_CREATE_TRUNC);
         self.stage_fd = fd;
         self.stage_slot = slot;
         self.expected_len = payload_len;
@@ -139,7 +151,9 @@ pub const Store = struct {
             &self.staged_manifest,
         ) catch return error.Io;
         const next_index: u8 = 1 - self.active_index;
-        const index_fd = try self.io.open_fn(self.io.context, index_paths[next_index], O_RDWR_CREATE_TRUNC);
+        var index_path_buffer: [6]u8 = undefined;
+        const index_path = storagePath("ni", self.storage_slot, next_index, &index_path_buffer);
+        const index_fd = try self.io.open_fn(self.io.context, index_path, O_RDWR_CREATE_TRUNC);
         const count = self.io.write_fn(self.io.context, index_fd, record[0..length]) catch {
             self.io.close_fn(self.io.context, index_fd) catch {};
             return error.Io;
@@ -193,7 +207,9 @@ pub const Store = struct {
 
     fn validateSlot(self: *Store, slot: u8, expected_len: usize) bool {
         if (slot > 1 or expected_len == 0 or expected_len > max_package_bytes) return false;
-        const fd = self.io.open_fn(self.io.context, slot_paths[slot], O_RDONLY) catch return false;
+        var path_buffer: [6]u8 = undefined;
+        const path = storagePath("np", self.storage_slot, slot, &path_buffer);
+        const fd = self.io.open_fn(self.io.context, path, O_RDONLY) catch return false;
         defer self.io.close_fn(self.io.context, fd) catch {};
         var buffer: [2048]u8 = undefined;
         var total: usize = 0;
@@ -207,6 +223,16 @@ pub const Store = struct {
         return (self.io.read_fn(self.io.context, fd, &probe) catch return false) == 0;
     }
 };
+
+fn storagePath(prefix: []const u8, storage_slot: u8, bank: u8, output: *[6]u8) []const u8 {
+    output[0] = '/';
+    output[1] = prefix[0];
+    output[2] = prefix[1];
+    output[3] = '0' + storage_slot / 10;
+    output[4] = '0' + storage_slot % 10;
+    output[5] = if (bank == 0) 'a' else 'b';
+    return output[0..];
+}
 
 fn write32(bytes: []u8, offset: usize, value: u32) void {
     bytes[offset] = @truncate(value);
