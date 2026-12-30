@@ -45,8 +45,10 @@ pub fn install(
     const parsed = package_mod.validateSigned(bytes, trusted_public_key, expected_machine) catch
         return error.InvalidPackage;
 
-    storage.begin_fn(storage.context, &parsed.manifest, parsed.payload.len) catch
+    storage.begin_fn(storage.context, &parsed.manifest, parsed.payload.len) catch {
+        storage.rollback_fn(storage.context) catch return error.RollbackFailed;
         return error.TransactionBeginFailed;
+    };
 
     var offset: usize = 0;
     while (offset < parsed.payload.len) {
