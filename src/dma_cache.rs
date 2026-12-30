@@ -85,15 +85,33 @@ unsafe fn maintain_line(address: usize, operation: Operation) {
     match operation {
         Operation::Clean => {
             // SAFETY: caller supplies an aligned address in the direct-mapped DMA allocation.
-            unsafe { core::arch::asm!("dc cvac, {0}", in(reg) address, options(nostack, preserves_flags)) };
+            unsafe {
+                core::arch::asm!(
+                    "dc cvac, {0}",
+                    in(reg) address,
+                    options(nostack, preserves_flags)
+                )
+            };
         }
         Operation::Invalidate => {
             // SAFETY: caller supplies an aligned address in the direct-mapped DMA allocation.
-            unsafe { core::arch::asm!("dc ivac, {0}", in(reg) address, options(nostack, preserves_flags)) };
+            unsafe {
+                core::arch::asm!(
+                    "dc ivac, {0}",
+                    in(reg) address,
+                    options(nostack, preserves_flags)
+                )
+            };
         }
         Operation::CleanInvalidate => {
             // SAFETY: clean dirty CPU data before invalidating a device-write buffer.
-            unsafe { core::arch::asm!("dc civac, {0}", in(reg) address, options(nostack, preserves_flags)) };
+            unsafe {
+                core::arch::asm!(
+                    "dc civac, {0}",
+                    in(reg) address,
+                    options(nostack, preserves_flags)
+                )
+            };
         }
     }
 }
@@ -104,15 +122,33 @@ unsafe fn maintain_line(address: usize, operation: Operation) {
     match operation {
         Operation::Clean => {
             // DCCMVAC: clean by MVA to the point of coherency.
-            unsafe { core::arch::asm!("mcr p15, 0, {0}, c7, c10, 1", in(reg) address, options(nostack, preserves_flags)) };
+            unsafe {
+                core::arch::asm!(
+                    "mcr p15, 0, {0}, c7, c10, 1",
+                    in(reg) address,
+                    options(nostack, preserves_flags)
+                )
+            };
         }
         Operation::Invalidate => {
             // DCIMVAC: invalidate by MVA to the point of coherency.
-            unsafe { core::arch::asm!("mcr p15, 0, {0}, c7, c6, 1", in(reg) address, options(nostack, preserves_flags)) };
+            unsafe {
+                core::arch::asm!(
+                    "mcr p15, 0, {0}, c7, c6, 1",
+                    in(reg) address,
+                    options(nostack, preserves_flags)
+                )
+            };
         }
         Operation::CleanInvalidate => {
             // DCCIMVAC: clean and invalidate by MVA to the point of coherency.
-            unsafe { core::arch::asm!("mcr p15, 0, {0}, c7, c14, 1", in(reg) address, options(nostack, preserves_flags)) };
+            unsafe {
+                core::arch::asm!(
+                    "mcr p15, 0, {0}, c7, c14, 1",
+                    in(reg) address,
+                    options(nostack, preserves_flags)
+                )
+            };
         }
     }
 }
@@ -212,10 +248,7 @@ mod tests {
 
     #[test]
     fn every_dma_direction_has_a_valid_maintenance_path() {
-        assert_eq!(
-            sync_for_device(0x1003, 32, DmaDirection::ToDevice),
-            Ok(())
-        );
+        assert_eq!(sync_for_device(0x1003, 32, DmaDirection::ToDevice), Ok(()));
         assert_eq!(
             sync_for_device(0x1003, 32, DmaDirection::FromDevice),
             Ok(())
@@ -224,9 +257,6 @@ mod tests {
             sync_for_device(0x1003, 32, DmaDirection::Bidirectional),
             Ok(())
         );
-        assert_eq!(
-            sync_for_cpu(0x1003, 32, DmaDirection::FromDevice),
-            Ok(())
-        );
+        assert_eq!(sync_for_cpu(0x1003, 32, DmaDirection::FromDevice), Ok(()));
     }
 }
