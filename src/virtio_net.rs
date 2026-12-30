@@ -459,8 +459,8 @@ fn transmit(frame: &[u8]) -> Result<(), NetError> {
 
         for _ in 0..POLL_LIMIT {
             nebula_core::dma_cache::sync_for_cpu(
-                queue as usize,
-                core::mem::size_of::<LegacyQueue>(),
+                addr_of!((*queue).used) as usize,
+                core::mem::size_of::<UsedRing>(),
                 DmaDirection::Bidirectional,
             )
             .map_err(|_| NetError::DmaViolation)?;
@@ -492,8 +492,8 @@ fn receive_dhcp_offer(
         let buffers = addr_of_mut!(RX_BUFFERS);
         for _ in 0..POLL_LIMIT {
             nebula_core::dma_cache::sync_for_cpu(
-                queue as usize,
-                core::mem::size_of::<LegacyQueue>(),
+                addr_of!((*queue).used) as usize,
+                core::mem::size_of::<UsedRing>(),
                 DmaDirection::Bidirectional,
             )
             .map_err(|_| NetError::DmaViolation)?;
@@ -553,8 +553,8 @@ fn receive_dhcp_offer(
                 available.wrapping_add(1),
             );
             nebula_core::dma_cache::sync_for_device(
-                queue as usize,
-                core::mem::size_of::<LegacyQueue>(),
+                addr_of!((*queue).available) as usize,
+                core::mem::size_of::<AvailableRing>(),
                 DmaDirection::Bidirectional,
             )
             .map_err(|_| NetError::DmaViolation)?;
