@@ -1,4 +1,5 @@
 const builtin = @import("builtin");
+const std = @import("std");
 const syscall = @import("syscall.zig");
 const boot_services = @import("boot_services.zig");
 const abi = @import("abi.zig");
@@ -170,16 +171,16 @@ fn makeAppExecutionElf(output: []u8) ?[]const u8 {
     put16le(output, 16, 2);
     put16le(output, 18, if (aarch64) 183 else 40);
     put32le(output, 20, 1);
-    const entry: u64 = 0x6001_0000 + code_offset;
+    const entry: u64 = 0x6001_0000 + @as(u64, @intCast(code_offset));
     if (aarch64) {
         put64le(output, 24, entry);
-        put64le(output, 32, header_size);
+        put64le(output, 32, @intCast(header_size));
         put16le(output, 52, 64);
         put16le(output, 54, 56);
         put16le(output, 56, 1);
         put32le(output, 64, 1);
         put32le(output, 68, 5);
-        put64le(output, 72, code_offset);
+        put64le(output, 72, @intCast(code_offset));
         put64le(output, 80, entry);
         put64le(output, 88, entry);
         put64le(output, 96, 16);
@@ -191,13 +192,13 @@ fn makeAppExecutionElf(output: []u8) ?[]const u8 {
         put32le(output, code_offset + 12, 0xd4200000); // brk #0 if exit fails
     } else {
         put32le(output, 24, @intCast(entry));
-        put32le(output, 28, header_size);
+        put32le(output, 28, @intCast(header_size));
         put32le(output, 36, 0x05000000);
         put16le(output, 40, 52);
         put16le(output, 42, 32);
         put16le(output, 44, 1);
         put32le(output, 52, 1);
-        put32le(output, 56, code_offset);
+        put32le(output, 56, @intCast(code_offset));
         put32le(output, 60, @intCast(entry));
         put32le(output, 64, @intCast(entry));
         put32le(output, 68, 16);
