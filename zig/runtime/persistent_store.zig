@@ -110,7 +110,7 @@ pub const Store = struct {
         return output[0..offset];
     }
 
-    fn beginCallback(context: *anyopaque, manifest: *const manifest_mod.Manifest, payload_len: usize) anyerror!void {
+    fn beginCallback(context: *anyopaque, manifest_value: *const manifest_mod.Manifest, payload_len: usize) anyerror!void {
         const self: *Store = @ptrCast(@alignCast(context));
         if (self.stage_fd != null) return error.TransactionBusy;
         if (self.active == null) _ = self.recover() catch return error.Io;
@@ -165,7 +165,7 @@ pub const Store = struct {
             self.io.close_fn(self.io.context, index_fd) catch {};
             return error.Io;
         };
-        if (count != length) {
+        if (written_count != length) {
             self.io.close_fn(self.io.context, index_fd) catch {};
             return error.Io;
         }
@@ -202,10 +202,10 @@ pub const Store = struct {
         var bytes: [max_index_bytes]u8 = undefined;
         var length: usize = 0;
         while (length < bytes.len) {
-            const count = self.io.read_fn(self.io.context, fd, bytes[length..]) catch return error.Io;
-            if (count == 0) break;
-            if (count > bytes.len - length) return error.Corrupt;
-            length += count;
+            const read_count = self.io.read_fn(self.io.context, fd, bytes[length..]) catch return error.Io;
+            if (read_count == 0) break;
+            if (read_count > bytes.len - length) return error.Corrupt;
+            length += read_count;
         }
         if (length == bytes.len) {
             var probe: [1]u8 = undefined;
@@ -381,7 +381,7 @@ pub const Catalog = struct {
         const length = encodeCatalog(&bytes, next_generation, &self.entries) catch return error.Io;
         const next_index: u8 = 1 - self.active_catalog_index;
         const fd = self.io.open_fn(self.io.context, catalog_paths[next_index], O_RDWR_CREATE_TRUNC) catch return error.Io;
-        const count = self.io.write_fn(self.io.context, fd, bytes[0..length]) catch {
+        const written_count = self.io.write_fn(self.io.context, fd, bytes[0..length]) catch {
             self.io.close_fn(self.io.context, fd) catch {};
             return error.Io;
         };
@@ -408,24 +408,24 @@ pub const Catalog = struct {
         const self: *Catalog = @ptrCast(@alignCast(context));
         if (self.transaction_slot != null) return error.TransactionBusy;
         if (!self.recovered) _ = self.recover() catch return error.Io;
-        const slot = self.findOrAllocateSlot(manifest.idSlice()) orelse return error.PackageTooLarge;
-        const backend = self.stores[slot].backend();
-        try backend.begin_fn(backend.context, manifest, payload_len);
+        const slot = self.findOrAllocateSlot(manifest_value.idSlice()) orelse return error.PackageTooLarge;
+        const store_backend = self.stores[slot].backend();
+        try store_backend.begin_fn(store_backend.context, manifest_value, payload_len);
         self.transaction_slot = slot;
     }
 
     fn writeCallback(context: *anyopaque, offset: usize, bytes: []const u8) anyerror!void {
         const self: *Catalog = @ptrCast(@alignCast(context));
         const slot = self.transaction_slot orelse return error.InvalidSequence;
-        const backend = self.stores[slot].backend();
-        try backend.write_fn(backend.context, offset, bytes);
+        const store_backend = self.stores[slot].backend();
+        try store_backend.write_fn(store_backend.context, offset, bytes);
     }
 
     fn commitCallback(context: *anyopaque) anyerror!void {
         const self: *Catalog = @ptrCast(@alignCast(context));
         const slot = self.transaction_slot orelse return error.InvalidSequence;
-        const backend = self.stores[slot].backend();
-        try backend.commit_fn(backend.context);
+        const store_backend = self.stores[slot].backend();
+        try store_backend.commit_fn(store_backend.context);
         const active = self.stores[slot].active orelse return error.Io;
         var entry = CatalogEntry{ .storage_slot = slot };
         const id = active.manifest.idSlice();
@@ -445,8 +445,8 @@ pub const Catalog = struct {
     fn rollbackCallback(context: *anyopaque) anyerror!void {
         const self: *Catalog = @ptrCast(@alignCast(context));
         if (self.transaction_slot) |slot| {
-            const backend = self.stores[slot].backend();
-            try backend.rollback_fn(backend.context);
+            const store_backend = self.stores[slot].backend();
+            try store_backend.rollback_fn(store_backend.context);
         }
         self.transaction_slot = null;
     }
