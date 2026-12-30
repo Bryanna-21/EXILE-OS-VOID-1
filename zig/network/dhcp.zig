@@ -98,7 +98,7 @@ pub fn buildRequest(
     @memcpy(output[bootp + 12 .. bootp + 16], &lease.address);
     @memcpy(output[bootp + 28 .. bootp + 34], &lease.mac);
     @memcpy(output[bootp + bootp_len .. bootp + bootp_len + 4], &cookie);
-    var cursor = bootp + bootp_len + 4;
+    var cursor: usize = bootp + bootp_len + 4;
     output[cursor] = 53;
     output[cursor + 1] = 1;
     output[cursor + 2] = 3; // DHCPREQUEST
@@ -169,7 +169,7 @@ pub fn parseReply(
             54 => {
                 if (length != 4) return error.InvalidPacket;
                 @memcpy(&result.server, option);
-                have_server = result.server != [4]u8{ 0, 0, 0, 0 };
+                have_server = !std.mem.eql(u8, &result.server, &[_]u8{ 0, 0, 0, 0 });
             },
             1 => {
                 if (length != 4) return error.InvalidPacket;
