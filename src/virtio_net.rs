@@ -776,6 +776,30 @@ pub fn dhcp_smoke_test() -> Result<nebula_core::net::DhcpConfiguration, NetError
 
 /// Return the validated lease captured during the boot-time DHCP exchange.
 pub fn configuration() -> Option<nebula_core::net::DhcpConfiguration> {
-    // SAFETY: the lease is initialized once before userspace and then read-only.
+    // SAFETY: the lease is initialized during boot and updated only by the
+    // single-core network syscall while userspace is serialized.
     unsafe { NETWORK_CONFIG }
+}
+
+/// Replace the active DHCP lease after a userspace-validated ACK.
+/// The network service must hold the network WRITE capability.
+pub fn update_configuration(
+    configuration: nebula_core::net::DhcpConfiguration,
+) -> Result<(), NetError> {
+    let current = unsafe { NETWORK_CONFIG }.ok_or(NetError::BadTransport)?;
+    if configuration.mac != current.mac
+        || configuration.address == [0, 0, 0, 0]
+        || configuration.address[0] >= 224
+        || configuration.prefix > 32
+        || configuration.gateway == [0, 0, 0, 0]
+        || configuration.lease_seconds == 0
+        || configuration.server == [0, 0, 0, 0]
+        || configuration.server[0] >= 224
+    {
+        return Err(NetError::BadTransport);
+    }
+    unsafe {
+        NETWORK_CONFIG = Some(configuration);
+    }
+    Ok(())
 }
