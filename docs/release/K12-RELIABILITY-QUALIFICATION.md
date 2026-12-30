@@ -29,7 +29,7 @@ The negotiated VirtIO block flush barrier only confirms that the device accepted
 - Address-space create/map/unmap/destroy pressure with frame and page-table accounting, including target-side ARM/QEMU evidence.
 - Guest-visible repeated process spawn/exit, IPC saturation and service crash/restart workloads through the actual syscall paths.
 - A versioned, tested crash-consistency contract for each supported filesystem. If atomic replacement is required, implement an on-disk transaction/journal design with format-versioning and recovery tests; do not retrofit an incompatible layout silently.
-- Extend FAT32 cut-point sweeps beyond file growth to every metadata, allocation-table, directory, data and flush boundary; rename, unlink, truncate and directory creation currently have representative cut points only. Continue recording safe leaks, duplicate namespace links and visible-data limits rather than implying automatic recovery.
+Extend FAT32 cut-point sweeps to additional workloads, including VFAT long-name multi-sector entries, mirrored-FAT rollback failures, directory expansion, cross-directory regular-file moves, FSInfo updates and flush ordering; the current sweeps cover the tested short-name fixtures and operation paths only. Continue recording safe leaks, duplicate namespace links and visible-data limits rather than implying automatic recovery.
 - Long-duration QEMU soak profiles covering process/address-space churn, frame pressure, IPC saturation, service restart budgets, block/network/device recovery and filesystem capacity.
 - Reproducible performance measurements with commit, architecture, QEMU version, runner, sample count, raw data and explicit acceptance thresholds.
 - Release-image build reproducibility, complete component verification, version/build metadata, checksum publication and documented rollback/recovery procedure.
@@ -56,8 +56,10 @@ The FAT32 host suite now injects permanent write loss across representative mult
 - **Directory creation:** interruption after allocation and directory-cluster initialization, before parent publication; the directory remains absent and the allocated cluster is an orphan.
 - **File growth:** interruption after the new cluster is linked and the first data sector is written; the old file length and prefix remain readable, while the extra allocation remains attached beyond EOF.
 - **File-growth cut-point sweep:** the host test first measures the operation's successful sector-write count, then replays it from clean media with power loss after every possible successful write count, remounting each image. Every interrupted case must retain the original visible length and readable prefix; the no-cut case must expose the complete payload. This sweep is specific to the tested fixture and operation.
-- **Rename:** interruption after destination publication but before source retirement may leave both names pointing to the same file chain.
-- **Unlink and truncate:** interruption after namespace detachment but during FAT release leaves the old allocation leaked rather than exposing a live entry to released storage.
+- **Rename:** the test sweeps every successful sector-write boundary, remounts each result and verifies that at least one valid name still reaches the original file data. A cut after destination publication may leave both names present.
+- **Unlink:** the test sweeps every successful sector-write boundary and verifies that the removed name never reappears after remount. Partial FAT release can leave allocated space unreachable.
+- **Truncate:** the test sweeps every successful sector-write boundary and verifies that the remounted directory entry remains empty. Partial FAT release can leave allocated space unreachable.
+- **Directory creation:** the test sweeps every successful sector-write boundary and verifies that any published directory has valid `.` and `..` entries; an interrupted allocation may remain orphaned.
 - **Flush:** a rejected flush is returned to the caller; successful sector writes followed by a flush error are not treated as durable.
 
 These tests qualify only software-visible sector-write ordering against the in-memory BlockDevice simulator. They do not model torn sectors, volatile controller caches, reordering, real media, or physical power behavior. No journal, repair, or crash-atomicity guarantee is introduced.
