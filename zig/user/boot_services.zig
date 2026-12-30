@@ -557,8 +557,8 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
         _ = supervisor.pollExit(id, backend) catch {};
         if (supervisor.processId(id) != null) continue;
         const state = supervisor.state(id) orelse return false;
-        if (state == .restart_pending) {
-            if (!startNextService(supervisor, backend, id, status)) return false;
+        if (state == .restart_pending or state == .failed) {
+            supervisor.cancelPendingRestart(id) catch return false;
         } else if (state != .stopped) {
             return false;
         }
@@ -572,10 +572,10 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
         if (!sendMessage(pid, 'X', id)) return false;
         var attempts: usize = 0;
         while (!status.stopped[index] and attempts < 2000) : (attempts += 1) {
-            if (!receiveOne(status, true)) {
-                return failQualification("NEBULA-SERVICE: IPC wait failed during runtime crash test\n");
-            }
+            _ = receiveOne(status, false);
+            if (!status.stopped[index]) syscall.sleep(1);
         }
+        if (!status.stopped[index]) return false;
         const exit_status = supervisor.reap(id, backend) catch return false;
         const final_state = supervisor.state(id) orelse return false;
         if (exit_status != 0 or final_state != .stopped) return false;
