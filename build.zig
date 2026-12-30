@@ -94,6 +94,31 @@ pub fn build(b: *std.Build) void {
     input_service_module.addImport("../graphics/window.zig", graphics_window_module);
     input_service_module.addImport("../graphics/surface.zig", graphics_surface_module);
     userspace.root_module.addImport("input_service", input_service_module);
+
+    // Share one manifest module between the registry, lifecycle manager and
+    // kernel process backend; duplicate module roots would create incompatible
+    // Manifest types in the freestanding userspace build.
+    const runtime_manifest_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/manifest.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    const app_registry_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/registry.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    app_registry_module.addImport("manifest.zig", runtime_manifest_module);
+    const runtime_lifecycle_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/lifecycle.zig"),
+        .target = user_target,
+        .optimize = optimize,
+    });
+    runtime_lifecycle_module.addImport("manifest.zig", runtime_manifest_module);
+    userspace.root_module.addImport("runtime_manifest", runtime_manifest_module);
+    userspace.root_module.addImport("app_registry", app_registry_module);
+    userspace.root_module.addImport("runtime_lifecycle", runtime_lifecycle_module);
+
     userspace.entry = .{ .symbol_name = "_start" };
     userspace.setLinkerScript(b.path(if (std.mem.eql(u8, user_arch_name, "aarch64")) "linker-user-a64.ld" else "linker-user-a32.ld"));
     // Embedded init images must stay within the kernel's fixed first-2-MiB boot window.
@@ -101,7 +126,20 @@ pub fn build(b: *std.Build) void {
     userspace.root_module.strip = true;
     b.step("userspace", "Build the freestanding Zig U1 userspace ELF").dependOn(&b.addInstallArtifact(userspace, .{}).step);
 
+    const host_runtime_manifest_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/manifest.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const host_runtime_lifecycle_module = b.createModule(.{
+        .root_source_file = b.path("zig/runtime/lifecycle.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    host_runtime_lifecycle_module.addImport("manifest.zig", host_runtime_manifest_module);
     const user_tests = b.addTest(.{ .root_source_file = b.path("zig/user/tests.zig"), .target = b.graph.host, .optimize = .Debug });
+    user_tests.root_module.addImport("runtime_manifest", host_runtime_manifest_module);
+    user_tests.root_module.addImport("runtime_lifecycle", host_runtime_lifecycle_module);
     const run_user_tests = b.addRunArtifact(user_tests);
     b.step("user-tests", "Run Zig userspace ABI and runtime tests").dependOn(&run_user_tests.step);
     const storage_tests = b.addTest(.{ .root_source_file = b.path("zig/storage/tests.zig"), .target = b.graph.host, .optimize = .Debug });
@@ -127,6 +165,7 @@ pub fn build(b: *std.Build) void {
     const run_network_tests = b.addRunArtifact(network_tests);
     b.step("network-tests", "Run U7 network protocol and service host tests").dependOn(&run_network_tests.step);
     const runtime_tests = b.addTest(.{ .root_source_file = b.path("zig/runtime/tests.zig"), .target = b.graph.host, .optimize = .Debug });
+    runtime_tests.root_module.addImport("manifest.zig", host_runtime_manifest_module);
     const run_runtime_tests = b.addRunArtifact(runtime_tests);
     b.step("runtime-tests", "Run U8 application metadata, package and lifecycle tests").dependOn(&run_runtime_tests.step);
     const app_tests = b.addTest(.{ .root_source_file = b.path("zig/apps_tests.zig"), .target = b.graph.host, .optimize = .Debug });
