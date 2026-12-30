@@ -38,3 +38,14 @@ The negotiated VirtIO block flush barrier only confirms that the device accepted
 ## Qualification rules
 
 A cancelled, skipped, pending, stale or incomplete workflow is not a pass. Every claim must be tied to the exact tested branch head. A QEMU result applies only to the documented QEMU virt profile; it is not evidence of physical phone support.
+
+## Process, memory, IPC and service stress increment
+
+The integrated stress branch adds deterministic host and guest coverage without changing the ABI or claiming SMP safety:
+
+- The IPC ring-buffer test performs 4,096 full-capacity enqueue/dequeue batches (16,384 messages), checks FIFO order and sender identity, verifies full-queue rejection, and confirms empty state after each batch.
+- The frame-pool test performs 512 shared-lease lifecycles, checks that a shared frame remains allocated until the final owner releases it, rejects stale lease tokens, and verifies the free-frame count returns to its exact baseline after every cycle.
+- The Zig service-manager test consumes a 64-retry failure budget, checks each retry count, and verifies the service enters the terminal failed state rather than retrying indefinitely.
+- The AArch64 and ARMv7-A guest self-test increases parent/child IPC process churn from 16 to 64 complete spawn, exchange, wait and reap lifecycles, with the free-frame count required to return to baseline.
+
+These are bounded regression workloads, not a substitute for an extended multi-hour soak or physical-board qualification. Existing single-core/IRQ-masked synchronization constraints remain unchanged. The QEMU run must pass on both architectures at the exact tested commit before this increment is considered qualified.

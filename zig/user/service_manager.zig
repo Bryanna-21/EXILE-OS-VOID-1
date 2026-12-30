@@ -241,3 +241,25 @@ test "always restart policy applies only within its configured limit" {
     try manager.markStopped(service);
     try testing.expectEqual(State.stopped, manager.getState(service).?);
 }
+
+test "repeated service failures consume exactly the configured restart budget" {
+    const testing = std.testing;
+    var manager = Manager{};
+    const service = try manager.register("stress-worker", &.{}, .on_failure, 64);
+
+    var retry: u8 = 0;
+    while (retry < 64) : (retry += 1) {
+        try manager.beginStart(service);
+        try manager.markRunning(service);
+        try manager.markFailed(service);
+        try testing.expectEqual(State.restart_pending, manager.getState(service).?);
+        try testing.expectEqual(@as(?u8, retry + 1), manager.getRestartCount(service));
+    }
+
+    try manager.beginStart(service);
+    try manager.markRunning(service);
+    try manager.markFailed(service);
+    try testing.expectEqual(State.failed, manager.getState(service).?);
+    try testing.expectEqual(@as(?u8, 64), manager.getRestartCount(service));
+    try testing.expectEqual(@as(?Id, null), manager.nextReady());
+}
