@@ -141,6 +141,8 @@ if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-UI: persistent VirtIO-GPU scanout PASS" "$log"
   if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: file syscalls PASS" "$log"
+    grep -q "NEBULA-INIT: app execution fixture ready PASS" "$log"
+    grep -q "NEBULA-APP: file-backed executable launch PASS" "$log"
     if [[ "${PERSISTENCE_TEST:-0}" == "1" ]]; then
       grep -q "NEBULA-INIT: file persistence PASS" "$log"
     fi
