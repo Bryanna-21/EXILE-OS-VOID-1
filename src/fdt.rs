@@ -417,8 +417,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     return Err(FdtError::BadNesting);
                 }
                 if depth > 1 {
-                    node_addr_cells[depth - 1] = node_addr_cells[depth - 2];
-                    node_size_cells[depth - 1] = node_size_cells[depth - 2];
+                    // Device Tree cell-count properties are node-local, not inherited.
+                    node_addr_cells[depth - 1] = 2;
+                    node_size_cells[depth - 1] = 1;
                 }
                 node_ranges_len[depth - 1] = 0;
                 node_ranges_present[depth - 1] = false;
@@ -509,9 +510,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             // Empty ranges is the Device Tree identity mapping.
                             soc_ranges_identity = true;
                         } else {
-                            let tuple_bytes = (addr_cells as usize
-                                + root_addr_cells as usize
-                                + size_cells as usize)
+                            let tuple_bytes = (node_addr_cells[1] as usize
+                                + node_addr_cells[0] as usize
+                                + node_size_cells[1] as usize)
                                 .checked_mul(4)
                                 .ok_or(FdtError::BadMemoryReg)?;
                             if tuple_bytes == 0 || !soc_ranges_len.is_multiple_of(tuple_bytes) {
@@ -523,13 +524,17 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                     return Err(FdtError::TooManyRegions);
                                 }
                                 let (child_base, child_used) =
-                                    cells(tuple, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                                    cells(tuple, node_addr_cells[1])
+                                        .ok_or(FdtError::BadMemoryReg)?;
                                 let (parent_base, parent_used) =
-                                    cells(&tuple[child_used..], root_addr_cells)
+                                    cells(&tuple[child_used..], node_addr_cells[0])
                                         .ok_or(FdtError::BadMemoryReg)?;
                                 let (range_size, size_used) =
-                                    cells(&tuple[child_used + parent_used..], size_cells)
-                                        .ok_or(FdtError::BadMemoryReg)?;
+                                    cells(
+                                        &tuple[child_used + parent_used..],
+                                        node_size_cells[1],
+                                    )
+                                    .ok_or(FdtError::BadMemoryReg)?;
                                 if child_used + parent_used + size_used != tuple.len()
                                     || range_size == 0
                                     || child_base.checked_add(range_size).is_none()
