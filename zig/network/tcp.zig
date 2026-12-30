@@ -312,7 +312,10 @@ test "TCP connection performs bounded handshake and ordered stream delivery" {
     var connection = Connection{};
     const local = [4]u8{ 192, 0, 2, 10 };
     const remote = [4]u8{ 192, 0, 2, 20 };
-    try t.expectEqual(Action.send_syn, try connection.activeOpen(local, remote, 40000, 443, 100, 0));
+    try t.expectEqual(
+        Action.send_syn,
+        try connection.activeOpen(local, remote, 40000, 443, 100, 0),
+    );
     const syn_ack = Segment{
         .source_port = 443,
         .destination_port = 40000,
@@ -357,7 +360,10 @@ test "TCP close handshake and time-wait expiry are bounded" {
         .source_port = 80, .destination_port = 41000, .sequence = 51,
         .acknowledgement = 12, .flags = flag_fin | flag_ack, .window = 1024, .payload = "",
     };
-    try t.expectEqual(Action.acknowledge_peer_close, try connection.onSegment(remote, local, peer_fin, 2));
+    try t.expectEqual(
+        Action.acknowledge_peer_close,
+        try connection.onSegment(remote, local, peer_fin, 2),
+    );
     try t.expectEqual(State.time_wait, connection.state);
     try t.expectEqual(Action.none, connection.onTimeout(21));
     try t.expectEqual(Action.closed, connection.onTimeout(22));
