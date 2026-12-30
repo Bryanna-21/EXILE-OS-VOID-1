@@ -550,8 +550,7 @@ pub export fn systemUiServiceEntry(_: usize) noreturn {
 }
 
 fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) bool {
-    // A faulted worker is restarted before shutdown so the graph is always
-    // quiesced through its normal stop handshake rather than abandoned.
+    // Cancel pending retries; stop and reap every worker that still has a process.
     for (service_manifest.services) |descriptor| {
         const id: supervisor_mod.Id = @intFromEnum(descriptor.id);
         _ = supervisor.pollExit(id, backend) catch {};
