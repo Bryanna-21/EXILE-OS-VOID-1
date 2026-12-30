@@ -444,8 +444,8 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             if tuple_bytes == 0 || !raw_len.is_multiple_of(tuple_bytes) {
                                 return Err(FdtError::BadMemoryReg);
                             }
-                            for tuple in node_ranges_raw[parent_index][..raw_len]
-                                .chunks_exact(tuple_bytes)
+                            for tuple in
+                                node_ranges_raw[parent_index][..raw_len].chunks_exact(tuple_bytes)
                             {
                                 if bus_ranges_count[parent_index] == 8 {
                                     return Err(FdtError::TooManyRegions);
@@ -455,11 +455,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 let (parent_base, parent_used) =
                                     cells(&tuple[child_used..], parent_cells)
                                         .ok_or(FdtError::BadMemoryReg)?;
-                                let (range_size, size_used) = cells(
-                                    &tuple[child_used + parent_used..],
-                                    range_size_cells,
-                                )
-                                .ok_or(FdtError::BadMemoryReg)?;
+                                let (range_size, size_used) =
+                                    cells(&tuple[child_used + parent_used..], range_size_cells)
+                                        .ok_or(FdtError::BadMemoryReg)?;
                                 if child_used + parent_used + size_used != tuple.len()
                                     || range_size == 0
                                     || child_base.checked_add(range_size).is_none()
@@ -597,8 +595,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         let reg = &device.reg[..device.reg_len];
                         let reg_addr_cells = node_addr_cells[depth - 2];
                         let reg_size_cells = node_size_cells[depth - 2];
-                        let expected =
-                            (reg_addr_cells as usize + reg_size_cells as usize) * 4;
+                        let expected = (reg_addr_cells as usize + reg_size_cells as usize) * 4;
                         if expected == 0 || reg.len() != expected {
                             return Err(FdtError::BadMemoryReg);
                         }
@@ -787,8 +784,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 if data.len() > node_ranges_raw[depth - 1].len() {
                                     return Err(FdtError::TooManyRegions);
                                 }
-                                node_ranges_raw[depth - 1][..data.len()]
-                                    .copy_from_slice(data);
+                                node_ranges_raw[depth - 1][..data.len()].copy_from_slice(data);
                                 node_ranges_len[depth - 1] = data.len();
                                 node_ranges_present[depth - 1] = true;
                             }
