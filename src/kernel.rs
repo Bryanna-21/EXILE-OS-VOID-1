@@ -3467,8 +3467,16 @@ fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
     }
     // SAFETY: the busy guard prevents another exec syscall from modifying the
     // staging bytes until the validated ELF has been copied into owned frames.
-    let image = unsafe { &EXEC_IMAGE_BUFFER[..image_len] };
-    let child_slot = spawn_user_elf_detailed(image, 5).ok()?;
+    let load_result = {
+        let image = unsafe { &EXEC_IMAGE_BUFFER[..image_len] };
+        spawn_user_elf_detailed(image, 5)
+    };
+    // Do not retain executable bytes in the shared kernel staging buffer after
+    // the process owns its private mapped image.
+    unsafe {
+        EXEC_IMAGE_BUFFER[..image_len].fill(0);
+    }
+    let child_slot = load_result.ok()?;
     Some(process_id(child_slot))
 }
 
