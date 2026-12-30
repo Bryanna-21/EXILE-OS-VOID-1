@@ -1,3 +1,4 @@
+const std = @import("std");
 const abi = @import("abi.zig");
 const builtin = @import("builtin");
 const syscall = @import("syscall.zig");
