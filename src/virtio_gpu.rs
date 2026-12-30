@@ -379,8 +379,8 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
         }
         for _ in 0..POLL_LIMIT {
             nebula_core::dma_cache::sync_for_cpu(
-                queue as usize,
-                core::mem::size_of::<LegacyQueue>(),
+                addr_of!((*queue).used) as usize,
+                core::mem::size_of::<UsedRing>(),
                 DmaDirection::Bidirectional,
             )
             .map_err(|_| GpuError::DmaViolation)?;
