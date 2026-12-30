@@ -384,6 +384,17 @@ struct L2([u32; 256]);
 static mut L1S: [L1; MAX_THREADS] = [L1([0; 4096]); MAX_THREADS];
 static mut L2S: [L2; MAX_THREADS] = [L2([0; 256]); MAX_THREADS];
 
+const MAX_HIGH_MMIO_L2: usize = 64;
+const MAX_HIGH_MMIO_PAGES: usize = 4096;
+const HIGH_MMIO_FIRST_GB: u64 = RAM_BASE + (2 << 30);
+#[repr(C, align(1024))]
+#[derive(Clone, Copy)]
+struct HighMmioL2([u32; 256]);
+const EMPTY_HIGH_MMIO_L2: HighMmioL2 = HighMmioL2([0; 256]);
+static mut HIGH_MMIO_L2: [HighMmioL2; MAX_HIGH_MMIO_L2] =
+    [EMPTY_HIGH_MMIO_L2; MAX_HIGH_MMIO_L2];
+static mut HIGH_MMIO_L2_SECTIONS: [u16; MAX_HIGH_MMIO_L2] = [u16::MAX; MAX_HIGH_MMIO_L2];
+
 unsafe extern "C" {
     static __text_start: u8;
     static __text_end: u8;
@@ -640,7 +651,79 @@ pub fn install_granular_ram_mappings(
     Ok((tables, pages))
 }
 
-pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, &'static str> {
+fn install_high_mmio(
+    roots: &mut [L1; MAX_THREADS],
+    regions: &[(u64, u64)],
+) -> Result<(), &'static str> {
+    let tables = unsafe { &mut *(&raw mut HIGH_MMIO_L2) };
+    let sections = unsafe { &mut *(&raw mut HIGH_MMIO_L2_SECTIONS) };
+    let mut used = 0usize;
+    let mut mapped_pages = 0usize;
+    for &(base, size) in regions {
+        let end = base.checked_add(size).ok_or("MMIO range overflow")?;
+        if size == 0 {
+            return Err("empty MMIO range");
+        }
+        if end <= RAM_BASE {
+            continue;
+        }
+        if base < HIGH_MMIO_FIRST_GB || end > (1u64 << 32) {
+            return Err("ARMv7-A high MMIO must be wholly inside the unmapped 3-4 GiB window");
+        }
+        let mut page = base & !(PAGE - 1);
+        let end_page = end
+            .checked_add(PAGE - 1)
+            .ok_or("MMIO page alignment overflow")?
+            & !(PAGE - 1);
+        if end_page > (1u64 << 32) || end_page <= page {
+            return Err("MMIO page range exceeds ARMv7-A address width");
+        }
+        while page < end_page {
+            mapped_pages += 1;
+            if mapped_pages > MAX_HIGH_MMIO_PAGES {
+                return Err("ARMv7-A high MMIO page capacity exceeded");
+            }
+            let section = (page >> 20) as usize;
+            if section < 3072 || section >= 4096 {
+                return Err("ARMv7-A high MMIO section index is invalid");
+            }
+            let slot = match sections[..used].iter().position(|&v| v == section as u16) {
+                Some(index) => index,
+                None => {
+                    if used == MAX_HIGH_MMIO_L2 {
+                        return Err("ARMv7-A high MMIO coarse-table capacity exceeded");
+                    }
+                    if roots[0].0[section] != 0 {
+                        return Err("ARMv7-A high MMIO conflicts with an existing section");
+                    }
+                    let index = used;
+                    sections[index] = section as u16;
+                    used += 1;
+                    for root in roots.iter_mut() {
+                        if root.0[section] != 0 {
+                            return Err("ARMv7-A high MMIO root differs across address spaces");
+                        }
+                        root.0[section] = pt32::table(tables[index].0.as_ptr() as usize as u32);
+                    }
+                    index
+                }
+            };
+            let page_index = ((page >> 12) & 0xff) as usize;
+            if tables[slot].0[page_index] != 0 {
+                return Err("overlapping ARMv7-A high MMIO page mappings");
+            }
+            tables[slot].0[page_index] = pt32::small_page(page as u32, Kind::Device);
+            page = page.checked_add(PAGE).ok_or("MMIO page iteration overflow")?;
+        }
+    }
+    Ok(())
+}
+
+pub fn mmu_enable(
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    mmio: &[(u64, u64)],
+) -> Result<u64, &'static str> {
     if banks.is_empty() {
         return Err("no usable RAM banks");
     }
@@ -703,6 +786,7 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                 *entry = pt32::small_page(pa as u32, kind);
             }
         }
+        install_high_mmio(l1s, mmio)?;
         asm!(
             "dsb",
             "mcr p15, 0, {zero}, c2, c0, 2",
