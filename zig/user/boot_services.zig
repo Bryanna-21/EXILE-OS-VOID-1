@@ -1,4 +1,5 @@
 const abi = @import("abi.zig");
+const builtin = @import("builtin");
 const syscall = @import("syscall.zig");
 const supervisor_mod = @import("supervisor.zig");
 const backend_mod = @import("kernel_backend.zig");
@@ -250,12 +251,15 @@ fn runtimeRegistrySelfTest() bool {
 /// present. Blank-media kernel qualification skips this optional app fixture;
 /// filesystem acceptance profiles create it before the resident services start.
 fn appExecutionSelfTest() ?bool {
-    const fd = syscall.open("/k9app.elf", abi.O_RDONLY) catch return null;
+    const executable_path = if (builtin.cpu.arch == .aarch64) "/k9app-a64.elf" else "/k9app-a32.elf";
+    const fd = syscall.open(executable_path, abi.O_RDONLY) catch return null;
     syscall.close(fd) catch return false;
 
-    const manifest = runtime_manifest.parse(
-        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app.elf\npermissions=none\n",
-    ) catch return false;
+    const manifest_source = if (builtin.cpu.arch == .aarch64)
+        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a64.elf\npermissions=none\n"
+    else
+        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a32.elf\npermissions=none\n";
+    const manifest = runtime_manifest.parse(manifest_source) catch return false;
     var manager = app_lifecycle.Manager{};
     manager.attachBackend(backend_mod.applicationBackend());
     const app_id = manager.register(manifest) catch return false;
