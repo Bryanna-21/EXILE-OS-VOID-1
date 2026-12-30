@@ -39,6 +39,9 @@ use nebula_core::uaccess;
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
 const MAX_USER_IMAGE_PAGES: usize = 256;
+const MAX_EXEC_IMAGE_BYTES: usize = MAX_USER_IMAGE_PAGES * PAGE as usize;
+static EXEC_IMAGE_BUSY: AtomicBool = AtomicBool::new(false);
+static mut EXEC_IMAGE_BUFFER: [u8; MAX_EXEC_IMAGE_BYTES] = [0; MAX_EXEC_IMAGE_BYTES];
 const MAX_USER_MAPPING_RANGE_PAGES: usize = 512;
 const USER_VA_MIN: u64 = 0x0000_1000;
 const USER_VA_MAX: u64 = 0xe000_0000;
@@ -80,6 +83,7 @@ pub const SYS_CAP_DUPLICATE: u64 = 33;
 pub const SYS_TERMINATE_CHILD: u64 = 34;
 pub const SYS_WAIT_NONBLOCK: u64 = 35;
 pub const SYS_RECV_NONBLOCK: u64 = 36;
+pub const SYS_EXEC_FILE: u64 = 37;
 
 const DEVICE_CLASS_BLOCK: u64 = 1;
 const DEVICE_CLASS_NETWORK: u64 = 2;
@@ -3391,6 +3395,68 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<usi
     })
 }
 
+/// Load an executable from the caller's mounted VFS and create a direct child.
+/// The single shared staging buffer is guarded across preemption; no userspace
+/// pointer or device DMA address is ever passed to the ELF loader.
+fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
+    if !process_has_block_right(slot, RIGHT_READ) {
+        return None;
+    }
+    if EXEC_IMAGE_BUSY
+        .compare_exchange(false, true, SeqCst, SeqCst)
+        .is_err()
+    {
+        return None;
+    }
+    struct BusyGuard;
+    impl Drop for BusyGuard {
+        fn drop(&mut self) {
+            EXEC_IMAGE_BUSY.store(false, SeqCst);
+        }
+    }
+    let _busy_guard = BusyGuard;
+
+    let fd = with_nebula_vfs(|filesystem| filesystem.open(slot, path, 0))??;
+    let mut image_len = 0usize;
+    let mut failed = false;
+    loop {
+        let mut chunk = [0u8; nebula_core::fs::MAX_FILE_BYTES];
+        let read = with_nebula_vfs(|filesystem| filesystem.read(slot, fd, &mut chunk));
+        match read {
+            Some(Ok(0)) => break,
+            Some(Ok(count)) if count <= chunk.len() => {
+                let Some(end) = image_len.checked_add(count) else {
+                    failed = true;
+                    break;
+                };
+                if end > MAX_EXEC_IMAGE_BYTES {
+                    failed = true;
+                    break;
+                }
+                // SAFETY: EXEC_IMAGE_BUSY grants exclusive ownership of this
+                // bounded kernel buffer until BusyGuard drops.
+                unsafe {
+                    EXEC_IMAGE_BUFFER[image_len..end].copy_from_slice(&chunk[..count]);
+                }
+                image_len = end;
+            }
+            _ => {
+                failed = true;
+                break;
+            }
+        }
+    }
+    let close = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
+    if failed || !matches!(close, Some(Ok(()))) || image_len == 0 {
+        return None;
+    }
+    // SAFETY: the busy guard prevents another exec syscall from modifying the
+    // staging bytes until the validated ELF has been copied into owned frames.
+    let image = unsafe { &EXEC_IMAGE_BUFFER[..image_len] };
+    let child_slot = spawn_user_elf_detailed(image, 5).ok()?;
+    Some(process_id(child_slot))
+}
+
 /// Start a kernel-resident EL0/PL0 test task. Production userspace children must use
 /// `spawn_embedded_entry`, which maps the embedded ELF into the new address space.
 pub fn spawn_user(entry: usize, arg: usize, prio: u8) -> Option<usize> {
@@ -4083,6 +4149,24 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             }
             _ => fr.set_ret(ERR),
         }
+        return f;
+    }
+    if n == SYS_EXEC_FILE {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let mut path_bytes = [0u8; nebula_core::fs::vfs::MAX_PATH];
+        let Some(path_len) = copy_user_path(slot, a0, &mut path_bytes) else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        let Ok(path) = core::str::from_utf8(&path_bytes[..path_len]) else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        fr.set_ret(spawn_user_file(slot, path).unwrap_or(ERR));
         return f;
     }
     if n == SYS_TERMINATE_CHILD {
