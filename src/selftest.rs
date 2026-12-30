@@ -541,7 +541,12 @@ pub extern "C" fn supervisor(_: usize) {
             if space_live || stack != 0 || pending {
                 kprintln!(
                     "init frame residue: slot={} space={} stack={:#x} pid={:#x} parent={:#x} pending={}",
-                    slot, space_live, stack, pid, parent, pending,
+                    slot,
+                    space_live,
+                    stack,
+                    pid,
+                    parent,
+                    pending,
                 );
             }
         }
