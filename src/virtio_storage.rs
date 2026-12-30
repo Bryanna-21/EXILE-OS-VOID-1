@@ -49,9 +49,9 @@ impl BlockDevice for VirtioBlockDevice {
         crate::kernel::locked(|| crate::virtio_blk::write_sector(sector, input)).map_err(map_error)
     }
 
-    // The current legacy transport does not negotiate VIRTIO_BLK_F_FLUSH.
-    // Do not report a durability barrier that the hardware path cannot provide.
+    // A successful return means the device explicitly advertised and completed
+    // VIRTIO_BLK_T_FLUSH. Unsupported devices remain explicitly non-durable.
     fn flush(&mut self) -> Result<()> {
-        Err(KernelError::Unsupported)
+        crate::kernel::locked(crate::virtio_blk::flush).map_err(map_error)
     }
 }
