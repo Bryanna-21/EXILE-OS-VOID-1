@@ -687,9 +687,11 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     if pname == b"#address-cells" {
                         addr_cells = one_cell(data).ok_or(FdtError::Truncated)?;
                         root_addr_cells = addr_cells;
+                        node_addr_cells[0] = addr_cells;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                         root_size_cells = size_cells;
+                        node_size_cells[0] = size_cells;
                     } else if pname == b"interrupt-parent" {
                         default_interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
                     }
