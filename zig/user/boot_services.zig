@@ -32,6 +32,7 @@ var network_received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
 
 const Status = struct {
     ready: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
+    waiting_to_start: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
     stopped: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
     heartbeats: [service_manifest.services.len]u32 = [_]u32{0} ** service_manifest.services.len,
     last_heartbeat: [service_manifest.services.len]u64 = [_]u64{0} ** service_manifest.services.len,
@@ -63,6 +64,9 @@ fn sendParent(command: u8, id: u8) bool {
 fn receiveStart(id: u8) bool {
     var attempts: usize = 0;
     while (attempts < 2000) : (attempts += 1) {
+        // Re-advertise the receive endpoint until the supervisor acknowledges
+        // it. This supports rendezvous-style IPC as well as queued IPC.
+        if (attempts % 8 == 0) _ = sendParent('W', id);
         var message = abi.IpcMessage{
             .len = 0,
             .bytes = [_]u8{0} ** 64,
@@ -76,8 +80,6 @@ fn receiveStart(id: u8) bool {
                 if (message.bytes[0] == 'S') return true;
             }
         }
-        // The parent may not have run yet on ARMv7-A. Yield until its start
-        // message is queued instead of treating an empty IPC queue as failure.
         syscall.sleep(1);
     }
     return false;
@@ -90,6 +92,7 @@ fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
     if (raw_id >= service_manifest.services.len) return;
     const id: usize = raw_id;
     switch (command) {
+        'W' => status.waiting_to_start[id] = true,
         'R' => {
             status.ready[id] = true;
             status.last_heartbeat[id] = syscall.ticks();
@@ -128,6 +131,22 @@ fn receiveOne(status: *Status, blocking: bool) bool {
     if (length > message.bytes.len or message.len != @as(u32, @intCast(length))) return false;
     recordMessage(status, &message);
     return true;
+}
+
+fn waitForStartWaiter(
+    id: supervisor_mod.Id,
+    supervisor: *supervisor_mod.Supervisor,
+    backend: supervisor_mod.Backend,
+    status: *Status,
+) bool {
+    var attempts: usize = 0;
+    while (!status.waiting_to_start[id] and attempts < 2000) : (attempts += 1) {
+        _ = receiveOne(status, false);
+        const exited = supervisor.pollExit(id, backend) catch return false;
+        if (exited != null or (supervisor.state(id) orelse .failed) != .running) return false;
+        syscall.sleep(1);
+    }
+    return status.waiting_to_start[id];
 }
 
 fn waitForReady(
@@ -220,7 +239,12 @@ fn startNextService(
         return false;
     }
     status.ready[id] = false;
+    status.waiting_to_start[id] = false;
     status.last_heartbeat[id] = syscall.ticks();
+    if (!waitForStartWaiter(id, supervisor, backend, status)) {
+        _ = syscall.write("NEBULA-SERVICE: worker receive handshake failed\n") catch {};
+        return false;
+    }
     if (!sendMessage(pid, 'S', id)) {
         _ = syscall.write("NEBULA-SERVICE: worker start message failed\n") catch {};
         return false;
