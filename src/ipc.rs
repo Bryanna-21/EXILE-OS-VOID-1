@@ -143,10 +143,15 @@ mod tests {
             for offset in 0..QUEUE_CAPACITY {
                 let value = batch * QUEUE_CAPACITY as u32 + offset as u32;
                 let payload = value.to_le_bytes();
-                queue.enqueue(Message::new((value % 7) as u64 + 1, &payload).unwrap()).unwrap();
+                queue
+                    .enqueue(Message::new((value % 7) as u64 + 1, &payload).unwrap())
+                    .unwrap();
             }
             assert!(queue.is_full());
-            assert_eq!(queue.enqueue(Message::new(99, &[0xEE]).unwrap()), Err(QueueError::Full));
+            assert_eq!(
+                queue.enqueue(Message::new(99, &[0xEE]).unwrap()),
+                Err(QueueError::Full)
+            );
             for offset in 0..QUEUE_CAPACITY {
                 let value = batch * QUEUE_CAPACITY as u32 + offset as u32;
                 let message = queue.dequeue().unwrap();
