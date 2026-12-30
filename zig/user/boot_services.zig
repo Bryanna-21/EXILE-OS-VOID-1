@@ -61,17 +61,26 @@ fn sendParent(command: u8, id: u8) bool {
 }
 
 fn receiveStart(id: u8) bool {
-    var message = abi.IpcMessage{
-        .len = 0,
-        .bytes = [_]u8{0} ** 64,
-    };
-    const length = (syscall.receive(&message) catch return false) orelse return false;
-    if (length != 2 or message.len != 2 or message.bytes[1] != id) return false;
-    if (message.bytes[0] == 'X') {
-        _ = sendParent('T', id);
-        syscall.exit(0);
+    var attempts: usize = 0;
+    while (attempts < 2000) : (attempts += 1) {
+        var message = abi.IpcMessage{
+            .len = 0,
+            .bytes = [_]u8{0} ** 64,
+        };
+        if (syscall.receiveNonblocking(&message) catch null) |length| {
+            if (length == 2 and message.len == 2 and message.bytes[1] == id) {
+                if (message.bytes[0] == 'X') {
+                    _ = sendParent('T', id);
+                    syscall.exit(0);
+                }
+                if (message.bytes[0] == 'S') return true;
+            }
+        }
+        // The parent may not have run yet on ARMv7-A. Yield until its start
+        // message is queued instead of treating an empty IPC queue as failure.
+        syscall.sleep(1);
     }
-    return message.bytes[0] == 'S';
+    return false;
 }
 
 fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
