@@ -391,8 +391,7 @@ const HIGH_MMIO_FIRST_GB: u64 = RAM_BASE + (2 << 30);
 #[derive(Clone, Copy)]
 struct HighMmioL2([u32; 256]);
 const EMPTY_HIGH_MMIO_L2: HighMmioL2 = HighMmioL2([0; 256]);
-static mut HIGH_MMIO_L2: [HighMmioL2; MAX_HIGH_MMIO_L2] =
-    [EMPTY_HIGH_MMIO_L2; MAX_HIGH_MMIO_L2];
+static mut HIGH_MMIO_L2: [HighMmioL2; MAX_HIGH_MMIO_L2] = [EMPTY_HIGH_MMIO_L2; MAX_HIGH_MMIO_L2];
 static mut HIGH_MMIO_L2_SECTIONS: [u16; MAX_HIGH_MMIO_L2] = [u16::MAX; MAX_HIGH_MMIO_L2];
 
 unsafe extern "C" {
@@ -685,9 +684,7 @@ fn install_high_mmio(
             if mapped_pages > MAX_HIGH_MMIO_PAGES {
                 return Err("ARMv7-A high MMIO page capacity exceeded");
             }
-            if range_overlaps32(banks, page, PAGE)
-                || range_overlaps32(reserved, page, PAGE)
-            {
+            if range_overlaps32(banks, page, PAGE) || range_overlaps32(reserved, page, PAGE) {
                 return Err("page-rounded ARMv7-A high MMIO overlaps RAM or reserved memory");
             }
             let section = (page >> 20) as usize;
@@ -720,7 +717,9 @@ fn install_high_mmio(
                 return Err("overlapping ARMv7-A high MMIO page mappings");
             }
             tables[slot].0[page_index] = pt32::small_page(page as u32, Kind::Device);
-            page = page.checked_add(PAGE).ok_or("MMIO page iteration overflow")?;
+            page = page
+                .checked_add(PAGE)
+                .ok_or("MMIO page iteration overflow")?;
         }
     }
     Ok(())
