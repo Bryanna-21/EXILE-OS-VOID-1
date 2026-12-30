@@ -267,10 +267,7 @@ mod tests {
 
     #[test]
     fn dma_directions_select_safe_cache_operations() {
-        assert_eq!(
-            device_operation(DmaDirection::ToDevice),
-            Operation::Clean
-        );
+        assert_eq!(device_operation(DmaDirection::ToDevice), Operation::Clean);
         assert_eq!(
             device_operation(DmaDirection::FromDevice),
             Operation::CleanInvalidate
