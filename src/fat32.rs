@@ -5275,8 +5275,8 @@ mod tests {
 
     #[test]
     fn vfat_cross_directory_move_survives_every_sector_write_cut_point() {
-        const SOURCE: &str = "/Annual financial report.txt";
-        const DESTINATION: &str = "/Archive/Relocated financial report.txt";
+        const SOURCE: &str = "/Yearly report.txt";
+        const DESTINATION: &str = "/Archive/Archived report.txt";
         const PAYLOAD: &[u8] = b"vfat move recovery payload";
 
         let prepare = |fs: &mut Fat32<MemDisk>| {
@@ -5352,5 +5352,4 @@ mod tests {
             }
         }
     }
-
 }
