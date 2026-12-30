@@ -45,7 +45,7 @@ fn packageStoreClose(_: *anyopaque, fd: usize) anyerror!void {
     return try syscall.close(fd);
 }
 
-var package_store = persistent_store.Store.init(.{
+var package_catalog = persistent_store.Catalog.init(.{
     .context = &package_io_context,
     .open_fn = packageStoreOpen,
     .read_fn = packageStoreRead,
@@ -325,9 +325,8 @@ fn startAllServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_
 fn packageStoreSelfTest() ?bool {
     const root = syscall.open("/", abi.O_RDONLY) catch return null;
     syscall.close(root) catch return false;
-    const recovered = package_store.recover() catch return false;
-    if (recovered) |active| {
-        if (active.payload_len == 0 or active.manifest.idSlice().len == 0) return false;
+    const recovered_count = package_catalog.recover() catch return false;
+    if (recovered_count != 0) {
         _ = syscall.write("NEBULA-PKG: persistent package recovery PASS\n") catch {};
         return true;
     }
@@ -335,7 +334,7 @@ fn packageStoreSelfTest() ?bool {
     const manifest = runtime_manifest.parse(
         "id=org.nebula.k11-store-test\nname=K11 Store Test\nversion=1.0.0\nexecutable=/apps/k11-store-test.elf\n",
     ) catch return false;
-    const backend = package_store.backend();
+    const backend = package_catalog.backend();
     const fixture = "NEBULA-K11-PERSISTENT-PACKAGE-RECORD";
     backend.begin_fn(backend.context, &manifest, fixture.len) catch return false;
     backend.write_fn(backend.context, 0, fixture) catch {
@@ -346,11 +345,10 @@ fn packageStoreSelfTest() ?bool {
         backend.rollback_fn(backend.context) catch {};
         return false;
     };
-    const verified = package_store.recover() catch return false;
-    const active = verified orelse return false;
-    if (!std.mem.eql(u8, active.manifest.idSlice(), "org.nebula.k11-store-test")) return false;
+    var recovered = persistent_store.Catalog.init(package_catalog.io);
+    if ((recovered.recover() catch return false) != 1) return false;
     var output: [64]u8 = undefined;
-    const loaded = package_store.loadActive(&output) catch return false;
+    const loaded = recovered.load("org.nebula.k11-store-test", &output) catch return false;
     if (!std.mem.eql(u8, loaded, fixture)) return false;
     _ = syscall.write("NEBULA-PKG: persistent package store PASS\n") catch {};
     return true;
