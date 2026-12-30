@@ -11,6 +11,8 @@
 
 use crate::dma::DmaDirection;
 
+const MAX_SUPPORTED_CACHE_LINE: usize = 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DmaCacheError {
     AddressOverflow,
@@ -25,7 +27,10 @@ fn aligned_span(
     if length == 0 {
         return Ok(None);
     }
-    if !line_size.is_power_of_two() || line_size < core::mem::size_of::<u32>() {
+    if !line_size.is_power_of_two()
+        || line_size < core::mem::size_of::<u32>()
+        || line_size > MAX_SUPPORTED_CACHE_LINE
+    {
         return Err(DmaCacheError::InvalidCacheLineSize);
     }
     let end = address
@@ -252,6 +257,10 @@ mod tests {
         );
         assert_eq!(
             aligned_span(0x1000, 8, 48),
+            Err(DmaCacheError::InvalidCacheLineSize)
+        );
+        assert_eq!(
+            aligned_span(0x1000, 8, 8192),
             Err(DmaCacheError::InvalidCacheLineSize)
         );
     }
