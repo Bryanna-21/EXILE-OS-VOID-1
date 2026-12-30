@@ -1,0 +1,54 @@
+# Real-hardware readiness audit
+
+**Status: QEMU-qualified foundation; not yet qualified for a physical phone or development board.**
+
+This audit separates defects that can be fixed without selecting a board from work that requires a real SoC, bootloader and device tree. A passing `qemu-system-aarch64` or `qemu-system-arm` run is not evidence that a phone's peripherals or firmware handoff are supported.
+
+## Fixed in this change: DMA cache coherency
+
+The kernel enables data caches and maps ordinary RAM as write-back cacheable memory. The VirtIO block, network, GPU and input drivers previously relied on Rust memory fences around DMA queue publication and completion polling. A fence orders CPU memory accesses; it does not clean or invalidate cache lines for a non-coherent DMA master.
+
+The kernel now provides `nebula_core::dma_cache` for both AArch64 and ARMv7-A:
+
+- Reads the data-cache line size from the architecture cache feature register.
+- Cleans CPU-produced buffers before device reads.
+- Cleans and invalidates device-write buffers before ownership is transferred.
+- Invalidates device-write buffers after completion before the CPU consumes them.
+- Uses the architecture's cache-maintenance instructions bracketed by `DSB SY` barriers.
+- Rounds maintenance to cache-line boundaries and rejects address arithmetic overflow.
+- Page-aligns DMA objects that could otherwise share cache lines with unrelated CPU-owned data.
+- Applies synchronization to block requests/data/status, network queues and packet buffers, GPU command/control/framebuffer memory, and input event queues.
+
+The software `DmaDomain` remains an authorization/range checker. It is **not** an IOMMU and does not translate bus addresses or stop a misbehaving bus master.
+
+## Hardware blockers still open
+
+| Area | Current repository behaviour | Required before physical-board qualification |
+|---|---|---|
+| RAM and image placement | Kernel entry validation and linker scripts use the QEMU `virt` memory layout, including the 0x40000000 RAM base. | Add a board boot profile or a relocatable image/early memory handoff. Validate the DTB and image against the board's actual RAM banks. |
+| Device Tree buses | The FDT parser reads root/SOC address-cell properties and device `reg` entries, but does not translate nested-bus `ranges`. | Implement parent-bus address translation and validate nested `ranges` with representative board DTBs. |
+| MMIO mapping | UART/GIC checks and the current device mapping are constrained to the QEMU low-MMIO window below `0x40000000`. Many SoCs place peripherals above that range. | Build a DTB-driven MMIO mapper with Device memory attributes, overflow/window validation and explicit allow-listed regions. |
+| Interrupt controller | Kernel boot accepts GICv2; GICv3 is explicitly reported unsupported and rejected. | Implement GICv3 distributor/redistributor discovery and system-register CPU interface, then test both supported GIC generations. |
+| DMA addressability | Current VirtIO devices receive identity-mapped kernel addresses. Software mappings do not provide SMMU/IOMMU isolation. | Add a platform DMA mapping interface and either a verified identity-DMA contract or SMMU/IOMMU integration. Validate address width and cache coherency for each device. |
+| Device drivers | Current hardware drivers are QEMU VirtIO-MMIO v1 block/network/GPU/input plus PL011 UART. | Add native drivers for the chosen board's boot storage, display, touch, connectivity, sensors and power/clock/reset/pinctrl controllers. |
+| Device interrupts | Current VirtIO queues are polled. | Add and qualify interrupt-driven completion/notification paths where the board and driver support them. |
+| CPU topology | Secondary CPUs are discovered and parked; SMP is intentionally disabled. | Keep single-core until per-core startup, GIC routing, scheduler synchronization, TLB shootdown and DMA ownership are qualified. |
+| Power and thermal | No board-specific regulator, clock, reset, pinctrl, thermal or battery-management stack is present. | Implement and validate the board's power sequencing and thermal safety interfaces. |
+| Physical qualification | CI boots QEMU `virt`; no physical board is part of the current acceptance matrix. | Test on a named board with its exact bootloader, firmware, DTB and storage. Record serial logs and peripheral results. |
+
+## Historical CI failures reviewed
+
+The Actions history contains repeated failures during the recent integrated-system work. The most hardware-relevant examples were QEMU boot/qualification failures rather than formatting failures:
+
+- A 2026-12-28 AArch64 run rejected embedded service child entry points, reported `NEBULA-INIT: supervised services FAIL`, and failed the simultaneous managed-ELF address-space frame-reclamation self-test (48 passed, 1 failed). This was a real memory/process-lifecycle regression, not a formatter issue. [Run 52385472217](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/52385472217).
+- A 2026-12-25 QEMU run passed all 48 kernel self-tests but failed the userspace file-syscall acceptance test at `open-create`. The current workflow now explicitly runs NebulaFS and FAT32 create/read/write/persistence checks across reboots and an AArch64-to-ARMv7-A handoff. [Run 51744780106](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51744780106).
+- A 2026-12-24 ARMv7-A build exceeded an earlier 1 MiB linker limit. The current ARMv7-A linker assertion has been raised to the first 2 MiB of RAM, but both linker scripts still use fixed QEMU load addresses and are not board-generic. [Run 51544451228](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/51544451228).
+- A 2026-12-29 AArch64 run built successfully and passed most kernel self-tests, but service-worker processes faulted during supervised-service startup. The log ended with `NEBULA-INIT: supervised services FAIL`; the generic kernel self-test PASS line did not mean the complete system acceptance test had passed. [Run 52613932125](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/52613932125).
+- A 2026-12-30 ARMv7-A run reached the same broad stage but reported `NEBULA-SERVICE: worker readiness failed` and `NEBULA-INIT: supervised services FAIL`. [Run 52718239262](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/52718239262).
+- The later mainline QEMU qualification run completed successfully on both AArch64 and ARMv7-A. The boot harness checks the supervised-service success markers, so these older regressions are not silently accepted as a complete boot. [Run 52731328330](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/52731328330).
+
+The service/ELF failures are historical regressions that current QEMU qualification now catches. They should remain in the regression suite.
+
+## Qualification rule
+
+Do not mark EXILE-OS as real-hardware-ready until a specific board has a reviewed boot handoff, translated DTB resources, supported interrupt controller, safe DMA mapping/coherency, native drivers, and repeatable cold-boot/reboot/storage/network/input/display tests. Until then, describe the project as QEMU-qualified only.

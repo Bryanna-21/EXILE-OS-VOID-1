@@ -8,6 +8,7 @@ pub mod address_space_a32;
 pub mod address_space_a64;
 pub mod boot;
 pub mod dma;
+pub mod dma_cache;
 pub mod drivers;
 pub mod elf;
 pub mod error;
