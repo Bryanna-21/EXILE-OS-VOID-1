@@ -4877,4 +4877,135 @@ mod tests {
         assert_eq!(fs.write(&mut node, 0, b"toolong").unwrap(), 7);
         assert_eq!(node.size, 7);
     }
+
+
+    #[test]
+    fn power_cut_during_rename_preserves_both_names_until_source_retirement() {
+        let crash = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: 1,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        assert_eq!(
+            fs.rename("/HELLO.TXT", "/GREET.TXT"),
+            Err(KernelError::Io)
+        );
+
+        let disk = fs.into_device().inner;
+        let mut remounted = Fat32::mount(disk).unwrap();
+        // Rename publishes the destination before retiring the source. A cut
+        // between those writes may leave two directory links to one chain.
+        let source = remounted.lookup("/HELLO.TXT").unwrap();
+        let destination = remounted.lookup("/GREET.TXT").unwrap();
+        assert_eq!(source.start, destination.start);
+        assert_eq!(source.size, 5);
+        assert_eq!(destination.size, 5);
+    }
+
+    #[test]
+    fn power_cut_during_unlink_detaches_name_before_releasing_clusters() {
+        let crash = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: 1,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        assert_eq!(fs.unlink("/HELLO.TXT"), Err(KernelError::Io));
+
+        let disk = fs.into_device().inner;
+        let mut remounted = Fat32::mount(disk).unwrap();
+        assert_eq!(remounted.lookup("/HELLO.TXT"), Err(KernelError::NotFound));
+        // The primary FAT still owns the old cluster: interruption leaks space
+        // rather than leaving a visible file that points to a freed cluster.
+        assert_eq!(remounted.fat_entry(3).unwrap(), 0x0fff_ffff);
+    }
+
+    #[test]
+    fn power_cut_during_truncate_leaves_detached_chain_allocated() {
+        let crash = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: 1,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        let mut node = fs.lookup("/HELLO.TXT").unwrap();
+        assert_eq!(fs.truncate(&mut node), Err(KernelError::Io));
+
+        let disk = fs.into_device().inner;
+        let mut remounted = Fat32::mount(disk).unwrap();
+        let empty = remounted.lookup("/HELLO.TXT").unwrap();
+        assert_eq!(empty.start, 0);
+        assert_eq!(empty.size, 0);
+        assert_eq!(remounted.fat_entry(3).unwrap(), 0x0fff_ffff);
+    }
+
+    #[test]
+    fn power_cut_during_directory_creation_leaves_no_published_partial_directory() {
+        let crash = CrashDisk {
+            inner: fixture(),
+            // Two mirrored FAT writes and the initialized directory cluster
+            // reach the device; publishing the parent entry is interrupted.
+            writes_before_loss: 3,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        assert_eq!(fs.mkdir("/CUT") , Err(KernelError::Io));
+
+        let disk = fs.into_device().inner;
+        let mut remounted = Fat32::mount(disk).unwrap();
+        assert_eq!(remounted.lookup("/CUT"), Err(KernelError::NotFound));
+        // The allocation is an orphan, but no namespace entry exposes it.
+        assert!(remounted.audit_primary_fat().unwrap().linked_clusters >= 1);
+    }
+
+    #[test]
+    fn power_cut_during_file_growth_keeps_old_length_and_prefix_readable() {
+        let crash = CrashDisk {
+            inner: fixture(),
+            // Allocate and link the second cluster in both FATs, then write the
+            // first data sector. The next data-sector write is cut off.
+            writes_before_loss: 5,
+            power_lost: false,
+        };
+        let mut fs = Fat32::mount(crash).unwrap();
+        let mut node = fs.lookup("/HELLO.TXT").unwrap();
+        let payload = [0x5au8; 695];
+        assert_eq!(fs.write(&mut node, 5, &payload), Err(KernelError::Io));
+
+        let disk = fs.into_device().inner;
+        let mut remounted = Fat32::mount(disk).unwrap();
+        let file = remounted.lookup("/HELLO.TXT").unwrap();
+        assert_eq!(file.size, 5);
+        let mut prefix = [0u8; 5];
+        assert_eq!(remounted.read(&file, 0, &mut prefix).unwrap(), 5);
+        assert_eq!(&prefix, b"hello");
+        // The extra linked cluster is retained beyond EOF. It is not reclaimed
+        // automatically because recovery cannot infer the intended write.
+        assert_eq!(remounted.fat_entry(3).unwrap(), 4);
+        assert_eq!(remounted.fat_entry(4).unwrap(), 0x0fff_ffff);
+    }
+
+    #[test]
+    fn flush_failure_is_reported_without_claiming_durability() {
+        struct FlushFailureDisk(MemDisk);
+        impl BlockDevice for FlushFailureDisk {
+            fn sector_count(&self) -> u64 {
+                self.0.sector_count()
+            }
+            fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
+                self.0.read(sector, out)
+            }
+            fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
+                self.0.write(sector, data)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Err(KernelError::Io)
+            }
+        }
+
+        let mut fs = Fat32::mount(FlushFailureDisk(fixture())).unwrap();
+        assert_eq!(fs.sync(), Err(KernelError::Io));
+    }
+
 }
