@@ -31,6 +31,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Test deterministic system-image packaging
         run: python3 scripts/test-system-image.py
+      - name: Syntax-check benchmark harness
+        run: python3 -m py_compile scripts/benchmark-qemu.py
       - name: Run Zig host tests
         run: zig build test
       - name: Run Rust host tests
