@@ -3943,6 +3943,15 @@ fn wait_child_locked(parent_slot: usize, pid: u64) -> Option<u64> {
                     if process_table().reap(parent_pid, pid).is_err() {
                         fatal("process registry refused child reap");
                     }
+                    // A zombie no longer executes on its kernel stack. Reclaim it
+                    // during reap instead of retaining four frames until slot reuse.
+                    let kernel_stack = KSTACKS[child];
+                    if kernel_stack != 0 {
+                        if frames().free_contig(kernel_stack, STACK_FRAMES).is_err() {
+                            fatal("reaped child kernel stack bookkeeping is corrupt");
+                        }
+                        KSTACKS[child] = 0;
+                    }
                     revoke_ipc_channel_locked(child);
                     handle_table().revoke_all(pid);
                     sched().threads[child].state = ThreadState::Dead;
@@ -4034,6 +4043,15 @@ pub fn reap_user_for_test(id: usize) -> bool {
             revoke_ipc_channel_locked(id);
             handle_table().revoke_all(pid);
             release_user_image_locked(id);
+            // The self-test reaper has the same ownership duty as wait_child:
+            // a dead slot must not retain its kernel-stack allocation.
+            let kernel_stack = KSTACKS[id];
+            if kernel_stack != 0 {
+                if frames().free_contig(kernel_stack, STACK_FRAMES).is_err() {
+                    fatal("self-test reaped kernel stack bookkeeping is corrupt");
+                }
+                KSTACKS[id] = 0;
+            }
             sched().threads[id].state = ThreadState::Dead;
             PROCESS_IDS[id] = 0;
             PARENT_IDS[id] = 0;
