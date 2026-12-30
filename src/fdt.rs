@@ -119,6 +119,27 @@ fn cells(b: &[u8], n: u32) -> Option<(u64, usize)> {
     Some((v, n as usize * 4))
 }
 
+fn translate_bus_path(
+    mut address: u64,
+    size: u64,
+    parent_depth: usize,
+    ranges: &[[Option<BusRange>; 8]; 64],
+    counts: &[usize; 64],
+    present: &[bool; 64],
+    identity: &[bool; 64],
+) -> Result<u64, FdtError> {
+    for depth in (2..=parent_depth).rev() {
+        let index = depth - 1;
+        if !present[index] {
+            return Err(FdtError::UnmappedBusAddress);
+        }
+        if !identity[index] {
+            address = translate_bus_range(address, size, &ranges[index], counts[index])?;
+        }
+    }
+    Ok(address)
+}
+
 fn translate_bus_range(
     address: u64,
     size: u64,
@@ -358,14 +379,23 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut virtio = [None; MAX_VIRTIO_MMIO];
     let mut virtio_count = 0usize;
     let mut device = PendingDevice::EMPTY;
+    let mut node_addr_cells = [2u32; 64];
+    let mut node_size_cells = [1u32; 64];
+    let mut node_ranges_raw = [[0u8; 256]; 64];
+    let mut node_ranges_len = [0usize; 64];
+    let mut node_ranges_present = [false; 64];
+    let mut bus_ranges = [[None; 8]; 64];
+    let mut bus_ranges_count = [0usize; 64];
+    let mut bus_ranges_present = [false; 64];
+    let mut bus_ranges_identity = [false; 64];
     // A bus's ranges property translates its child address space into its parent.
     // The bounded raw buffer defers decoding until all bus cell properties are known.
     let mut soc_ranges_raw = [0u8; 256];
     let mut soc_ranges_len = 0usize;
     let mut soc_ranges_present = false;
-    let mut soc_ranges_identity = false;
+    let mut soc_ranges_identity;
     let mut soc_ranges = [None; 8];
-    let mut soc_ranges_count = 0usize;
+    let mut soc_ranges_count;
     let mut pos = 0usize;
     // Property values are only interpreted for the node they belong to.
     loop {
@@ -385,6 +415,68 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 depth += 1;
                 if depth > 64 {
                     return Err(FdtError::BadNesting);
+                }
+                if depth > 1 {
+                    // Device Tree cell-count properties are node-local, not inherited.
+                    node_addr_cells[depth - 1] = 2;
+                    node_size_cells[depth - 1] = 1;
+                }
+                node_ranges_len[depth - 1] = 0;
+                node_ranges_present[depth - 1] = false;
+                bus_ranges_count[depth - 1] = 0;
+                bus_ranges_present[depth - 1] = false;
+                bus_ranges_identity[depth - 1] = false;
+                if depth >= 4 && soc_depth {
+                    let parent_index = depth - 2;
+                    if node_ranges_present[parent_index] {
+                        let child_cells = node_addr_cells[parent_index];
+                        let parent_cells = node_addr_cells[parent_index - 1];
+                        let range_size_cells = node_size_cells[parent_index];
+                        let raw_len = node_ranges_len[parent_index];
+                        if raw_len == 0 {
+                            bus_ranges_identity[parent_index] = true;
+                            bus_ranges_present[parent_index] = true;
+                        } else {
+                            let tuple_bytes = (child_cells as usize
+                                + parent_cells as usize
+                                + range_size_cells as usize)
+                                .checked_mul(4)
+                                .ok_or(FdtError::BadMemoryReg)?;
+                            if tuple_bytes == 0 || !raw_len.is_multiple_of(tuple_bytes) {
+                                return Err(FdtError::BadMemoryReg);
+                            }
+                            for tuple in
+                                node_ranges_raw[parent_index][..raw_len].chunks_exact(tuple_bytes)
+                            {
+                                if bus_ranges_count[parent_index] == 8 {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                let (child_base, child_used) =
+                                    cells(tuple, child_cells).ok_or(FdtError::BadMemoryReg)?;
+                                let (parent_base, parent_used) =
+                                    cells(&tuple[child_used..], parent_cells)
+                                        .ok_or(FdtError::BadMemoryReg)?;
+                                let (range_size, size_used) =
+                                    cells(&tuple[child_used + parent_used..], range_size_cells)
+                                        .ok_or(FdtError::BadMemoryReg)?;
+                                if child_used + parent_used + size_used != tuple.len()
+                                    || range_size == 0
+                                    || child_base.checked_add(range_size).is_none()
+                                    || parent_base.checked_add(range_size).is_none()
+                                {
+                                    return Err(FdtError::AddressOverflow);
+                                }
+                                let slot = bus_ranges_count[parent_index];
+                                bus_ranges[parent_index][slot] = Some(BusRange {
+                                    child_base,
+                                    parent_base,
+                                    size: range_size,
+                                });
+                                bus_ranges_count[parent_index] += 1;
+                            }
+                            bus_ranges_present[parent_index] = true;
+                        }
+                    }
                 }
                 if depth == 2 {
                     top = if name.starts_with(b"memory") {
@@ -418,9 +510,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                             // Empty ranges is the Device Tree identity mapping.
                             soc_ranges_identity = true;
                         } else {
-                            let tuple_bytes = (addr_cells as usize
-                                + root_addr_cells as usize
-                                + size_cells as usize)
+                            let tuple_bytes = (node_addr_cells[1] as usize
+                                + node_addr_cells[0] as usize
+                                + node_size_cells[1] as usize)
                                 .checked_mul(4)
                                 .ok_or(FdtError::BadMemoryReg)?;
                             if tuple_bytes == 0 || !soc_ranges_len.is_multiple_of(tuple_bytes) {
@@ -431,13 +523,13 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 if soc_ranges_count == soc_ranges.len() {
                                     return Err(FdtError::TooManyRegions);
                                 }
-                                let (child_base, child_used) =
-                                    cells(tuple, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                                let (child_base, child_used) = cells(tuple, node_addr_cells[1])
+                                    .ok_or(FdtError::BadMemoryReg)?;
                                 let (parent_base, parent_used) =
-                                    cells(&tuple[child_used..], root_addr_cells)
+                                    cells(&tuple[child_used..], node_addr_cells[0])
                                         .ok_or(FdtError::BadMemoryReg)?;
                                 let (range_size, size_used) =
-                                    cells(&tuple[child_used + parent_used..], size_cells)
+                                    cells(&tuple[child_used + parent_used..], node_size_cells[1])
                                         .ok_or(FdtError::BadMemoryReg)?;
                                 if child_used + parent_used + size_used != tuple.len()
                                     || range_size == 0
@@ -453,8 +545,19 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 });
                                 soc_ranges_count += 1;
                             }
+                            bus_ranges[1] = soc_ranges;
+                            bus_ranges_count[1] = soc_ranges_count;
+                            bus_ranges_present[1] = true;
                         }
                     }
+                    if soc_ranges_identity {
+                        bus_ranges_identity[1] = true;
+                        bus_ranges_present[1] = true;
+                    }
+                    device = PendingDevice::EMPTY;
+                    device.interrupt_parent = soc_interrupt_parent.or(default_interrupt_parent);
+                    top = Top::Device;
+                } else if depth > 3 && soc_depth {
                     device = PendingDevice::EMPTY;
                     device.interrupt_parent = soc_interrupt_parent.or(default_interrupt_parent);
                     top = Top::Device;
@@ -488,28 +591,32 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     }
                     device = PendingDevice::EMPTY;
                 }
-                if (depth == 2 || depth == 3) && top == Top::Device && device.enabled {
+                if depth >= 2 && top == Top::Device && device.enabled {
                     if let Some(kind) = device.kind {
                         let reg = &device.reg[..device.reg_len];
-                        let expected = (addr_cells as usize + size_cells as usize) * 4;
+                        let reg_addr_cells = node_addr_cells[depth - 2];
+                        let reg_size_cells = node_size_cells[depth - 2];
+                        let expected = (reg_addr_cells as usize + reg_size_cells as usize) * 4;
                         if expected == 0 || reg.len() != expected {
                             return Err(FdtError::BadMemoryReg);
                         }
                         let (raw_base, used) =
-                            cells(reg, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                            cells(reg, reg_addr_cells).ok_or(FdtError::BadMemoryReg)?;
                         let (size, _) =
-                            cells(&reg[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
+                            cells(&reg[used..], reg_size_cells).ok_or(FdtError::BadMemoryReg)?;
                         if size == 0 || raw_base.checked_add(size).is_none() {
                             return Err(FdtError::AddressOverflow);
                         }
-                        let base = if depth == 3 && soc_depth {
-                            if soc_ranges_identity {
-                                raw_base
-                            } else if soc_ranges_present {
-                                translate_bus_range(raw_base, size, &soc_ranges, soc_ranges_count)?
-                            } else {
-                                return Err(FdtError::UnmappedBusAddress);
-                            }
+                        let base = if soc_depth {
+                            translate_bus_path(
+                                raw_base,
+                                size,
+                                depth - 1,
+                                &bus_ranges,
+                                &bus_ranges_count,
+                                &bus_ranges_present,
+                                &bus_ranges_identity,
+                            )?
                         } else {
                             raw_base
                         };
@@ -555,7 +662,6 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     reserved_memory = false;
                     soc_ranges_present = false;
                     soc_ranges_len = 0;
-                    soc_ranges_count = 0;
                 }
                 depth -= 1;
             }
@@ -578,9 +684,11 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     if pname == b"#address-cells" {
                         addr_cells = one_cell(data).ok_or(FdtError::Truncated)?;
                         root_addr_cells = addr_cells;
+                        node_addr_cells[0] = addr_cells;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                         root_size_cells = size_cells;
+                        node_size_cells[0] = size_cells;
                     } else if pname == b"interrupt-parent" {
                         default_interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
                     }
@@ -591,9 +699,17 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                 } else if depth == 2 && top == Top::Soc {
                     if pname == b"#address-cells" {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                        node_addr_cells[depth - 1] = addr_cells;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                        node_size_cells[depth - 1] = size_cells;
                     } else if pname == b"ranges" {
+                        node_ranges_present[depth - 1] = true;
+                        if data.len() > node_ranges_raw[depth - 1].len() {
+                            return Err(FdtError::TooManyRegions);
+                        }
+                        node_ranges_raw[depth - 1][..data.len()].copy_from_slice(data);
+                        node_ranges_len[depth - 1] = data.len();
                         if data.len() > soc_ranges_raw.len() {
                             return Err(FdtError::TooManyRegions);
                         }
@@ -653,7 +769,28 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         cpu_hardware_ids[cpu_id_count] = Some(hardware_id);
                         cpu_id_count += 1;
                     }
-                } else if depth == 2 || (depth == 3 && top == Top::Device) {
+                } else if depth == 2 || (depth >= 3 && top == Top::Device) {
+                    if depth >= 3 && top == Top::Device {
+                        match pname {
+                            b"#address-cells" => {
+                                node_addr_cells[depth - 1] =
+                                    be32(data, 0).ok_or(FdtError::Truncated)?;
+                            }
+                            b"#size-cells" => {
+                                node_size_cells[depth - 1] =
+                                    be32(data, 0).ok_or(FdtError::Truncated)?;
+                            }
+                            b"ranges" => {
+                                if data.len() > node_ranges_raw[depth - 1].len() {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                node_ranges_raw[depth - 1][..data.len()].copy_from_slice(data);
+                                node_ranges_len[depth - 1] = data.len();
+                                node_ranges_present[depth - 1] = true;
+                            }
+                            _ => {}
+                        }
+                    }
                     match (top, pname) {
                         (Top::Memory, b"reg") => {
                             let tuple = (addr_cells as usize + size_cells as usize) * 4;
@@ -917,6 +1054,51 @@ mod bus_translation_tests {
         );
         assert_eq!(
             translate_bus_range(0x3000, 0x100, &ranges, 1),
+            Err(FdtError::UnmappedBusAddress)
+        );
+    }
+
+    #[test]
+    fn translates_through_nested_bus_windows_in_parent_order() {
+        let mut ranges = [[None; 8]; 64];
+        let mut counts = [0usize; 64];
+        let mut present = [false; 64];
+        let identity = [false; 64];
+        ranges[1][0] = Some(BusRange {
+            child_base: 0x1000,
+            parent_base: 0x8000,
+            size: 0x4000,
+        });
+        counts[1] = 1;
+        present[1] = true;
+        ranges[2][0] = Some(BusRange {
+            child_base: 0x200,
+            parent_base: 0x1100,
+            size: 0x1000,
+        });
+        counts[2] = 1;
+        present[2] = true;
+        assert_eq!(
+            translate_bus_path(0x300, 0x100, 3, &ranges, &counts, &present, &identity),
+            Ok(0x8200)
+        );
+    }
+
+    #[test]
+    fn nested_translation_rejects_a_missing_parent_mapping() {
+        let mut ranges = [[None; 8]; 64];
+        let mut counts = [0usize; 64];
+        let mut present = [false; 64];
+        let identity = [false; 64];
+        ranges[2][0] = Some(BusRange {
+            child_base: 0x200,
+            parent_base: 0x1100,
+            size: 0x1000,
+        });
+        counts[2] = 1;
+        present[2] = true;
+        assert_eq!(
+            translate_bus_path(0x300, 0x100, 3, &ranges, &counts, &present, &identity),
             Err(FdtError::UnmappedBusAddress)
         );
     }
