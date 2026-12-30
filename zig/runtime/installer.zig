@@ -161,7 +161,7 @@ test "installer authenticates before opening a transaction and commits staged by
     try t.expectEqualStrings("org.nebula.install", installed.manifest.idSlice());
     try t.expectEqual(executable.len, installed.payload_bytes);
     try t.expect(fake.committed);
-    try t.expectEqualSlices(u8, &executable, fake.active[0..fake.active_len]);
+    try t.expectEqualSlices(u8, &bytes, fake.active[0..fake.active_len]);
 
     const active_before_failure = fake.active;
     const active_len_before_failure = fake.active_len;
