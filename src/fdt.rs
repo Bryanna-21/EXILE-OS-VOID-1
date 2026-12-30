@@ -592,7 +592,7 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     }
                     device = PendingDevice::EMPTY;
                 }
-                if depth >= 3 && top == Top::Device && device.enabled {
+                if depth >= 2 && top == Top::Device && device.enabled {
                     if let Some(kind) = device.kind {
                         let reg = &device.reg[..device.reg_len];
                         let reg_addr_cells = node_addr_cells[depth - 2];
@@ -1058,6 +1058,51 @@ mod bus_translation_tests {
         );
         assert_eq!(
             translate_bus_range(0x3000, 0x100, &ranges, 1),
+            Err(FdtError::UnmappedBusAddress)
+        );
+    }
+
+    #[test]
+    fn translates_through_nested_bus_windows_in_parent_order() {
+        let mut ranges = [[None; 8]; 64];
+        let mut counts = [0usize; 64];
+        let mut present = [false; 64];
+        let identity = [false; 64];
+        ranges[1][0] = Some(BusRange {
+            child_base: 0x1000,
+            parent_base: 0x8000,
+            size: 0x4000,
+        });
+        counts[1] = 1;
+        present[1] = true;
+        ranges[2][0] = Some(BusRange {
+            child_base: 0x200,
+            parent_base: 0x1100,
+            size: 0x1000,
+        });
+        counts[2] = 1;
+        present[2] = true;
+        assert_eq!(
+            translate_bus_path(0x300, 0x100, 3, &ranges, &counts, &present, &identity),
+            Ok(0x8400)
+        );
+    }
+
+    #[test]
+    fn nested_translation_rejects_a_missing_parent_mapping() {
+        let mut ranges = [[None; 8]; 64];
+        let mut counts = [0usize; 64];
+        let mut present = [false; 64];
+        let identity = [false; 64];
+        ranges[2][0] = Some(BusRange {
+            child_base: 0x200,
+            parent_base: 0x1100,
+            size: 0x1000,
+        });
+        counts[2] = 1;
+        present[2] = true;
+        assert_eq!(
+            translate_bus_path(0x300, 0x100, 3, &ranges, &counts, &present, &identity),
             Err(FdtError::UnmappedBusAddress)
         );
     }
