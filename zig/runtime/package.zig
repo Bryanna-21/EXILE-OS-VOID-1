@@ -204,14 +204,8 @@ test "signed package authenticates metadata and executable for the selected arch
         validateSigned(&bytes, key_pair.public_key.toBytes(), 40),
     );
 
-    bytes[header_size] ^= 1;
-    try t.expectError(
-        error.InvalidManifest,
-        validateSigned(&bytes, key_pair.public_key.toBytes(), 183),
-    );
-
-    // Recompute the non-authenticating CRC after tampering: Ed25519 must still
-    // reject the altered executable because the publisher signature covers it.
+    // Recompute the non-authenticating CRC after payload tampering: Ed25519
+    // must still reject the altered executable because the signature covers it.
     var tampered = bytes;
     tampered[executable_start] ^= 1;
     const tampered_crc = crc32(tampered[executable_start..crc_offset]);
@@ -222,5 +216,11 @@ test "signed package authenticates metadata and executable for the selected arch
     try t.expectError(
         error.InvalidSignature,
         validateSigned(&tampered, key_pair.public_key.toBytes(), 183),
+    );
+
+    bytes[header_size] ^= 1;
+    try t.expectError(
+        error.InvalidManifest,
+        validateSigned(&bytes, key_pair.public_key.toBytes(), 183),
     );
 }
