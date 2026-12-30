@@ -80,7 +80,7 @@ fn read32le(bytes: []const u8, index: usize) u32 {
 
 pub const signature_size: usize = 64;
 const signed_magic = "NBLPKG2\x00";
-const signature_domain = "NEBULA-PACKAGE-V2\x00";
+pub const signature_domain = "NEBULA-PACKAGE-V2\x00";
 
 fn validateElf(payload: []const u8, expected_machine: u16) Error!void {
     if (payload.len < 24 or !std.mem.eql(u8, payload[0..4], "\x7fELF") or
