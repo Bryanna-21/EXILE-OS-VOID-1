@@ -1,0 +1,59 @@
+name: QEMU reliability soak
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qemu-reliability-soak-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    name: Repeated ARM32 + ARM64 qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NEBULA_SERVICE_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          components: rust-src, llvm-tools-preview
+      - name: Install QEMU and LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-system-arm llvm
+      - name: Build both architectures
+        run: |
+          chmod +x build.sh run.sh matrix.sh
+          ./build.sh all
+      - name: Repeat the 15-profile QEMU boot matrix
+        env:
+          REPEAT: "5"
+        run: ./matrix.sh
+      - name: Repeat resident-service qualification
+        run: |
+          for round in 1 2 3 4 5; do
+            echo "== resident service round ${round}: AArch64"
+            QEMU_LOG_NAME="soak-services-aarch64-${round}.log" ./run.sh aarch64
+            echo "== resident service round ${round}: ARMv7-A"
+            QEMU_LOG_NAME="soak-services-armv7-${round}.log" ./run.sh armv7
+          done
+      - name: Upload soak artifacts and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nebula-reliability-soak-${{ github.run_id }}
+          path: |
+            dist/
+            logs/
+          if-no-files-found: ignore
+          retention-days: 30
