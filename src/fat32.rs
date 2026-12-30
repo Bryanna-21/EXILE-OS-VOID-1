@@ -5230,11 +5230,13 @@ mod tests {
                 let mut sector = [0u8; SECTOR];
                 recovered.device.read(base, &mut sector).unwrap();
                 assert_eq!(
-                    &sector[..11], b".          ",
+                    &sector[..11],
+                    b".          ",
                     "missing dot entry at cut {cut_after}"
                 );
                 assert_eq!(
-                    &sector[32..43], b"..         ",
+                    &sector[32..43],
+                    b"..         ",
                     "missing dot-dot entry at cut {cut_after}"
                 );
                 assert_eq!(
