@@ -351,18 +351,22 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
             addr_of_mut!((*queue).available.index),
             available.wrapping_add(1),
         );
-        nebula_core::dma_cache::sync_for_device(
-            queue as usize,
-            core::mem::size_of::<LegacyQueue>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| GpuError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(
-            control as usize,
-            core::mem::size_of::<ControlBuffer>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| GpuError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                queue as usize,
+                core::mem::size_of::<LegacyQueue>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| GpuError::DmaViolation)?;
+}
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                control as usize,
+                core::mem::size_of::<ControlBuffer>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| GpuError::DmaViolation)?;
+}
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
         // Simulate a lost completion only after the command has been published and
@@ -378,12 +382,14 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
             return Err(GpuError::CommandTimeout);
         }
         for _ in 0..POLL_LIMIT {
-            nebula_core::dma_cache::sync_for_cpu(
-                addr_of!((*queue).used) as usize,
-                core::mem::size_of::<UsedRing>(),
-                DmaDirection::Bidirectional,
-            )
-            .map_err(|_| GpuError::DmaViolation)?;
+            unsafe {
+    nebula_core::dma_cache::sync_for_cpu(
+                    addr_of!((*queue).used) as usize,
+                    core::mem::size_of::<UsedRing>(),
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| GpuError::DmaViolation)?;
+}
             fence(Ordering::SeqCst);
             let used = read_volatile(addr_of!((*queue).used.index));
             if used != LAST_USED {
@@ -393,12 +399,14 @@ unsafe fn submit(request: &[u8], attach_backing: bool) -> Result<u32, GpuError> 
                 if id != 0 {
                     return Err(GpuError::InvalidResponse);
                 }
-                nebula_core::dma_cache::sync_for_cpu(
-                    control as usize,
-                    core::mem::size_of::<ControlBuffer>(),
-                    DmaDirection::Bidirectional,
-                )
-                .map_err(|_| GpuError::DmaViolation)?;
+                unsafe {
+    nebula_core::dma_cache::sync_for_cpu(
+                        control as usize,
+                        core::mem::size_of::<ControlBuffer>(),
+                        DmaDirection::Bidirectional,
+                    )
+                    .map_err(|_| GpuError::DmaViolation)?;
+}
                 return Ok(u32::from_le_bytes(
                     (&(*control).response)[0..4]
                         .try_into()
@@ -529,18 +537,22 @@ pub fn initialize(
             (*domain).revoke_device(GPU_DEVICE_ID);
             return Err(GpuError::DmaViolation);
         }
-        nebula_core::dma_cache::sync_for_device(
-            queue as usize,
-            core::mem::size_of::<LegacyQueue>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| GpuError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(
-            control as usize,
-            core::mem::size_of::<ControlBuffer>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| GpuError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                queue as usize,
+                core::mem::size_of::<LegacyQueue>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| GpuError::DmaViolation)?;
+}
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                control as usize,
+                core::mem::size_of::<ControlBuffer>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| GpuError::DmaViolation)?;
+}
         mmio_write(base, REG_GUEST_PAGE_SIZE, PAGE_SIZE as u32);
         configure_queue(base, queue as u64)?;
         DEVICE_BASE = base;
@@ -648,8 +660,10 @@ pub fn initialize(
     if unsafe { send(&scanout, false)? } != RESP_OK_NODATA {
         return Err(GpuError::InvalidResponse);
     }
+    unsafe {
     nebula_core::dma_cache::sync_for_device(framebuffer, FRAMEBUFFER_BYTES, DmaDirection::ToDevice)
-        .map_err(|_| GpuError::DmaViolation)?;
+            .map_err(|_| GpuError::DmaViolation)?;
+}
     let transfer = Transfer2d {
         header: header(CMD_TRANSFER_TO_HOST_2D),
         rect,
@@ -801,8 +815,10 @@ pub fn present_logical_frame() -> Result<(), GpuError> {
         width: width as u32,
         height: height as u32,
     };
+    unsafe {
     nebula_core::dma_cache::sync_for_device(framebuffer, FRAMEBUFFER_BYTES, DmaDirection::ToDevice)
-        .map_err(|_| GpuError::DmaViolation)?;
+            .map_err(|_| GpuError::DmaViolation)?;
+}
     let transfer = Transfer2d {
         header: header(CMD_TRANSFER_TO_HOST_2D),
         rect,
