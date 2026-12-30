@@ -1,0 +1,32 @@
+name: Temporary TCP formatter
+on:
+  push:
+    branches:
+      - kernel/k9-live-tcp-session-engine-2026-12-30
+permissions:
+  contents: write
+jobs:
+  format:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Format TCP service
+        run: zig fmt zig/network/tcp_service.zig
+      - name: Commit formatter output
+        run: |
+          if git diff --quiet; then
+            echo "No formatting changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add zig/network/tcp_service.zig
+          git commit -m "Apply Zig formatter to TCP session service"
+          git push
