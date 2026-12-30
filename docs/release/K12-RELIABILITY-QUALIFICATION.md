@@ -29,7 +29,7 @@ The negotiated VirtIO block flush barrier only confirms that the device accepted
 - Address-space create/map/unmap/destroy pressure with frame and page-table accounting, including target-side ARM/QEMU evidence.
 - Guest-visible repeated process spawn/exit, IPC saturation and service crash/restart workloads through the actual syscall paths.
 - A versioned, tested crash-consistency contract for each supported filesystem. If atomic replacement is required, implement an on-disk transaction/journal design with format-versioning and recovery tests; do not retrofit an incompatible layout silently.
-- Deterministic interruption tests at FAT mirror, directory publication, file growth, rename, unlink, truncate and flush boundaries for FAT32, in addition to the NebulaFS v1 data-write matrix. The tests explicitly record safe leaks, duplicate namespace links and visible-data limits rather than imply automatic recovery.
+- Exhaustive cut-point sweeps across every FAT32 write boundary, including metadata, allocation-table, directory, data and flush ordering; the current representative matrix is not yet exhaustive. Continue recording safe leaks, duplicate namespace links and visible-data limits rather than implying automatic recovery.
 - Long-duration QEMU soak profiles covering process/address-space churn, frame pressure, IPC saturation, service restart budgets, block/network/device recovery and filesystem capacity.
 - Reproducible performance measurements with commit, architecture, QEMU version, runner, sample count, raw data and explicit acceptance thresholds.
 - Release-image build reproducibility, complete component verification, version/build metadata, checksum publication and documented rollback/recovery procedure.
