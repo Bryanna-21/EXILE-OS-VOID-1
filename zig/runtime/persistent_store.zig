@@ -330,6 +330,12 @@ pub const Catalog = struct {
         return self.stores[entry.storage_slot].loadActive(output);
     }
 
+    pub fn manifest(self: *const Catalog, id: []const u8) ?manifest_mod.Manifest {
+        const entry = self.find(id) orelse return null;
+        const active = self.stores[entry.storage_slot].active orelse return null;
+        return active.manifest;
+    }
+
     fn reset(self: *Catalog) void {
         self.entries = [_]?CatalogEntry{null} ** max_packages;
         for (&self.stores, 0..) |*store, index| store.* = Store.initSlot(self.io, @intCast(index));
