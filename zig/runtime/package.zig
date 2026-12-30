@@ -200,13 +200,15 @@ test "signed package authenticates metadata and executable for the selected arch
 
     bytes[header_size] ^= 1;
     try t.expectError(error.InvalidManifest, validateSigned(&bytes, key_pair.public_key.toBytes(), 183));
-}
 
-test "signed package rejects a different publisher key and payload corruption" {
-    const t = std.testing;
-    const seed = [_]u8{0x24} ** Ed25519.KeyPair.seed_length;
-    const key_pair = try Ed25519.KeyPair.create(seed);
-    const wrong_seed = [_]u8{0x25} ** Ed25519.KeyPair.seed_length;
-    const wrong_pair = try Ed25519.KeyPair.create(wrong_seed);
-    try t.expect(!std.mem.eql(u8, &key_pair.public_key.toBytes(), &wrong_pair.public_key.toBytes()));
+    // Recompute the non-authenticating CRC after tampering: Ed25519 must still
+    // reject the altered executable because the publisher signature covers it.
+    var tampered = bytes;
+    tampered[executable_start] ^= 1;
+    const tampered_crc = crc32(tampered[executable_start..crc_offset]);
+    tampered[crc_offset] = @truncate(tampered_crc >> 24);
+    tampered[crc_offset + 1] = @truncate(tampered_crc >> 16);
+    tampered[crc_offset + 2] = @truncate(tampered_crc >> 8);
+    tampered[crc_offset + 3] = @truncate(tampered_crc);
+    try t.expectError(error.InvalidSignature, validateSigned(&tampered, key_pair.public_key.toBytes(), 183));
 }
