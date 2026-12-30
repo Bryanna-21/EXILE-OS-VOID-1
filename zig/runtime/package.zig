@@ -66,7 +66,6 @@ test "package validation checks header, metadata and payload checksum" {
     try t.expectError(error.ChecksumMismatch, validate(&bytes));
 }
 
-
 fn read16le(bytes: []const u8, index: usize) u16 {
     return @as(u16, bytes[index]) | (@as(u16, bytes[index + 1]) << 8);
 }
