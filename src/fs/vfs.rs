@@ -222,11 +222,7 @@ impl<F: FileSystem> Vfs<F> {
                 *file = None;
             }
         }
-        if dirty {
-            self.fs.sync()
-        } else {
-            Ok(())
-        }
+        if dirty { self.fs.sync() } else { Ok(()) }
     }
 
     pub fn mkdir(&mut self, path: &str) -> Result<Node> {
@@ -367,7 +363,10 @@ mod tests {
 
     #[test]
     fn write_close_flushes_once() {
-        let mut vfs = Vfs::new(MockFs { sync_count: 0, created: true });
+        let mut vfs = Vfs::new(MockFs {
+            sync_count: 0,
+            created: true,
+        });
         let fd = vfs.open(7, "/file", O_RDWR).unwrap();
         assert_eq!(vfs.write(7, fd, b"data").unwrap(), 4);
         vfs.close(7, fd).unwrap();
@@ -391,7 +390,10 @@ mod tests {
 
     #[test]
     fn close_owner_flushes_only_dirty_descriptors() {
-        let mut vfs = Vfs::new(MockFs { sync_count: 0, created: true });
+        let mut vfs = Vfs::new(MockFs {
+            sync_count: 0,
+            created: true,
+        });
         let read_fd = vfs.open(7, "/file", O_RDONLY).unwrap();
         let write_fd = vfs.open(8, "/other", O_CREAT | O_RDWR).unwrap();
         vfs.write(8, write_fd, b"x").unwrap();
