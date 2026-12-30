@@ -224,6 +224,285 @@ pub const Store = struct {
     }
 };
 
+
+pub const CatalogEntry = struct {
+    id: [manifest_mod.max_id]u8 = [_]u8{0} ** manifest_mod.max_id,
+    id_len: u8 = 0,
+    storage_slot: u8 = 0,
+
+    pub fn idSlice(self: *const CatalogEntry) []const u8 {
+        return self.id[0..self.id_len];
+    }
+};
+
+const CatalogRecord = struct {
+    generation: u32,
+    count: usize,
+    entries: [max_packages]CatalogEntry,
+};
+
+pub const Catalog = struct {
+    io: Io,
+    stores: [max_packages]Store,
+    entries: [max_packages]?CatalogEntry,
+    generation: u32 = 0,
+    active_catalog_index: u8 = 1,
+    transaction_slot: ?u8 = null,
+    recovered: bool = false,
+
+    pub fn init(io: Io) Catalog {
+        var result = Catalog{
+            .io = io,
+            .stores = undefined,
+            .entries = [_]?CatalogEntry{null} ** max_packages,
+        };
+        for (&result.stores, 0..) |*store, index| {
+            store.* = Store.initSlot(io, @intCast(index));
+        }
+        return result;
+    }
+
+    /// Recover the newest catalog generation for which every package slot is
+    /// itself valid. Corrupt newer catalogs fall back to the previous copy.
+    pub fn recover(self: *Catalog) Error!usize {
+        const first = self.readCatalog(catalog_paths[0]) catch null;
+        const second = self.readCatalog(catalog_paths[1]) catch null;
+        if (first != null and second != null) {
+            if (newer(first.?.generation, second.?.generation)) {
+                if (self.loadRecord(first.?, 0)) return self.count();
+                if (self.loadRecord(second.?, 1)) return self.count();
+            } else {
+                if (self.loadRecord(second.?, 1)) return self.count();
+                if (self.loadRecord(first.?, 0)) return self.count();
+            }
+        } else if (first) |record| {
+            if (self.loadRecord(record, 0)) return self.count();
+        } else if (second) |record| {
+            if (self.loadRecord(record, 1)) return self.count();
+        }
+        self.reset();
+        self.recovered = true;
+        self.generation = 0;
+        self.active_catalog_index = 1;
+        return 0;
+    }
+
+    pub fn backend(self: *Catalog) installer.Backend {
+        return .{
+            .context = self,
+            .begin_fn = beginCallback,
+            .write_fn = writeCallback,
+            .commit_fn = commitCallback,
+            .rollback_fn = rollbackCallback,
+        };
+    }
+
+    pub fn count(self: *const Catalog) usize {
+        var total: usize = 0;
+        for (self.entries) |entry| if (entry != null) {
+            total += 1;
+        };
+        return total;
+    }
+
+    pub fn find(self: *const Catalog, id: []const u8) ?CatalogEntry {
+        for (self.entries) |entry| {
+            if (entry) |value| {
+                if (std.mem.eql(u8, value.idSlice(), id)) return value;
+            }
+        }
+        return null;
+    }
+
+    pub fn load(self: *Catalog, id: []const u8, output: []u8) Error![]const u8 {
+        const entry = self.find(id) orelse return error.NoActivePackage;
+        return self.stores[entry.storage_slot].loadActive(output);
+    }
+
+    fn reset(self: *Catalog) void {
+        self.entries = [_]?CatalogEntry{null} ** max_packages;
+        for (&self.stores, 0..) |*store, index| store.* = Store.initSlot(self.io, @intCast(index));
+    }
+
+    fn loadRecord(self: *Catalog, record: CatalogRecord, index: u8) bool {
+        self.reset();
+        for (record.entries[0..record.count]) |entry| {
+            var store = Store.initSlot(self.io, entry.storage_slot);
+            const active = store.recover() catch return false;
+            const recovered = active orelse return false;
+            if (!std.mem.eql(u8, recovered.manifest.idSlice(), entry.idSlice())) return false;
+            self.stores[entry.storage_slot] = store;
+            self.entries[entry.storage_slot] = entry;
+        }
+        self.generation = record.generation;
+        self.active_catalog_index = index;
+        self.recovered = true;
+        return true;
+    }
+
+    fn readCatalog(self: *Catalog, path: []const u8) Error!CatalogRecord {
+        const fd = self.io.open_fn(self.io.context, path, O_RDONLY) catch return error.Io;
+        defer self.io.close_fn(self.io.context, fd) catch {};
+        var bytes: [max_catalog_bytes]u8 = undefined;
+        var length: usize = 0;
+        while (length < bytes.len) {
+            const count = self.io.read_fn(self.io.context, fd, bytes[length..]) catch return error.Io;
+            if (count == 0) break;
+            if (count > bytes.len - length) return error.Corrupt;
+            length += count;
+        }
+        if (length == bytes.len) {
+            var probe: [1]u8 = undefined;
+            if ((self.io.read_fn(self.io.context, fd, &probe) catch return error.Io) != 0) return error.Corrupt;
+        }
+        return decodeCatalog(bytes[0..length]);
+    }
+
+    fn saveCatalog(self: *Catalog) Error!void {
+        var bytes: [max_catalog_bytes]u8 = [_]u8{0} ** max_catalog_bytes;
+        const next_generation = self.generation +% 1;
+        const length = encodeCatalog(&bytes, next_generation, &self.entries) catch return error.Io;
+        const next_index: u8 = 1 - self.active_catalog_index;
+        const fd = self.io.open_fn(self.io.context, catalog_paths[next_index], O_RDWR_CREATE_TRUNC) catch return error.Io;
+        const count = self.io.write_fn(self.io.context, fd, bytes[0..length]) catch {
+            self.io.close_fn(self.io.context, fd) catch {};
+            return error.Io;
+        };
+        if (count != length) {
+            self.io.close_fn(self.io.context, fd) catch {};
+            return error.Io;
+        }
+        self.io.close_fn(self.io.context, fd) catch return error.Io;
+        self.generation = next_generation;
+        self.active_catalog_index = next_index;
+    }
+
+    fn findOrAllocateSlot(self: *Catalog, id: []const u8) ?u8 {
+        for (self.entries, 0..) |entry, index| {
+            if (entry) |value| {
+                if (std.mem.eql(u8, value.idSlice(), id)) return @intCast(index);
+            }
+        }
+        for (self.entries, 0..) |entry, index| if (entry == null) return @intCast(index);
+        return null;
+    }
+
+    fn beginCallback(context: *anyopaque, manifest: *const manifest_mod.Manifest, payload_len: usize) anyerror!void {
+        const self: *Catalog = @ptrCast(@alignCast(context));
+        if (self.transaction_slot != null) return error.TransactionBusy;
+        if (!self.recovered) _ = self.recover() catch return error.Io;
+        const slot = self.findOrAllocateSlot(manifest.idSlice()) orelse return error.PackageTooLarge;
+        const backend = self.stores[slot].backend();
+        try backend.begin_fn(backend.context, manifest, payload_len);
+        self.transaction_slot = slot;
+    }
+
+    fn writeCallback(context: *anyopaque, offset: usize, bytes: []const u8) anyerror!void {
+        const self: *Catalog = @ptrCast(@alignCast(context));
+        const slot = self.transaction_slot orelse return error.InvalidSequence;
+        const backend = self.stores[slot].backend();
+        try backend.write_fn(backend.context, offset, bytes);
+    }
+
+    fn commitCallback(context: *anyopaque) anyerror!void {
+        const self: *Catalog = @ptrCast(@alignCast(context));
+        const slot = self.transaction_slot orelse return error.InvalidSequence;
+        const backend = self.stores[slot].backend();
+        try backend.commit_fn(backend.context);
+        const active = self.stores[slot].active orelse return error.Io;
+        var entry = CatalogEntry{ .storage_slot = slot };
+        const id = active.manifest.idSlice();
+        if (id.len == 0 or id.len > entry.id.len) return error.Io;
+        @memcpy(entry.id[0..id.len], id);
+        entry.id_len = @intCast(id.len);
+        const is_new = self.entries[slot] == null;
+        self.entries[slot] = entry;
+        if (is_new) try self.saveCatalog();
+        self.transaction_slot = null;
+    }
+
+    fn rollbackCallback(context: *anyopaque) anyerror!void {
+        const self: *Catalog = @ptrCast(@alignCast(context));
+        if (self.transaction_slot) |slot| {
+            const backend = self.stores[slot].backend();
+            try backend.rollback_fn(backend.context);
+        }
+        self.transaction_slot = null;
+    }
+};
+
+const max_catalog_bytes: usize = 1600;
+
+fn encodeCatalog(output: []u8, generation: u32, entries: *const [max_packages]?CatalogEntry) Error!usize {
+    @memcpy(output[0..8], catalog_magic);
+    write32(output, 8, generation);
+    var count: usize = 0;
+    for (entries) |entry| if (entry != null) {
+        count += 1;
+    };
+    output[12] = @intCast(count);
+    var cursor: usize = 16;
+    for (entries, 0..) |entry, slot| {
+        if (entry) |value| {
+            const id = value.idSlice();
+            if (id.len == 0 or id.len > manifest_mod.max_id or slot != value.storage_slot) return error.Corrupt;
+            output[cursor] = value.storage_slot;
+            output[cursor + 1] = @intCast(id.len);
+            cursor += 2;
+            @memcpy(output[cursor .. cursor + id.len], id);
+            cursor += id.len;
+        }
+    }
+    if (cursor + 4 > output.len) return error.Corrupt;
+    write32(output, cursor, crc32(output[0..cursor]));
+    return cursor + 4;
+}
+
+fn decodeCatalog(bytes: []const u8) Error!CatalogRecord {
+    if (bytes.len < 20 or !std.mem.eql(u8, bytes[0..8], catalog_magic)) return error.Corrupt;
+    const count: usize = bytes[12];
+    if (count > max_packages) return error.Corrupt;
+    var record = CatalogRecord{
+        .generation = read32(bytes, 8),
+        .count = count,
+        .entries = undefined,
+    };
+    var used_slots = [_]bool{false} ** max_packages;
+    var cursor: usize = 16;
+    for (0..count) |_| {
+        if (cursor + 2 > bytes.len - 4) return error.Corrupt;
+        const slot = bytes[cursor];
+        const id_len: usize = bytes[cursor + 1];
+        cursor += 2;
+        if (slot >= max_packages or used_slots[slot] or id_len == 0 or id_len > manifest_mod.max_id or cursor + id_len > bytes.len - 4) return error.Corrupt;
+        used_slots[slot] = true;
+        var entry = CatalogEntry{ .storage_slot = slot };
+        @memcpy(entry.id[0..id_len], bytes[cursor .. cursor + id_len]);
+        entry.id_len = @intCast(id_len);
+        cursor += id_len;
+        for (record.entries[0..@min(count, max_packages)]) |existing| {
+            if (existing.id_len != 0 and std.mem.eql(u8, existing.idSlice(), entry.idSlice())) return error.Corrupt;
+        }
+        record.entries[slot] = entry;
+    }
+    if (cursor + 4 != bytes.len or crc32(bytes[0..cursor]) != read32(bytes, cursor)) return error.Corrupt;
+    return record;
+}
+
+fn fakePathIndex(path: []const u8) ?usize {
+    if (std.mem.eql(u8, path, catalog_paths[0])) return 96;
+    if (std.mem.eql(u8, path, catalog_paths[1])) return 97;
+    if (path.len != 6 or path[0] != '/' or path[1] != 'n') return null;
+    const slot_tens = path[3] -| '0';
+    const slot_ones = path[4] -| '0';
+    if (slot_tens > 2 or slot_ones > 9) return null;
+    const storage_slot: usize = @as(usize, slot_tens) * 10 + slot_ones;
+    if (storage_slot >= max_packages) return null;
+    const bank: usize = if (path[5] == 'a') 0 else if (path[5] == 'b') 1 else return null;
+    const kind: usize = if (path[2] == 'p') 0 else if (path[2] == 'i') 2 else return null;
+    return storage_slot * 4 + kind + bank;
+}
+
 fn storagePath(prefix: []const u8, storage_slot: u8, bank: u8, output: *[6]u8) []const u8 {
     output[0] = '/';
     output[1] = prefix[0];
@@ -329,15 +608,13 @@ fn decodeIndex(bytes: []const u8) Error!Recovered {
 test "persistent package slots recover the last committed package after an interrupted stage" {
     const testing = std.testing;
     const Fake = struct {
-        files: [4][512]u8 = [_][512]u8{[_]u8{0} ** 512} ** 4,
-        lengths: [4]usize = [_]usize{0} ** 4,
-        offsets: [4]usize = [_]usize{0} ** 4,
-        present: [4]bool = [_]bool{false} ** 4,
+        files: [98][512]u8 = [_][512]u8{[_]u8{0} ** 512} ** 98,
+        lengths: [98]usize = [_]usize{0} ** 98,
+        offsets: [98]usize = [_]usize{0} ** 98,
+        present: [98]bool = [_]bool{false} ** 98,
 
         fn slot(path: []const u8) ?usize {
-            for (slot_paths, 0..) |candidate, index| if (std.mem.eql(u8, candidate, path)) return index;
-            for (index_paths, 0..) |candidate, index| if (std.mem.eql(u8, candidate, path)) return index + 2;
-            return null;
+            return fakePathIndex(path);
         }
         fn open(ctx: *anyopaque, path: []const u8, flags: u32) anyerror!usize {
             const self: *@This() = @ptrCast(@alignCast(ctx));
@@ -350,7 +627,7 @@ test "persistent package slots recover the last committed package after an inter
         }
         fn read(ctx: *anyopaque, fd: usize, output: []u8) anyerror!usize {
             const self: *@This() = @ptrCast(@alignCast(ctx));
-            if (fd >= 4 or !self.present[fd]) return error.BadFd;
+            if (fd >= 98 or !self.present[fd]) return error.BadFd;
             const count = @min(output.len, self.lengths[fd] -| self.offsets[fd]);
             @memcpy(output[0..count], self.files[fd][self.offsets[fd] .. self.offsets[fd] + count]);
             self.offsets[fd] += count;
@@ -358,7 +635,7 @@ test "persistent package slots recover the last committed package after an inter
         }
         fn write(ctx: *anyopaque, fd: usize, input: []const u8) anyerror!usize {
             const self: *@This() = @ptrCast(@alignCast(ctx));
-            if (fd >= 4 or !self.present[fd] or input.len > self.files[fd].len -| self.offsets[fd]) return error.NoSpace;
+            if (fd >= 98 or !self.present[fd] or input.len > self.files[fd].len -| self.offsets[fd]) return error.NoSpace;
             @memcpy(self.files[fd][self.offsets[fd] .. self.offsets[fd] + input.len], input);
             self.offsets[fd] += input.len;
             self.lengths[fd] = @max(self.lengths[fd], self.offsets[fd]);
@@ -366,7 +643,7 @@ test "persistent package slots recover the last committed package after an inter
         }
         fn seek(ctx: *anyopaque, fd: usize, offset: u32) anyerror!u32 {
             const self: *@This() = @ptrCast(@alignCast(ctx));
-            if (fd >= 4 or offset > self.files[fd].len) return error.BadFd;
+            if (fd >= 98 or offset > self.files[fd].len) return error.BadFd;
             self.offsets[fd] = offset;
             return offset;
         }
@@ -407,14 +684,12 @@ test "persistent package slots recover the last committed package after an inter
 test "new package generation leaves the previous active slot recoverable" {
     const testing = std.testing;
     const Fake = struct {
-        files: [4][512]u8 = [_][512]u8{[_]u8{0} ** 512} ** 4,
-        lengths: [4]usize = [_]usize{0} ** 4,
-        offsets: [4]usize = [_]usize{0} ** 4,
-        present: [4]bool = [_]bool{false} ** 4,
+        files: [98][512]u8 = [_][512]u8{[_]u8{0} ** 512} ** 98,
+        lengths: [98]usize = [_]usize{0} ** 98,
+        offsets: [98]usize = [_]usize{0} ** 98,
+        present: [98]bool = [_]bool{false} ** 98,
         fn slot(path: []const u8) ?usize {
-            for (slot_paths, 0..) |candidate, index| if (std.mem.eql(u8, candidate, path)) return index;
-            for (index_paths, 0..) |candidate, index| if (std.mem.eql(u8, candidate, path)) return index + 2;
-            return null;
+            return fakePathIndex(path);
         }
         fn open(ctx: *anyopaque, path: []const u8, flags: u32) anyerror!usize {
             const self: *@This() = @ptrCast(@alignCast(ctx));
