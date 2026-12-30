@@ -97,7 +97,7 @@ struct LegacyQueue {
     used: UsedRing,
 }
 
-#[repr(C, align(4096))]
+#[repr(C)]
 struct BlockRequest {
     request_type: u32,
     reserved: u32,
@@ -125,11 +125,13 @@ static mut QUEUE: LegacyQueue = LegacyQueue {
         _available_event: 0,
     },
 };
-static mut REQUEST: BlockRequest = BlockRequest {
+#[repr(C, align(4096))]
+struct AlignedBlockRequest(BlockRequest);
+static mut REQUEST: AlignedBlockRequest = AlignedBlockRequest(BlockRequest {
     request_type: REQUEST_READ,
     reserved: 0,
     sector: 0,
-};
+});
 #[repr(C, align(4096))]
 struct BlockData([u8; SECTOR_BYTES]);
 #[repr(C, align(4096))]
@@ -241,7 +243,7 @@ fn initialize_inner(base: u64, window_size: u64, reset: bool) -> Result<u64, Blo
         if queue_address & (PAGE_SIZE as u64 - 1) != 0 {
             return Err(BlockError::QueueUnavailable);
         }
-        let request = addr_of_mut!(REQUEST);
+        let request = addr_of_mut!(REQUEST.0);
         let data = addr_of_mut!(DATA.0);
         let status = addr_of_mut!(REQUEST_STATUS.0);
         let domain = addr_of_mut!(DMA_DOMAIN);
@@ -378,13 +380,13 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
         if sector >= CAPACITY_SECTORS {
             return Err(BlockError::SectorOutOfRange);
         }
-        REQUEST.request_type = 1; // VIRTIO_BLK_T_OUT
-        REQUEST.reserved = 0;
-        REQUEST.sector = sector;
+        REQUEST.0.request_type = 1; // VIRTIO_BLK_T_OUT
+        REQUEST.0.reserved = 0;
+        REQUEST.0.sector = sector;
         REQUEST_STATUS.0 = 0xff;
 
         let queue = addr_of_mut!(QUEUE);
-        let request = addr_of_mut!(REQUEST);
+        let request = addr_of_mut!(REQUEST.0);
         let data = addr_of_mut!(DATA.0) as *mut u8;
         let status = addr_of_mut!(REQUEST_STATUS.0);
         if !dma_authorized(
@@ -506,13 +508,13 @@ pub fn flush() -> Result<(), BlockError> {
         if !FLUSH_SUPPORTED {
             return Err(BlockError::UnsupportedVersion);
         }
-        REQUEST.request_type = REQUEST_FLUSH;
-        REQUEST.reserved = 0;
-        REQUEST.sector = 0;
+        REQUEST.0.request_type = REQUEST_FLUSH;
+        REQUEST.0.reserved = 0;
+        REQUEST.0.sector = 0;
         REQUEST_STATUS.0 = 0xff;
 
         let queue = addr_of_mut!(QUEUE);
-        let request = addr_of_mut!(REQUEST);
+        let request = addr_of_mut!(REQUEST.0);
         let status = addr_of_mut!(REQUEST_STATUS.0);
         if !dma_authorized(
             DMA_QUEUE_MAPPING,
@@ -627,13 +629,13 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
         if sector >= CAPACITY_SECTORS {
             return Err(BlockError::SectorOutOfRange);
         }
-        REQUEST.request_type = REQUEST_READ;
-        REQUEST.reserved = 0;
-        REQUEST.sector = sector;
+        REQUEST.0.request_type = REQUEST_READ;
+        REQUEST.0.reserved = 0;
+        REQUEST.0.sector = sector;
         REQUEST_STATUS.0 = 0xff;
 
         let queue = addr_of_mut!(QUEUE);
-        let request = addr_of_mut!(REQUEST);
+        let request = addr_of_mut!(REQUEST.0);
         let data = addr_of_mut!(DATA.0) as *mut u8;
         let status = addr_of_mut!(REQUEST_STATUS.0);
         if !dma_authorized(
