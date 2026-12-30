@@ -770,27 +770,29 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         cpu_hardware_ids[cpu_id_count] = Some(hardware_id);
                         cpu_id_count += 1;
                     }
-                } else if depth >= 3 && top == Top::Device {
-                    match pname {
-                        b"#address-cells" => {
-                            node_addr_cells[depth - 1] =
-                                be32(data, 0).ok_or(FdtError::Truncated)?;
-                        }
-                        b"#size-cells" => {
-                            node_size_cells[depth - 1] =
-                                be32(data, 0).ok_or(FdtError::Truncated)?;
-                        }
-                        b"ranges" => {
-                            if data.len() > node_ranges_raw[depth - 1].len() {
-                                return Err(FdtError::TooManyRegions);
-                            }
-                            node_ranges_raw[depth - 1][..data.len()].copy_from_slice(data);
-                            node_ranges_len[depth - 1] = data.len();
-                            node_ranges_present[depth - 1] = true;
-                        }
-                        _ => {}
-                    }
                 } else if depth == 2 || (depth >= 3 && top == Top::Device) {
+                    if depth >= 3 && top == Top::Device {
+                        match pname {
+                            b"#address-cells" => {
+                                node_addr_cells[depth - 1] =
+                                    be32(data, 0).ok_or(FdtError::Truncated)?;
+                            }
+                            b"#size-cells" => {
+                                node_size_cells[depth - 1] =
+                                    be32(data, 0).ok_or(FdtError::Truncated)?;
+                            }
+                            b"ranges" => {
+                                if data.len() > node_ranges_raw[depth - 1].len() {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                node_ranges_raw[depth - 1][..data.len()]
+                                    .copy_from_slice(data);
+                                node_ranges_len[depth - 1] = data.len();
+                                node_ranges_present[depth - 1] = true;
+                            }
+                            _ => {}
+                        }
+                    }
                     match (top, pname) {
                         (Top::Memory, b"reg") => {
                             let tuple = (addr_cells as usize + size_cells as usize) * 4;
