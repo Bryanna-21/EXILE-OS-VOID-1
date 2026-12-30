@@ -654,6 +654,8 @@ pub fn install_granular_ram_mappings(
 fn install_high_mmio(
     roots: &mut [L1; MAX_THREADS],
     regions: &[(u64, u64)],
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
 ) -> Result<(), &'static str> {
     let tables = unsafe { &mut *(&raw mut HIGH_MMIO_L2) };
     let sections = unsafe { &mut *(&raw mut HIGH_MMIO_L2_SECTIONS) };
@@ -682,6 +684,11 @@ fn install_high_mmio(
             mapped_pages += 1;
             if mapped_pages > MAX_HIGH_MMIO_PAGES {
                 return Err("ARMv7-A high MMIO page capacity exceeded");
+            }
+            if range_overlaps32(banks, page, PAGE)
+                || range_overlaps32(reserved, page, PAGE)
+            {
+                return Err("page-rounded ARMv7-A high MMIO overlaps RAM or reserved memory");
             }
             let section = (page >> 20) as usize;
             if section < 3072 || section >= 4096 {
@@ -786,7 +793,7 @@ pub fn mmu_enable(
                 *entry = pt32::small_page(pa as u32, kind);
             }
         }
-        install_high_mmio(l1s, mmio)?;
+        install_high_mmio(l1s, mmio, banks, reserved)?;
         asm!(
             "dsb",
             "mcr p15, 0, {zero}, c2, c0, 2",
