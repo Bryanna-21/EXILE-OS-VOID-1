@@ -1,8 +1,8 @@
 const builtin = @import("builtin");
 const syscall = @import("syscall.zig");
 const supervisor = @import("supervisor.zig");
-const app_lifecycle = @import("../runtime/lifecycle.zig");
-const app_manifest = @import("../runtime/manifest.zig");
+const app_lifecycle = @import("runtime_lifecycle");
+const app_manifest = @import("runtime_manifest");
 
 var backend_context: u8 = 0;
 const process_exited: u64 = 1 << 32;
