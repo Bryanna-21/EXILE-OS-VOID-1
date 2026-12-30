@@ -393,9 +393,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut soc_ranges_raw = [0u8; 256];
     let mut soc_ranges_len = 0usize;
     let mut soc_ranges_present = false;
-    let mut soc_ranges_identity = false;
+    let mut soc_ranges_identity;
     let mut soc_ranges = [None; 8];
-    let mut soc_ranges_count = 0usize;
+    let mut soc_ranges_count;
     let mut pos = 0usize;
     // Property values are only interpreted for the node they belong to.
     loop {
@@ -661,7 +661,6 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     reserved_memory = false;
                     soc_ranges_present = false;
                     soc_ranges_len = 0;
-                    soc_ranges_count = 0;
                 }
                 depth -= 1;
             }
