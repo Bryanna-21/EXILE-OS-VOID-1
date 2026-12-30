@@ -486,6 +486,7 @@ fn ingestDhcpReply(frame: []const u8, now: u64) void {
             if (err == error.Nak) {
                 if (!network_lease_expired) _ = syscall.write("NEBULA-NET: DHCP lease NAK; network paused\n") catch {};
                 network_lease_expired = true;
+                manager.expire();
             }
             return;
         };
