@@ -96,7 +96,6 @@ test "runtime refuses to claim process launch without a kernel execution backend
     try t.expectEqual(State.registered, manager.state(id).?);
 }
 
-
 test "application lifecycle polls exit and preserves process handle width" {
     const t = @import("std").testing;
     const Fake = struct {
@@ -113,7 +112,12 @@ test "application lifecycle polls exit and preserves process handle width" {
     var fake = Fake{};
     const manifest = try manifest_mod.parse("id=org.nebula.poll\nname=Poll\nversion=1.0.0\nexecutable=/poll.elf\n");
     var manager = Manager{};
-    manager.attachBackend(.{ .context = &fake, .launch_fn = Fake.launch, .stop_fn = Fake.stop, .poll_fn = Fake.poll });
+    manager.attachBackend(.{
+        .context = &fake,
+        .launch_fn = Fake.launch,
+        .stop_fn = Fake.stop,
+        .poll_fn = Fake.poll,
+    });
     const id = try manager.register(manifest);
     const process = try manager.launch(id);
     try t.expectEqual(@as(u64, 0x1_0000_0001), process);
