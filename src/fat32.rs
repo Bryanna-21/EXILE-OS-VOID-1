@@ -5079,11 +5079,14 @@ mod tests {
                 assert_eq!(result, Ok(()));
             }
             assert!(source.is_ok() || destination.is_ok(), "both names lost at cut {cut_after}");
-            for node in [source, destination].into_iter().flatten() {
+            for node in [&source, &destination]
+                .into_iter()
+                .filter_map(|entry| entry.as_ref().ok())
+            {
                 assert_eq!(node.start, 3);
                 assert_eq!(node.size, 5);
                 let mut prefix = [0u8; 5];
-                assert_eq!(recovered.read(&node, 0, &mut prefix).unwrap(), 5);
+                assert_eq!(recovered.read(node, 0, &mut prefix).unwrap(), 5);
                 assert_eq!(&prefix, b"hello");
             }
             if cut_after == total_writes {
