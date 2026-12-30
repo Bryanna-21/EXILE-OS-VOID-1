@@ -45,6 +45,7 @@ pub const State = enum {
     established,
     fin_wait_1,
     fin_wait_2,
+    closing,
     close_wait,
     last_ack,
     time_wait,
@@ -225,13 +226,13 @@ pub const Connection = struct {
                     return .acknowledge_peer_close;
                 }
                 if (ack_fin) {
+                    self.retransmit_deadline = 0;
                     self.state = .fin_wait_2;
                     return .send_ack;
                 }
                 if (has_fin and segment.sequence == self.receive_next) {
                     self.receive_next +%= 1;
-                    self.state = .time_wait;
-                    self.time_wait_deadline = now + 2 * initial_rto_ticks;
+                    self.state = .closing;
                     return .acknowledge_peer_close;
                 }
             },
@@ -240,6 +241,12 @@ pub const Connection = struct {
                 self.state = .time_wait;
                 self.time_wait_deadline = now + 2 * initial_rto_ticks;
                 return .acknowledge_peer_close;
+            },
+            .closing => if (ack_fin) {
+                self.retransmit_deadline = 0;
+                self.state = .time_wait;
+                self.time_wait_deadline = now + 2 * initial_rto_ticks;
+                return .send_ack;
             },
             .close_wait => return .none,
             .last_ack => if (ack_fin) {
@@ -257,15 +264,19 @@ pub const Connection = struct {
         return .duplicate_ack;
     }
 
-    pub fn close(self: *Connection) ConnectionError!Action {
+    pub fn close(self: *Connection, now: u64) ConnectionError!Action {
         if (self.state == .established) {
             self.state = .fin_wait_1;
             self.send_next +%= 1;
+            self.retries = 0;
+            self.retransmit_deadline = now + initial_rto_ticks;
             return .send_fin;
         }
         if (self.state == .close_wait) {
             self.state = .last_ack;
             self.send_next +%= 1;
+            self.retries = 0;
+            self.retransmit_deadline = now + initial_rto_ticks;
             return .send_fin;
         }
         return error.InvalidState;
@@ -283,7 +294,7 @@ pub const Connection = struct {
 
     pub fn onTimeout(self: *Connection, now: u64) Action {
         if (self.retransmit_deadline != 0 and now >= self.retransmit_deadline and
-            (self.state == .syn_sent or self.state == .fin_wait_1 or self.state == .last_ack))
+            (self.state == .syn_sent or self.state == .fin_wait_1 or self.state == .closing or self.state == .last_ack))
         {
             if (self.retries >= max_retries) {
                 self.state = .reset;
@@ -354,7 +365,7 @@ test "TCP close handshake and time-wait expiry are bounded" {
         .source_port = 80, .destination_port = 41000, .sequence = 50,
         .acknowledgement = 11, .flags = flag_syn | flag_ack, .window = 1024, .payload = "",
     }, 1);
-    try t.expectEqual(Action.send_fin, try connection.close());
+    try t.expectEqual(Action.send_fin, try connection.close(2));
     try t.expectEqual(State.fin_wait_1, connection.state);
     const peer_fin = Segment{
         .source_port = 80, .destination_port = 41000, .sequence = 51,
