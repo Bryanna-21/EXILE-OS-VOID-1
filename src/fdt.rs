@@ -952,7 +952,10 @@ mod bus_translation_tests {
     #[test]
     fn rejects_overlapping_mmio_windows() {
         let mut mmio = [None; MAX_MMIO_REGIONS];
-        mmio[0] = Some(MemoryRegion { base: 0x1000, size: 0x1000 });
+        mmio[0] = Some(MemoryRegion {
+            base: 0x1000,
+            size: 0x1000,
+        });
         mmio[1] = Some(MemoryRegion {
             base: 0x1800,
             size: 0x1000,
