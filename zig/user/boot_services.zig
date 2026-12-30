@@ -16,6 +16,7 @@ const ethernet = @import("ethernet");
 const arp = @import("arp");
 const ipv4 = @import("ipv4");
 const tcp_sessions = @import("tcp_service");
+const dhcp = @import("dhcp");
 
 const runtime_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.runtime);
 const network_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.network);
@@ -34,6 +35,9 @@ var network_received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
 var network_config: abi.NetworkConfig = undefined;
 var network_gateway_mac = network_types.MacAddress{ .octets = .{ 0, 0, 0, 0, 0, 0 } };
 var network_tcp_manager = tcp_sessions.Manager{};
+var network_lease_manager: ?dhcp.LeaseManager = null;
+var network_dhcp_xid: u32 = 0x4e42_4c31;
+var network_lease_expired = false;
 
 const Status = struct {
     ready: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
@@ -379,11 +383,91 @@ fn networkServiceProbe() bool {
                 network_types.MacAddress.eql(parsed.destination, local_mac))
             {
                 network_gateway_mac = peer_mac;
-                return true;
+                network_lease_manager = dhcp.LeaseManager.init(toDhcpConfiguration(network_config), syscall.ticks());
+                network_lease_expired = false;
+                return network_config.lease_seconds != 0 and network_config.server[0] != 0;
             }
         } else |_| {}
     }
     return false;
+}
+
+fn toDhcpConfiguration(config: abi.NetworkConfig) dhcp.Configuration {
+    return .{
+        .address = config.address,
+        .prefix = config.prefix,
+        .gateway = config.gateway,
+        .dns = config.dns,
+        .mac = config.mac,
+        .lease_seconds = config.lease_seconds,
+        .server = config.server,
+    };
+}
+
+fn fromDhcpConfiguration(config: dhcp.Configuration) abi.NetworkConfig {
+    return .{
+        .address = config.address,
+        .prefix = config.prefix,
+        .reserved = .{ 0, 0, 0 },
+        .gateway = config.gateway,
+        .dns = config.dns,
+        .mac = config.mac,
+        .reserved_tail = .{ 0, 0 },
+        .lease_seconds = config.lease_seconds,
+        .server = config.server,
+    };
+}
+
+fn ingestDhcpReply(frame: []const u8, now: u64) void {
+    const manager = &(network_lease_manager orelse return);
+    const current = toDhcpConfiguration(network_config);
+    const renewed = dhcp.parseReply(frame, network_dhcp_xid, current) catch |err| {
+        if (err == error.Nak) {
+            if (!network_lease_expired) _ = syscall.write("NEBULA-NET: DHCP lease NAK; network paused\n") catch {};
+            network_lease_expired = true;
+        }
+        return;
+    };
+    const updated = fromDhcpConfiguration(renewed);
+    syscall.networkConfigUpdate(&updated) catch return;
+    const route_changed = renewed.address != current.address or renewed.gateway != current.gateway;
+    network_config = updated;
+    manager.apply(renewed, now);
+    network_lease_expired = false;
+    if (route_changed) {
+        // Re-resolve the next-hop MAC before sending any more TCP frames.
+        if (!networkServiceProbe()) network_lease_expired = true;
+    }
+    _ = syscall.write("NEBULA-NET: DHCP lease renewed PASS\n") catch {};
+}
+
+fn serviceDhcpLease(now: u64) void {
+    const manager = &(network_lease_manager orelse return);
+    switch (manager.poll(now)) {
+        .none => {},
+        .expired => {
+            if (!network_lease_expired) {
+                network_lease_expired = true;
+                _ = syscall.write("NEBULA-NET: DHCP lease expired; network paused\n") catch {};
+            }
+        },
+        .renew, .rebind => |action| {
+            network_dhcp_xid = @truncate(now ^ syscall.currentPid() ^ 0x4e42_4c31);
+            if (network_dhcp_xid == 0) network_dhcp_xid = 1;
+            var frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+            const rebind = action == .rebind;
+            const length = dhcp.buildRequest(
+                toDhcpConfiguration(network_config),
+                network_dhcp_xid,
+                network_gateway_mac.octets,
+                rebind,
+                &frame,
+            ) orelse return;
+            if ((syscall.networkSend(frame[0..length]) catch return) == length) {
+                manager.requestSent(now);
+            }
+        },
+    }
 }
 
 fn initializeInputService(service: *input_service.Service) bool {
@@ -525,10 +609,16 @@ fn runNetworkWorkerLoop(id: u8) noreturn {
             if (!sendParent('H', id)) syscall.exit(46);
             last_heartbeat = now;
         }
+        serviceDhcpLease(now);
         const received = syscall.networkReceive(&network_received_frame) catch syscall.exit(55);
-        if (received) |length| ingestTcpFrame(&network_tcp_manager, network_received_frame[0..length], now);
-        if (network_tcp_manager.pollTimeouts(now, &network_frame_buffer) catch null) |retry| {
-            if (!sendTcpFrame(retry)) syscall.exit(56);
+        if (received) |length| {
+            ingestDhcpReply(network_received_frame[0..length], now);
+            if (!network_lease_expired) ingestTcpFrame(&network_tcp_manager, network_received_frame[0..length], now);
+        }
+        if (!network_lease_expired) {
+            if (network_tcp_manager.pollTimeouts(now, &network_frame_buffer) catch null) |retry| {
+                if (!sendTcpFrame(retry)) syscall.exit(56);
+            }
         }
         syscall.sleep(1);
     }
@@ -540,6 +630,11 @@ fn runNetworkWorker(id: u8) noreturn {
         syscall.exit(43);
     }
     if (build_options.service_test) {
+        if (network_lease_manager == null) {
+            _ = sendParentReliable('F', id);
+            syscall.exit(57);
+        }
+        _ = syscall.write("NEBULA-NET: DHCP lease manager PASS\\n") catch {};
         if (!networkTcpPacketPathSelfTest()) {
             _ = sendParentReliable('F', id);
             syscall.exit(54);
