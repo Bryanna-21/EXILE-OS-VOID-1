@@ -1,4 +1,5 @@
 const abi = @import("abi.zig");
+const builtin = @import("builtin");
 const syscall = @import("syscall.zig");
 const supervisor_mod = @import("supervisor.zig");
 const backend_mod = @import("kernel_backend.zig");
@@ -7,6 +8,7 @@ const service_manager = @import("service_manager.zig");
 const build_options = @import("build_options");
 const runtime_manifest = app_registry.manifest_parser;
 const app_registry = @import("app_registry");
+const app_lifecycle = @import("runtime_lifecycle");
 const input_service = @import("input_service");
 
 const network_types = @import("network_types");
@@ -30,6 +32,7 @@ var network_received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
 
 const Status = struct {
     ready: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
+    waiting_to_start: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
     stopped: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
     heartbeats: [service_manifest.services.len]u32 = [_]u32{0} ** service_manifest.services.len,
     last_heartbeat: [service_manifest.services.len]u64 = [_]u64{0} ** service_manifest.services.len,
@@ -58,18 +61,40 @@ fn sendParent(command: u8, id: u8) bool {
     return sendMessage(syscall.parentPid(), command, id);
 }
 
-fn receiveStart(id: u8) bool {
-    var message = abi.IpcMessage{
-        .len = 0,
-        .bytes = [_]u8{0} ** 64,
-    };
-    const length = (syscall.receive(&message) catch return false) orelse return false;
-    if (length != 2 or message.len != 2 or message.bytes[1] != id) return false;
-    if (message.bytes[0] == 'X') {
-        _ = sendParent('T', id);
-        syscall.exit(0);
+/// Startup notifications are sent to a bounded parent IPC queue. Retry when
+/// it is temporarily full so a capability marker cannot crowd out the READY
+/// message that releases the supervisor's startup wait.
+fn sendParentReliable(command: u8, id: u8) bool {
+    var attempts: usize = 0;
+    while (attempts < 2000) : (attempts += 1) {
+        if (sendParent(command, id)) return true;
+        syscall.sleep(1);
     }
-    return message.bytes[0] == 'S';
+    return false;
+}
+
+fn receiveStart(id: u8) bool {
+    var attempts: usize = 0;
+    while (attempts < 2000) : (attempts += 1) {
+        // Re-advertise the receive endpoint until the supervisor acknowledges
+        // it. This supports rendezvous-style IPC as well as queued IPC.
+        if (attempts % 8 == 0) _ = sendParent('W', id);
+        var message = abi.IpcMessage{
+            .len = 0,
+            .bytes = [_]u8{0} ** 64,
+        };
+        if (syscall.receiveNonblocking(&message) catch null) |length| {
+            if (length == 2 and message.len == 2 and message.bytes[1] == id) {
+                if (message.bytes[0] == 'X') {
+                    _ = sendParent('T', id);
+                    syscall.exit(0);
+                }
+                if (message.bytes[0] == 'S') return true;
+            }
+        }
+        syscall.sleep(1);
+    }
+    return false;
 }
 
 fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
@@ -79,6 +104,7 @@ fn recordMessage(status: *Status, message: *const abi.IpcMessage) void {
     if (raw_id >= service_manifest.services.len) return;
     const id: usize = raw_id;
     switch (command) {
+        'W' => status.waiting_to_start[id] = true,
         'R' => {
             status.ready[id] = true;
             status.last_heartbeat[id] = syscall.ticks();
@@ -117,6 +143,22 @@ fn receiveOne(status: *Status, blocking: bool) bool {
     if (length > message.bytes.len or message.len != @as(u32, @intCast(length))) return false;
     recordMessage(status, &message);
     return true;
+}
+
+fn waitForStartWaiter(
+    id: supervisor_mod.Id,
+    supervisor: *supervisor_mod.Supervisor,
+    backend: supervisor_mod.Backend,
+    status: *Status,
+) bool {
+    var attempts: usize = 0;
+    while (!status.waiting_to_start[id] and attempts < 2000) : (attempts += 1) {
+        _ = receiveOne(status, false);
+        const exited = supervisor.pollExit(id, backend) catch return false;
+        if (exited != null or (supervisor.state(id) orelse .failed) != .running) return false;
+        syscall.sleep(1);
+    }
+    return status.waiting_to_start[id];
 }
 
 fn waitForReady(
@@ -204,11 +246,25 @@ fn startNextService(
     if (expected) |wanted| if (id != wanted) return false;
     const pid = supervisor.processId(id) orelse return false;
     if (id == system_ui_id) status.ui_pid = pid;
-    if (!delegateDeviceCapability(id, pid)) return false;
+    if (!delegateDeviceCapability(id, pid)) {
+        _ = syscall.write("NEBULA-SERVICE: device capability delegation failed\n") catch {};
+        return false;
+    }
     status.ready[id] = false;
+    status.waiting_to_start[id] = false;
     status.last_heartbeat[id] = syscall.ticks();
-    if (!sendMessage(pid, 'S', id)) return false;
-    if (!waitForReady(id, supervisor, backend, status)) return false;
+    if (!waitForStartWaiter(id, supervisor, backend, status)) {
+        _ = syscall.write("NEBULA-SERVICE: worker receive handshake failed\n") catch {};
+        return false;
+    }
+    if (!sendMessage(pid, 'S', id)) {
+        _ = syscall.write("NEBULA-SERVICE: worker start message failed\n") catch {};
+        return false;
+    }
+    if (!waitForReady(id, supervisor, backend, status)) {
+        _ = syscall.write("NEBULA-SERVICE: worker readiness failed\n") catch {};
+        return false;
+    }
     if (id == system_ui_id and status.key_event_seen) _ = sendMessage(pid, 'K', system_ui_id);
     return true;
 }
@@ -233,7 +289,7 @@ fn runtimeRegistrySelfTest() bool {
     const manifests = [_][]const u8{
         "id=org.nebula.launcher\nname=Nebula Launcher\nversion=1.0.0\nexecutable=/apps/launcher.elf\npermissions=display,input\n",
         "id=org.nebula.settings\nname=Settings\nversion=1.0.0\nexecutable=/apps/settings.elf\npermissions=storage,display\n",
-        "id=org.nebula.terminal\nname=Terminal\nversion=1.0.0\nexecutable=/apps/terminal.elf\npermissions=none\n",
+        "id=org.nebula.terminal\nname=Terminal\nversion=1.0.0\nexecutable=/apps/terminal.elf\n",
     };
     for (manifests) |source| {
         const manifest = runtime_manifest.parse(source) catch return false;
@@ -243,6 +299,54 @@ fn runtimeRegistrySelfTest() bool {
         runtime_registry.find("org.nebula.launcher") != null and
         runtime_registry.find("org.nebula.settings") != null and
         runtime_registry.find("org.nebula.terminal") != null;
+}
+
+/// Exercise the real file-backed execution path when a filesystem image is
+/// present. Blank-media kernel qualification skips this optional app fixture;
+/// filesystem acceptance profiles create it before the resident services start.
+fn appExecutionSelfTest() ?bool {
+    const executable_path = if (builtin.cpu.arch == .aarch64) "/k9app-a64.elf" else "/k9app-a32.elf";
+    const fd = syscall.open(executable_path, abi.O_RDONLY) catch return null;
+    syscall.close(fd) catch {
+        _ = syscall.write("NEBULA-APP: fixture close failed\n") catch {};
+        return false;
+    };
+
+    const manifest_source = if (builtin.cpu.arch == .aarch64)
+        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a64.elf\n"
+    else
+        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app-a32.elf\n";
+    const manifest = runtime_manifest.parse(manifest_source) catch {
+        _ = syscall.write("NEBULA-APP: manifest parse failed\n") catch {};
+        return false;
+    };
+    var manager = app_lifecycle.Manager{};
+    manager.attachBackend(backend_mod.applicationBackend());
+    const app_id = manager.register(manifest) catch {
+        _ = syscall.write("NEBULA-APP: lifecycle registration failed\n") catch {};
+        return false;
+    };
+    _ = manager.launch(app_id) catch {
+        _ = syscall.write("NEBULA-APP: kernel file execution failed\n") catch {};
+        return false;
+    };
+
+    var attempts: usize = 0;
+    while (attempts < 2000) : (attempts += 1) {
+        const status = manager.poll(app_id) catch {
+            _ = syscall.write("NEBULA-APP: child process poll failed\n") catch {};
+            return false;
+        };
+        if (status) |exit_code| {
+            if (exit_code == 0) return true;
+            _ = syscall.write("NEBULA-APP: child exited with failure status\n") catch {};
+            return false;
+        }
+        syscall.sleep(1);
+    }
+    _ = manager.stop(app_id) catch {};
+    _ = syscall.write("NEBULA-APP: child execution timed out\n") catch {};
+    return false;
 }
 
 fn networkServiceProbe() bool {
@@ -318,42 +422,45 @@ fn renderSystemUi(key_seen: bool, phase: u32) void {
 
 fn runRuntimeWorker(id: u8) noreturn {
     if (!runtimeRegistrySelfTest()) {
-        _ = sendParent('F', id);
+        _ = sendParentReliable('F', id);
         syscall.exit(42);
     }
-    _ = sendParent('M', id);
-    _ = sendParent('R', id);
+    if (appExecutionSelfTest()) |passed| {
+        if (!passed) {
+            _ = sendParentReliable('F', id);
+            syscall.exit(49);
+        }
+        _ = syscall.write("NEBULA-APP: file-backed executable launch PASS\n") catch {};
+    }
+    if (!sendParentReliable('M', id) or !sendParentReliable('R', id)) syscall.exit(50);
     runWorkerLoop(id, null);
 }
 
 fn runNetworkWorker(id: u8) noreturn {
     if (!networkServiceProbe()) {
-        _ = sendParent('F', id);
+        _ = sendParentReliable('F', id);
         syscall.exit(43);
     }
-    _ = sendParent('N', id);
-    _ = sendParent('R', id);
+    if (!sendParentReliable('N', id) or !sendParentReliable('R', id)) syscall.exit(51);
     runWorkerLoop(id, null);
 }
 
 fn runInputWorker(id: u8) noreturn {
     if (!initializeInputService(&input_service_state)) {
-        _ = sendParent('F', id);
+        _ = sendParentReliable('F', id);
         syscall.exit(44);
     }
-    _ = sendParent('I', id);
-    _ = sendParent('R', id);
+    if (!sendParentReliable('I', id) or !sendParentReliable('R', id)) syscall.exit(52);
     runWorkerLoop(id, &input_service_state);
 }
 
 fn runUiWorker(id: u8) noreturn {
     renderSystemUi(false, 0);
     syscall.gpuPresent(ui_pixels[0..]) catch {
-        _ = sendParent('F', id);
+        _ = sendParentReliable('F', id);
         syscall.exit(45);
     };
-    _ = sendParent('D', id);
-    _ = sendParent('R', id);
+    if (!sendParentReliable('D', id) or !sendParentReliable('R', id)) syscall.exit(53);
     runWorkerLoop(id, null);
 }
 
@@ -451,15 +558,14 @@ pub export fn systemUiServiceEntry(_: usize) noreturn {
 }
 
 fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.Backend, status: *Status) bool {
-    // A faulted worker is restarted before shutdown so the graph is always
-    // quiesced through its normal stop handshake rather than abandoned.
+    // Cancel pending retries; stop and reap every worker that still has a process.
     for (service_manifest.services) |descriptor| {
         const id: supervisor_mod.Id = @intFromEnum(descriptor.id);
         _ = supervisor.pollExit(id, backend) catch {};
         if (supervisor.processId(id) != null) continue;
         const state = supervisor.state(id) orelse return false;
-        if (state == .restart_pending) {
-            if (!startNextService(supervisor, backend, id, status)) return false;
+        if (state == .restart_pending or state == .failed) {
+            supervisor.cancelPendingRestart(id) catch return false;
         } else if (state != .stopped) {
             return false;
         }
@@ -473,10 +579,10 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
         if (!sendMessage(pid, 'X', id)) return false;
         var attempts: usize = 0;
         while (!status.stopped[index] and attempts < 2000) : (attempts += 1) {
-            if (!receiveOne(status, true)) {
-                return failQualification("NEBULA-SERVICE: IPC wait failed during runtime crash test\\n");
-            }
+            _ = receiveOne(status, false);
+            if (!status.stopped[index]) syscall.sleep(1);
         }
+        if (!status.stopped[index]) return false;
         const exit_status = supervisor.reap(id, backend) catch return false;
         const final_state = supervisor.state(id) orelse return false;
         if (exit_status != 0 or final_state != .stopped) return false;
@@ -520,6 +626,10 @@ fn runProductionSupervisor(supervisor: *supervisor_mod.Supervisor, backend: supe
 /// daemons remain resident; the CI image uses a bounded exercise and clean shutdown.
 // Avoid partial child trees on kernel-only profiles without the full device grant set.
 fn requiredServiceDevicesAvailable() bool {
+    const block = findDeviceCapability(
+        abi.DEVICE_CLASS_BLOCK,
+        abi.CAP_RIGHT_READ | abi.CAP_RIGHT_TRANSFER,
+    ) != null;
     const network = findDeviceCapability(
         abi.DEVICE_CLASS_NETWORK,
         abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
@@ -532,7 +642,7 @@ fn requiredServiceDevicesAvailable() bool {
         abi.DEVICE_CLASS_GPU,
         abi.CAP_RIGHT_WRITE | abi.CAP_RIGHT_TRANSFER,
     ) != null;
-    return network and input and gpu;
+    return block and network and input and gpu;
 }
 
 pub fn run() ?bool {
@@ -573,16 +683,20 @@ fn runQualificationAfterStart(
 ) bool {
     status.crash_notice_seen = false;
     const runtime_pid = supervisor.processId(runtime_id) orelse
-        return failQualification("NEBULA-SERVICE: runtime worker missing before crash test\\n");
+        return failQualification("NEBULA-SERVICE: runtime worker missing before crash test\n");
     if (!sendMessage(runtime_pid, 'C', runtime_id)) {
-        return failQualification("NEBULA-SERVICE: runtime crash command send failed\\n");
+        return failQualification("NEBULA-SERVICE: runtime crash command send failed\n");
     }
     var crash_wait: usize = 0;
     while (!status.crash_notice_seen and crash_wait < 2000) : (crash_wait += 1) {
-        if (!receiveOne(status, true)) return false;
+        // IPC receive can legitimately return no message before the child has
+        // been scheduled on ARMv7-A. Poll and yield rather than treating that
+        // transient empty queue as a failed crash-notification test.
+        _ = receiveOne(status, false);
+        if (!status.crash_notice_seen) syscall.sleep(1);
     }
     if (!status.crash_notice_seen) {
-        return failQualification("NEBULA-SERVICE: runtime crash notice missing\\n");
+        return failQualification("NEBULA-SERVICE: runtime crash notice missing\n");
     }
 
     var reaped = false;
@@ -594,16 +708,16 @@ fn runQualificationAfterStart(
         if (!reaped) syscall.sleep(1);
     }
     if (!reaped or (supervisor.state(runtime_id) orelse return false) != .restart_pending) {
-        return failQualification("NEBULA-SERVICE: runtime child was not reaped for restart\\n");
+        return failQualification("NEBULA-SERVICE: runtime child was not reaped for restart\n");
     }
     if (!startNextService(supervisor, backend, runtime_id, status)) {
-        return failQualification("NEBULA-SERVICE: runtime restart failed\\n");
+        return failQualification("NEBULA-SERVICE: runtime restart failed\n");
     }
 
     const network_pid = supervisor.processId(network_id) orelse
-        return failQualification("NEBULA-SERVICE: network worker missing before watchdog test\\n");
+        return failQualification("NEBULA-SERVICE: network worker missing before watchdog test\n");
     if (!sendMessage(network_pid, 'H', network_id)) {
-        return failQualification("NEBULA-SERVICE: network hang command send failed\\n");
+        return failQualification("NEBULA-SERVICE: network hang command send failed\n");
     }
     const start_tick = syscall.ticks();
     while (syscall.ticks() -| start_tick < service_test_ticks) {
@@ -646,16 +760,16 @@ fn runQualificationAfterStart(
             ok: bool,
             message: []const u8,
         }{
-            .{ .ok = status.runtime_manifest_ok, .message = "NEBULA-SERVICE: runtime manifest missing\\n" },
-            .{ .ok = status.network_capability_ok, .message = "NEBULA-SERVICE: network capability missing\\n" },
-            .{ .ok = status.input_capability_ok, .message = "NEBULA-SERVICE: input capability missing\\n" },
-            .{ .ok = status.display_capability_ok, .message = "NEBULA-SERVICE: display capability missing\\n" },
-            .{ .ok = status.key_event_seen, .message = "NEBULA-SERVICE: KEY_A event missing\\n" },
-            .{ .ok = status.watchdog_recovered, .message = "NEBULA-SERVICE: watchdog recovery missing\\n" },
-            .{ .ok = status.input_heartbeats_after_key > 0, .message = "NEBULA-SERVICE: input heartbeat after KEY_A missing\\n" },
-            .{ .ok = heartbeats_ok, .message = "NEBULA-SERVICE: heartbeat minimum missing\\n" },
-            .{ .ok = runtime_running, .message = "NEBULA-SERVICE: runtime restart missing\\n" },
-            .{ .ok = stopped, .message = "NEBULA-SERVICE: graceful shutdown failed\\n" },
+            .{ .ok = status.runtime_manifest_ok, .message = "NEBULA-SERVICE: runtime manifest missing\n" },
+            .{ .ok = status.network_capability_ok, .message = "NEBULA-SERVICE: network capability missing\n" },
+            .{ .ok = status.input_capability_ok, .message = "NEBULA-SERVICE: input capability missing\n" },
+            .{ .ok = status.display_capability_ok, .message = "NEBULA-SERVICE: display capability missing\n" },
+            .{ .ok = status.key_event_seen, .message = "NEBULA-SERVICE: KEY_A event missing\n" },
+            .{ .ok = status.watchdog_recovered, .message = "NEBULA-SERVICE: watchdog recovery missing\n" },
+            .{ .ok = status.input_heartbeats_after_key > 0, .message = "NEBULA-SERVICE: input heartbeat after KEY_A missing\n" },
+            .{ .ok = heartbeats_ok, .message = "NEBULA-SERVICE: heartbeat minimum missing\n" },
+            .{ .ok = runtime_running, .message = "NEBULA-SERVICE: runtime restart missing\n" },
+            .{ .ok = stopped, .message = "NEBULA-SERVICE: graceful shutdown failed\n" },
         };
         for (checks) |check| {
             if (!check.ok) {

@@ -140,6 +140,15 @@ pub const Manager = struct {
         }
     }
 
+    /// Cancel a pending retry when the supervisor is shutting the graph down.
+    pub fn cancelRestart(self: *Manager, id: Id) Error!void {
+        const slot = try self.getSlot(id);
+        if (slot.state != .restart_pending and slot.state != .failed) {
+            return error.InvalidState;
+        }
+        slot.state = .stopped;
+    }
+
     pub fn getState(self: *const Manager, id: Id) ?State {
         if (@as(usize, id) >= self.count) return null;
         return self.slots[id].state;

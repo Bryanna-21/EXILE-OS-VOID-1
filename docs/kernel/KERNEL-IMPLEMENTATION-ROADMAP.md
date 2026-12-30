@@ -79,23 +79,25 @@ See K8-INTEGRATION-AND-QUALIFICATION.md for the service graph, ABI semantics, pr
 
 **Next integrated milestone:** convert the K8 service foundation into a coherent QEMU release candidate. Build this as one complete branch rather than splitting it into numbered sub-milestones.
 
+**Current integrated K9 branch work:** adds syscall 37 for capability-checked VFS static-ELF execution, a Zig application lifecycle backend with full-width process handles, a filesystem-seeded AArch64/ARMv7-A executable launch test, Ed25519-signed package v2 validation and a rollback-capable installer interface with an explicit atomic-commit backend contract, a bounded TCP connection/stream state machine, and negotiated VirtIO block flush with QEMU completion evidence. These changes are one integrated K9 branch; they are not split into K9.x milestones.
+
 ### Application execution and desktop integration
 
-- Attach the runtime lifecycle manager to a real kernel process backend; connect manifest validation, process launch, stop, wait/reap and restart to a supported executable format.
-- Implement a bounded, authenticated package-install path with safe extraction, version/length/CRC validation, publisher-signature policy, atomic update/rollback and persistent registry metadata. CRC alone is not authenticity.
+- Implemented in the integrated branch: the runtime lifecycle manager attaches to a kernel process backend; manifest executable paths launch validated static ELF files through the VFS, with stop/poll and direct-child reaping. The filesystem QEMU profile seeds and launches a tiny executable on both supported architectures. Remaining: dynamic linking, complete application ABI and desktop launch integration.
+- Implemented in the integrated branch: package v2 validates bounded metadata and ELF payloads, verifies Ed25519 signatures against a caller-supplied trusted public key, and stages payload writes through a transactional backend with rollback and an atomic-activation contract. Remaining: persistent VFS backend, trust-key provisioning/rotation, registry recovery and install/upgrade/uninstall UI. CRC alone is not authenticity.
 - Wire launcher, settings, file manager, terminal, system monitor and network manager to kernel file/process/service APIs. Keep application permissions separate from kernel-enforced capabilities; never describe userspace manifest flags as a sandbox.
 - Route input-broker events through window focus and the compositor, present a persistent shell/launcher and exercise app launch/close/crash recovery from the UI.
 
 ### Networking
 
 - Complete the bounded IPv4/UDP transport and socket syscalls needed by the runtime, with concurrent endpoint ownership and backpressure tests.
-- Add a bounded TCP state machine and end-to-end loopback/host-network tests, with explicit resource and timeout limits.
-- Add DHCP lease renewal and expiry handling, DNS retry/cache policy and network-service recovery tests. Do not claim Wi-Fi support without a real radio driver and hardware qualification.
+- Implemented in the integrated branch: bounded TCP active-open, sequence/acknowledgement checks, receive buffering, FIN/TIME_WAIT and finite retransmission tests. Remaining: Ethernet/IP packet-path integration, socket syscalls, retransmission timer integration and end-to-end QEMU host-network tests.
+- Remaining: DHCP lease renewal/rebinding and expiry, DNS retry/cache policy and network-service recovery tests. Do not claim Wi-Fi support without a real radio driver and hardware qualification.
 
 ### Storage and reliability
 
-- Negotiate VirtIO block flush only when the device advertises it; submit a real flush request and propagate unsupported/error results. Never report durability for an unsupported operation.
-- Define the crash-consistency contract for NebulaFS and FAT32; add deterministic interruption/reboot tests around metadata and data writes. Do not claim journaled or power-loss-atomic behavior unless the implementation proves it.
+- Implemented in the integrated branch: negotiate VIRTIO_BLK_F_FLUSH only when advertised, submit a real flush request and propagate unsupported/error results; QEMU requires the completed flush marker. Never report durability for an unsupported operation.
+- Remaining: define and strengthen the crash-consistency contract for NebulaFS and FAT32; add deterministic interruption/reboot tests around metadata and data writes. Do not claim journaled or power-loss-atomic behavior unless the implementation proves it.
 - Add storage pressure, process churn, service restart, queue saturation and long-duration QEMU soak tests with retained raw logs.
 
 ### Release engineering and qualification

@@ -136,6 +136,13 @@ pub const Supervisor = struct {
         return status;
     }
 
+    /// Cancel a pending retry when shutting down a failed service graph.
+    pub fn cancelPendingRestart(self: *Supervisor, id: Id) (service_manager.Error || Error)!void {
+        if (@as(usize, id) >= self.manager.count) return error.UnknownService;
+        if (self.launches[id].pid != null) return error.InvalidState;
+        try self.manager.cancelRestart(id);
+    }
+
     pub fn processId(self: *const Supervisor, id: Id) ?u64 {
         if (@as(usize, id) >= self.manager.count) return null;
         return self.launches[id].pid;
@@ -254,6 +261,39 @@ test "supervisor polls crashed children without blocking and schedules bounded r
     fake.exited = false;
     _ = try supervisor.startNext(backend);
     try t.expectEqual(@as(usize, 2), fake.spawns);
+}
+
+test "supervisor cancels a pending restart during graph shutdown" {
+    const t = @import("std").testing;
+    const Fake = struct {
+        exited: bool = false,
+        fn spawn(_: *anyopaque, _: usize, _: usize) anyerror!u64 {
+            return 0x66;
+        }
+        fn wait(_: *anyopaque, _: u64) anyerror!u64 {
+            return 1;
+        }
+        fn poll(ctx: *anyopaque, _: u64) anyerror!?u64 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return if (self.exited) @as(?u64, 1) else null;
+        }
+    };
+    var fake = Fake{};
+    const backend = Backend{
+        .context = &fake,
+        .spawn = Fake.spawn,
+        .wait = Fake.wait,
+        .poll = Fake.poll,
+    };
+    var supervisor = Supervisor{};
+    const id = try supervisor.register("runtime", &.{}, .on_failure, 1, 0x1000, 0);
+    _ = try supervisor.startNext(backend);
+    fake.exited = true;
+    try t.expectEqual(@as(?u64, 1), try supervisor.pollExit(id, backend));
+    try t.expectEqual(State.restart_pending, supervisor.state(id).?);
+    try supervisor.cancelPendingRestart(id);
+    try t.expectEqual(State.stopped, supervisor.state(id).?);
+    try t.expectEqual(@as(?u64, null), supervisor.processId(id));
 }
 
 test "supervisor rejects invalid launch entries and records spawn failures" {

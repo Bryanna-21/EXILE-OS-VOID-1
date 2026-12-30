@@ -39,6 +39,9 @@ use nebula_core::uaccess;
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
 const MAX_USER_IMAGE_PAGES: usize = 256;
+const MAX_EXEC_IMAGE_BYTES: usize = 64 * PAGE as usize;
+static EXEC_IMAGE_BUSY: AtomicBool = AtomicBool::new(false);
+static mut EXEC_IMAGE_BUFFER: [u8; MAX_EXEC_IMAGE_BYTES] = [0; MAX_EXEC_IMAGE_BYTES];
 const MAX_USER_MAPPING_RANGE_PAGES: usize = 512;
 const USER_VA_MIN: u64 = 0x0000_1000;
 const USER_VA_MAX: u64 = 0xe000_0000;
@@ -80,6 +83,7 @@ pub const SYS_CAP_DUPLICATE: u64 = 33;
 pub const SYS_TERMINATE_CHILD: u64 = 34;
 pub const SYS_WAIT_NONBLOCK: u64 = 35;
 pub const SYS_RECV_NONBLOCK: u64 = 36;
+pub const SYS_EXEC_FILE: u64 = 37;
 
 const DEVICE_CLASS_BLOCK: u64 = 1;
 const DEVICE_CLASS_NETWORK: u64 = 2;
@@ -301,6 +305,35 @@ fn process_table() -> &'static mut ProcessTable {
 fn handle_table() -> &'static mut HandleTable {
     // SAFETY: all access is serialized by the single-CPU kernel lock or trap context.
     unsafe { &mut *(&raw mut HANDLE_TABLE) }
+}
+
+fn file_open_required_rights(flags: u32) -> Option<u8> {
+    let access_mode = flags & 0x3;
+    if access_mode > 2 {
+        return None;
+    }
+    let mut required = 0u8;
+    if access_mode == 0 || access_mode == 2 {
+        required |= 1;
+    }
+    if access_mode == 1 || access_mode == 2 || (flags & (0x40 | 0x200 | 0x400)) != 0 {
+        required |= 2;
+    }
+    Some(required)
+}
+
+#[cfg(test)]
+mod file_open_rights_tests {
+    use super::*;
+
+    #[test]
+    fn read_and_write_open_modes_require_matching_device_rights() {
+        assert_eq!(file_open_required_rights(0), Some(1));
+        assert_eq!(file_open_required_rights(1), Some(2));
+        assert_eq!(file_open_required_rights(2), Some(3));
+        assert_eq!(file_open_required_rights(0x40), Some(3));
+        assert_eq!(file_open_required_rights(3), None);
+    }
 }
 
 /// Check a process-scoped grant before entering a privileged device operation.
@@ -934,6 +967,47 @@ fn frames() -> &'static mut FramePool<'static> {
 
 pub fn with_frames<R>(f: impl FnOnce(&mut FramePool<'static>) -> R) -> R {
     locked(|| f(frames()))
+}
+
+/// Drain address-space releases deferred by earlier user-process exits.
+/// The caller must be running under the kernel root; an active process root is
+/// never destroyed. This is also used to establish a stable frame baseline in
+/// the boot-time process-reclamation qualification.
+pub fn reclaim_pending_user_images() -> bool {
+    locked(|| {
+        let active = unsafe { ACTIVE_SPACE };
+        for slot in 1..MAX_THREADS {
+            let pending = unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] };
+            if pending && slot != active {
+                release_user_image_locked(slot);
+            }
+        }
+        (1..MAX_THREADS).all(|slot| !unsafe { PENDING_ADDRESS_SPACE_RELEASE[slot] })
+    })
+}
+
+/// Reclaim kernel stacks belonging to dead threads once the caller is running
+/// on a different stack. Zombie user processes retain their stacks until reap.
+pub fn reclaim_dead_kernel_stacks() -> bool {
+    locked(|| {
+        let current = sched().current;
+        let mut released = true;
+        for slot in 1..MAX_THREADS {
+            if slot == current || sched().threads[slot].state != ThreadState::Dead {
+                continue;
+            }
+            let stack = unsafe { KSTACKS[slot] };
+            if stack == 0 {
+                continue;
+            }
+            if frames().free_contig(stack, STACK_FRAMES).is_err() {
+                released = false;
+            } else {
+                unsafe { KSTACKS[slot] = 0 };
+            }
+        }
+        released
+    })
 }
 
 /// Physical root for a live dynamic process address space, if the slot has one.
@@ -1678,6 +1752,18 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
                                 device.irq,
                                 capacity
                             );
+                            if crate::virtio_blk::supports_flush() {
+                                match locked(crate::virtio_blk::flush) {
+                                    Ok(()) => kprintln!("virtio-blk: flush barrier PASS"),
+                                    Err(error) => {
+                                        kprintln!("virtio-blk: flush barrier failed: {:?}", error)
+                                    }
+                                }
+                            } else {
+                                kprintln!(
+                                    "virtio-blk: flush barrier unsupported; durability not claimed"
+                                );
+                            }
                             // Never write test markers into an attached disk. Mount only
                             // an existing, validated NebulaFS volume; unknown media stays untouched.
                             mount_nebula_filesystem(capacity);
@@ -1829,7 +1915,7 @@ pub extern "C" fn kmain(dtb_ptr: usize) -> ! {
     );
     // Allocate the heap arena from managed RAM instead of placing it in .bss.
     // This preserves the A32 boot-image size limit while keeping the arena identity mapped.
-    const KERNEL_HEAP_FRAMES: usize = 64; // 256 KiB
+    const KERNEL_HEAP_FRAMES: usize = 256; // 1 MiB
     let heap_backing = with_frames(|pool| pool.alloc_contig(KERNEL_HEAP_FRAMES))
         .unwrap_or_else(|| fatal("kernel heap backing allocation failed"));
     let heap_backing = usize::try_from(heap_backing)
@@ -3391,6 +3477,118 @@ fn load_user_elf_pages(slot: usize, bytes: &[u8], plan: &LoadPlan) -> Result<usi
     })
 }
 
+/// Load an executable from the caller's mounted VFS and create a direct child.
+/// The single shared staging buffer is guarded across preemption; no userspace
+/// pointer or device DMA address is ever passed to the ELF loader.
+fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
+    if !process_has_block_right(slot, RIGHT_READ) {
+        kprintln!("file-exec: caller lacks block READ capability");
+        return None;
+    }
+    if EXEC_IMAGE_BUSY
+        .compare_exchange(false, true, SeqCst, SeqCst)
+        .is_err()
+    {
+        kprintln!("file-exec: staging buffer is busy");
+        return None;
+    }
+    struct BusyGuard;
+    impl Drop for BusyGuard {
+        fn drop(&mut self) {
+            EXEC_IMAGE_BUSY.store(false, SeqCst);
+        }
+    }
+    let _busy_guard = BusyGuard;
+
+    let fd = match with_nebula_vfs(|filesystem| filesystem.open(slot, path, 0)) {
+        Some(Ok(fd)) => fd,
+        Some(Err(error)) => {
+            kprintln!("file-exec: VFS open failed: {:?}", error);
+            return None;
+        }
+        None => {
+            kprintln!("file-exec: VFS is unavailable");
+            return None;
+        }
+    };
+    let mut image_len = 0usize;
+    let mut failed = false;
+    loop {
+        let mut chunk = [0u8; nebula_core::fs::MAX_FILE_BYTES];
+        let read = with_nebula_vfs(|filesystem| filesystem.read(slot, fd, &mut chunk));
+        match read {
+            Some(Ok(0)) => break,
+            Some(Ok(count)) if count <= chunk.len() => {
+                let Some(end) = image_len.checked_add(count) else {
+                    failed = true;
+                    break;
+                };
+                if end > MAX_EXEC_IMAGE_BYTES {
+                    failed = true;
+                    break;
+                }
+                // SAFETY: EXEC_IMAGE_BUSY grants exclusive ownership of this
+                // bounded kernel buffer until BusyGuard drops.
+                unsafe {
+                    EXEC_IMAGE_BUFFER[image_len..end].copy_from_slice(&chunk[..count]);
+                }
+                image_len = end;
+            }
+            Some(Err(error)) => {
+                kprintln!("file-exec: VFS read failed: {:?}", error);
+                failed = true;
+                break;
+            }
+            None => {
+                kprintln!("file-exec: VFS read unavailable");
+                failed = true;
+                break;
+            }
+            Some(Ok(count)) => {
+                kprintln!("file-exec: invalid VFS read count {}", count);
+                failed = true;
+                break;
+            }
+        }
+    }
+    let close = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
+    let close_ok = matches!(close, Some(Ok(())));
+    if failed || !close_ok || image_len == 0 {
+        if !close_ok {
+            kprintln!("file-exec: VFS close failed");
+        }
+        if image_len == 0 {
+            kprintln!("file-exec: executable is empty");
+        }
+        unsafe {
+            EXEC_IMAGE_BUFFER[..image_len].fill(0);
+        }
+        return None;
+    }
+    // SAFETY: the busy guard prevents another exec syscall from modifying the
+    // staging bytes until the validated ELF has been copied into owned frames.
+    let load_result = {
+        let image = unsafe { &EXEC_IMAGE_BUFFER[..image_len] };
+        spawn_user_elf_detailed(image, 5)
+    };
+    // Do not retain executable bytes in the shared kernel staging buffer after
+    // the process owns its private mapped image.
+    unsafe {
+        EXEC_IMAGE_BUFFER[..image_len].fill(0);
+    }
+    let child_slot = match load_result {
+        Ok(child_slot) => child_slot,
+        Err(mapped_pages) => {
+            kprintln!(
+                "file-exec: ELF spawn failed after {} mapped pages",
+                mapped_pages
+            );
+            return None;
+        }
+    };
+    Some(process_id(child_slot))
+}
+
 /// Start a kernel-resident EL0/PL0 test task. Production userspace children must use
 /// `spawn_embedded_entry`, which maps the embedded ELF into the new address space.
 pub fn spawn_user(entry: usize, arg: usize, prio: u8) -> Option<usize> {
@@ -3409,7 +3607,10 @@ fn spawn_user_elf_detailed(bytes: &[u8], prio: u8) -> Result<usize, usize> {
     } else {
         Machine::Arm
     };
-    let plan = elf::validate(bytes, machine).map_err(|_| 0usize)?;
+    let plan = elf::validate(bytes, machine).map_err(|error| {
+        kprintln!("file-exec: ELF validation rejected image: {:?}", error);
+        0usize
+    })?;
     spawn_user_elf_plan(bytes, &plan, prio, plan.entry as usize, 0)
 }
 
@@ -3447,7 +3648,10 @@ fn spawn_user_elf_plan(
     // are installed. The outer lock prevents IRQ-driven scheduling from observing
     // a partially initialized process.
     locked(|| {
-        let slot = spawn(entry, arg, prio, true).ok_or(0usize)?;
+        let slot = spawn(entry, arg, prio, true).ok_or_else(|| {
+            kprintln!("file-exec: no scheduler slot or kernel stack available");
+            0usize
+        })?;
         match load_user_elf_pages(slot, bytes, plan) {
             Ok(_) => Ok(slot),
             Err(mapped_pages) => {
@@ -3786,6 +3990,15 @@ fn wait_child_locked(parent_slot: usize, pid: u64) -> Option<u64> {
                     if process_table().reap(parent_pid, pid).is_err() {
                         fatal("process registry refused child reap");
                     }
+                    // A zombie no longer executes on its kernel stack. Reclaim it
+                    // during reap instead of retaining four frames until slot reuse.
+                    let kernel_stack = KSTACKS[child];
+                    if kernel_stack != 0 {
+                        if frames().free_contig(kernel_stack, STACK_FRAMES).is_err() {
+                            fatal("reaped child kernel stack bookkeeping is corrupt");
+                        }
+                        KSTACKS[child] = 0;
+                    }
                     revoke_ipc_channel_locked(child);
                     handle_table().revoke_all(pid);
                     sched().threads[child].state = ThreadState::Dead;
@@ -3877,6 +4090,15 @@ pub fn reap_user_for_test(id: usize) -> bool {
             revoke_ipc_channel_locked(id);
             handle_table().revoke_all(pid);
             release_user_image_locked(id);
+            // The self-test reaper has the same ownership duty as wait_child:
+            // a dead slot must not retain its kernel-stack allocation.
+            let kernel_stack = KSTACKS[id];
+            if kernel_stack != 0 {
+                if frames().free_contig(kernel_stack, STACK_FRAMES).is_err() {
+                    fatal("self-test reaped kernel stack bookkeeping is corrupt");
+                }
+                KSTACKS[id] = 0;
+            }
             sched().threads[id].state = ThreadState::Dead;
             PROCESS_IDS[id] = 0;
             PARENT_IDS[id] = 0;
@@ -4083,6 +4305,24 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             }
             _ => fr.set_ret(ERR),
         }
+        return f;
+    }
+    if n == SYS_EXEC_FILE {
+        if !from_user {
+            fr.set_ret(ERR);
+            return f;
+        }
+        let slot = sched().current;
+        let mut path_bytes = [0u8; nebula_core::fs::vfs::MAX_PATH];
+        let Some(path_len) = copy_user_path(slot, a0, &mut path_bytes) else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        let Ok(path) = core::str::from_utf8(&path_bytes[..path_len]) else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        fr.set_ret(spawn_user_file(slot, path).unwrap_or(ERR));
         return f;
     }
     if n == SYS_TERMINATE_CHILD {
@@ -4513,6 +4753,20 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             return f;
         }
         let slot = sched().current;
+        let Ok(flags) = u32::try_from(a1) else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        let Some(required_rights) = file_open_required_rights(flags) else {
+            fr.set_ret(ERR);
+            return f;
+        };
+        if (required_rights & 1 != 0 && !process_has_block_right(slot, RIGHT_READ))
+            || (required_rights & 2 != 0 && !process_has_block_right(slot, RIGHT_WRITE))
+        {
+            fr.set_ret(ERR);
+            return f;
+        }
         let mut path_bytes = [0u8; nebula_core::fs::vfs::MAX_PATH];
         let Some(path_len) = copy_user_path(slot, a0, &mut path_bytes) else {
             fr.set_ret(ERR);
@@ -4522,11 +4776,7 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         };
-        if a1 > u32::MAX as u64 {
-            fr.set_ret(ERR);
-            return f;
-        }
-        let opened = with_nebula_vfs(|filesystem| filesystem.open(slot, path, a1 as u32));
+        let opened = with_nebula_vfs(|filesystem| filesystem.open(slot, path, flags));
         let Some(Ok(fd)) = opened else {
             fr.set_ret(ERR);
             return f;

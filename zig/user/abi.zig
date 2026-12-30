@@ -32,6 +32,7 @@ pub const SYS_CAP_DUPLICATE: u64 = 33;
 pub const SYS_TERMINATE_CHILD: u64 = 34;
 pub const SYS_WAIT_NONBLOCK: u64 = 35;
 pub const SYS_RECV_NONBLOCK: u64 = 36;
+pub const SYS_EXEC_FILE: u64 = 37;
 pub const DEVICE_CLASS_BLOCK: u32 = 1;
 pub const DEVICE_CLASS_NETWORK: u32 = 2;
 pub const DEVICE_CLASS_INPUT: u32 = 3;
@@ -124,6 +125,7 @@ test "kernel ABI syscall numbers remain stable" {
     try std.testing.expectEqual(@as(u64, 34), SYS_TERMINATE_CHILD);
     try std.testing.expectEqual(@as(u64, 35), SYS_WAIT_NONBLOCK);
     try std.testing.expectEqual(@as(u64, 36), SYS_RECV_NONBLOCK);
+    try std.testing.expectEqual(@as(u64, 37), SYS_EXEC_FILE);
     try std.testing.expectEqual(@as(u64, 26), SYS_NET_CONFIG);
     try std.testing.expectEqual(@as(u64, 27), SYS_INPUT_READ);
     try std.testing.expectEqual(@as(u64, 28), SYS_NET_SEND);

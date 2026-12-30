@@ -89,6 +89,20 @@ pub fn gpuPresent(pixels: []const u32) abi.Error!void {
     if (result != @as(u64, @intCast(abi.GPU_FRAME_BYTES))) return error.KernelRejected;
 }
 
+/// Load and launch a statically linked ELF from the mounted VFS.
+/// The kernel requires the caller's block READ capability and validates the
+/// complete ELF before publishing the child process.
+pub fn execFile(path: []const u8) abi.Error!u64 {
+    if (path.len == 0 or path.len >= abi.MAX_PATH) return error.InvalidLength;
+    var terminated: [abi.MAX_PATH]u8 = [_]u8{0} ** abi.MAX_PATH;
+    @memcpy(terminated[0..path.len], path);
+    return try abi.decode(invoke(
+        abi.SYS_EXEC_FILE,
+        @intCast(@intFromPtr(&terminated)),
+        0,
+    ));
+}
+
 pub fn spawn(entry: usize, arg: usize) abi.Error!u64 {
     return abi.decode(invoke(abi.SYS_SPAWN, @intCast(entry), @intCast(arg)));
 }

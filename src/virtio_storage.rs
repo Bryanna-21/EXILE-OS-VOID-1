@@ -19,8 +19,8 @@ fn map_error(error: crate::virtio_blk::BlockError) -> KernelError {
     match error {
         crate::virtio_blk::BlockError::Timeout => KernelError::Timeout,
         crate::virtio_blk::BlockError::SectorOutOfRange => KernelError::Io,
+        crate::virtio_blk::BlockError::UnsupportedVersion => KernelError::Unsupported,
         crate::virtio_blk::BlockError::BadTransport
-        | crate::virtio_blk::BlockError::UnsupportedVersion
         | crate::virtio_blk::BlockError::QueueUnavailable
         | crate::virtio_blk::BlockError::CapacityUnavailable
         | crate::virtio_blk::BlockError::IoError(_) => KernelError::Io,
@@ -49,9 +49,9 @@ impl BlockDevice for VirtioBlockDevice {
         crate::kernel::locked(|| crate::virtio_blk::write_sector(sector, input)).map_err(map_error)
     }
 
-    // The current legacy transport does not negotiate VIRTIO_BLK_F_FLUSH.
-    // Do not report a durability barrier that the hardware path cannot provide.
+    // A successful return means the device explicitly advertised and completed
+    // VIRTIO_BLK_T_FLUSH. Unsupported devices remain explicitly non-durable.
     fn flush(&mut self) -> Result<()> {
-        Err(KernelError::Unsupported)
+        crate::kernel::locked(crate::virtio_blk::flush).map_err(map_error)
     }
 }

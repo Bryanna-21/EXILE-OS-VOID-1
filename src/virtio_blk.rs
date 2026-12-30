@@ -26,9 +26,17 @@ const REG_QUEUE_NUM: usize = 0x038;
 const REG_QUEUE_ALIGN: usize = 0x03c;
 const REG_QUEUE_PFN: usize = 0x040;
 const REG_QUEUE_NOTIFY: usize = 0x050;
+const REG_DEVICE_FEATURES: usize = 0x010;
+const REG_DEVICE_FEATURES_SEL: usize = 0x014;
 const REG_STATUS: usize = 0x070;
 const REG_CONFIG: usize = 0x100;
 const REQUEST_READ: u32 = 0;
+const REQUEST_FLUSH: u32 = 4;
+const FEATURE_FLUSH: u32 = 1 << 9;
+
+const fn negotiate_features(offered: u32) -> u32 {
+    offered & FEATURE_FLUSH
+}
 const SECTOR_BYTES: usize = 512;
 const POLL_LIMIT: usize = 20_000_000;
 
@@ -128,6 +136,7 @@ static mut DEVICE_BASE: usize = 0;
 static mut DEVICE_MMIO_BASE: usize = 0;
 static mut DEVICE_WINDOW_SIZE: u64 = 0;
 static mut CAPACITY_SECTORS: u64 = 0;
+static mut FLUSH_SUPPORTED: bool = false;
 static mut LAST_USED_INDEX: u16 = 0;
 const DMA_DEVICE_ID: u32 = 1;
 static mut DMA_DOMAIN: DmaDomain = DmaDomain::new();
@@ -191,8 +200,13 @@ fn initialize_inner(base: u64, window_size: u64, reset: bool) -> Result<u64, Blo
     }
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE);
     mmio_write(base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
+    // Negotiate only the optional legacy VirtIO block flush feature. Unknown
+    // feature bits remain disabled; a missing bit must never imply durability.
+    mmio_write(base, REG_DEVICE_FEATURES_SEL, 0);
+    let offered_features = mmio_read(base, REG_DEVICE_FEATURES);
+    let negotiated_features = negotiate_features(offered_features);
     mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
-    mmio_write(base, REG_GUEST_FEATURES, 0);
+    mmio_write(base, REG_GUEST_FEATURES, negotiated_features);
     mmio_write(
         base,
         REG_STATUS,
@@ -301,6 +315,7 @@ fn initialize_inner(base: u64, window_size: u64, reset: bool) -> Result<u64, Blo
         DEVICE_MMIO_BASE = base;
         DEVICE_WINDOW_SIZE = window_size;
         CAPACITY_SECTORS = capacity;
+        FLUSH_SUPPORTED = negotiated_features & FEATURE_FLUSH != 0;
     }
     Ok(capacity)
 }
@@ -403,6 +418,95 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
             next: 2,
         };
         (*queue).descriptors[2] = Descriptor {
+            address: status as u64,
+            length: 1,
+            flags: DESC_WRITE,
+            next: 0,
+        };
+
+        let available_index = read_volatile(addr_of!((*queue).available.index));
+        let ring_slot = (available_index as usize) & (QUEUE_SIZE - 1);
+        write_volatile(addr_of_mut!((*queue).available.ring[ring_slot]), 0);
+        write_volatile(
+            addr_of_mut!((*queue).available.index),
+            available_index.wrapping_add(1),
+        );
+        fence(Ordering::SeqCst);
+        mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
+
+        let mut completed = false;
+        for _ in 0..POLL_LIMIT {
+            fence(Ordering::SeqCst);
+            let used_index = read_volatile(addr_of!((*queue).used.index));
+            if used_index != LAST_USED_INDEX {
+                LAST_USED_INDEX = used_index;
+                completed = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !completed {
+            return Err(BlockError::Timeout);
+        }
+        fence(Ordering::SeqCst);
+        let request_status = read_volatile(status);
+        if request_status != 0 {
+            return Err(BlockError::IoError(request_status));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the transport and device negotiated VIRTIO_BLK_F_FLUSH.
+pub fn supports_flush() -> bool {
+    unsafe { FLUSH_SUPPORTED }
+}
+
+/// Submit VIRTIO_BLK_T_FLUSH only when the device explicitly advertised it.
+/// The request is never emulated with a successful no-op.
+pub fn flush() -> Result<(), BlockError> {
+    unsafe {
+        if DEVICE_BASE == 0 {
+            return Err(BlockError::BadTransport);
+        }
+        if !FLUSH_SUPPORTED {
+            return Err(BlockError::UnsupportedVersion);
+        }
+        REQUEST.request_type = REQUEST_FLUSH;
+        REQUEST.reserved = 0;
+        REQUEST.sector = 0;
+        REQUEST_STATUS = 0xff;
+
+        let queue = addr_of_mut!(QUEUE);
+        let request = addr_of_mut!(REQUEST);
+        let status = addr_of_mut!(REQUEST_STATUS);
+        if !dma_authorized(
+            DMA_QUEUE_MAPPING,
+            queue as u64,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceRead,
+        ) || !dma_authorized(
+            DMA_QUEUE_MAPPING,
+            queue as u64,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaAccess::DeviceWrite,
+        ) || !dma_authorized(
+            DMA_REQUEST_MAPPING,
+            request as u64,
+            core::mem::size_of::<BlockRequest>(),
+            DmaAccess::DeviceRead,
+        ) || !dma_authorized(DMA_STATUS_MAPPING, status as u64, 1, DmaAccess::DeviceWrite)
+        {
+            return Err(BlockError::DmaViolation);
+        }
+
+        (*queue).descriptors[0] = Descriptor {
+            address: request as u64,
+            length: core::mem::size_of::<BlockRequest>() as u32,
+            flags: DESC_NEXT,
+            next: 1,
+        };
+        (*queue).descriptors[1] = Descriptor {
             address: status as u64,
             length: 1,
             flags: DESC_WRITE,
@@ -562,4 +666,16 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+
+    #[test]
+    fn flush_is_negotiated_only_when_advertised() {
+        assert_eq!(negotiate_features(0), 0);
+        assert_eq!(negotiate_features(FEATURE_FLUSH), FEATURE_FLUSH);
+        assert_eq!(negotiate_features(u32::MAX), FEATURE_FLUSH);
+    }
 }

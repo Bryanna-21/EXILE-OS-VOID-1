@@ -2,7 +2,7 @@
 //! hands it the saved stack pointer of the thread being stopped and gets back the saved
 //! stack pointer of the thread to resume. Thread 0 is the idle thread.
 
-pub const MAX_THREADS: usize = 8;
+pub const MAX_THREADS: usize = 16;
 pub const IDLE: usize = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

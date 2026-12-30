@@ -476,6 +476,14 @@ pub extern "C" fn supervisor(_: usize) {
     check("200 yields return and time is monotonic", ticks() >= before);
     let v = arch::psci(psci_conduit(), 0x8400_0000);
     check("PSCI_VERSION reports >= 1.0", v != u32::MAX && v >> 16 >= 1);
+    check(
+        "deferred user address spaces are reclaimed before frame baseline",
+        crate::kernel::reclaim_pending_user_images(),
+    );
+    check(
+        "dead kernel-thread stacks are reclaimed before frame baseline",
+        crate::kernel::reclaim_dead_kernel_stacks(),
+    );
     let init_frames_before = with_frames(|pool| pool.free_frames());
     let init_pids = (
         crate::kernel::spawn_embedded_init(),
@@ -520,10 +528,23 @@ pub extern "C" fn supervisor(_: usize) {
         "two independently loaded Zig init ELF processes execute and exit cleanly",
         init_results == Some((Some(EXITED), Some(EXITED))),
     );
+    let deferred_reclaimed_after_init = crate::kernel::reclaim_pending_user_images();
+    check(
+        "deferred user address spaces are reclaimed after init exit",
+        deferred_reclaimed_after_init,
+    );
+    let dead_stacks_reclaimed_after_init = crate::kernel::reclaim_dead_kernel_stacks();
+    check(
+        "dead kernel-thread stacks are reclaimed after init exit",
+        dead_stacks_reclaimed_after_init,
+    );
+    let init_frames_after = with_frames(|pool| pool.free_frames());
     check(
         "simultaneous managed ELF address spaces release all frames after reap",
         init_results == Some((Some(EXITED), Some(EXITED)))
-            && with_frames(|pool| pool.free_frames()) == init_frames_before,
+            && deferred_reclaimed_after_init
+            && dead_stacks_reclaimed_after_init
+            && init_frames_after == init_frames_before,
     );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
     kprintln!("-- done: {p} passed, {f} failed --");

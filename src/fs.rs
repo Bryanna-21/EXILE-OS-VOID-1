@@ -685,8 +685,8 @@ impl<D: SectorDevice> NebulaVfs<D> {
         }
     }
 
-    /// Descriptor close is not a durability barrier. Writes are synchronous; this
-    /// transport does not implement the optional block-cache flush feature.
+    /// Closing a dirty descriptor requests a sync. Read-only closes do not flush;
+    /// unsupported device flush is tolerated by this VFS adapter.
     pub fn close(&mut self, owner: usize, fd: usize) -> crate::error::Result<()> {
         let result = match &mut self.inner {
             MountedVfs::Nebula(vfs) => vfs.close(owner, fd),

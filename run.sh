@@ -105,6 +105,7 @@ cat "$log"
 wait "$inject_pid" || true
 grep -q "NEBULA-MOBILE SELFTEST: PASS" "$log"
 grep -q "virtio-mmio: Block" "$log"
+grep -q "virtio-blk: flush barrier PASS" "$log"
 grep -q "virtio-mmio: Network" "$log"
 grep -q "virtio-mmio: Gpu" "$log"
 grep -q "virtio-mmio: Input" "$log"
@@ -141,6 +142,8 @@ if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-UI: persistent VirtIO-GPU scanout PASS" "$log"
   if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
     grep -q "NEBULA-INIT: file syscalls PASS" "$log"
+    grep -q "NEBULA-INIT: app execution fixture ready PASS" "$log"
+    grep -q "NEBULA-APP: file-backed executable launch PASS" "$log"
     if [[ "${PERSISTENCE_TEST:-0}" == "1" ]]; then
       grep -q "NEBULA-INIT: file persistence PASS" "$log"
     fi
