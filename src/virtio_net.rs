@@ -334,30 +334,38 @@ fn initialize_inner(
             return Err(NetError::DmaViolation);
         }
 
-        nebula_core::dma_cache::sync_for_device(
-            rx_queue as usize,
-            core::mem::size_of::<LegacyQueue>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(
-            tx_queue as usize,
-            core::mem::size_of::<LegacyQueue>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(
-            rx_buffers as usize,
-            core::mem::size_of::<[PacketBuffer; QUEUE_SIZE]>(),
-            DmaDirection::FromDevice,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(
-            tx_buffer as usize,
-            TX_BUFFER_SIZE,
-            DmaDirection::ToDevice,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                rx_queue as usize,
+                core::mem::size_of::<LegacyQueue>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                tx_queue as usize,
+                core::mem::size_of::<LegacyQueue>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                rx_buffers as usize,
+                core::mem::size_of::<[PacketBuffer; QUEUE_SIZE]>(),
+                DmaDirection::FromDevice,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                tx_buffer as usize,
+                TX_BUFFER_SIZE,
+                DmaDirection::ToDevice,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
         mmio_write(base, REG_GUEST_PAGE_SIZE, PAGE_SIZE as u32);
         configure_queue(base, 0, rx_address)?;
         configure_queue(base, 1, tx_address)?;
@@ -434,18 +442,22 @@ fn transmit(frame: &[u8]) -> Result<(), NetError> {
             addr_of_mut!((*queue).available.index),
             available.wrapping_add(1),
         );
-        nebula_core::dma_cache::sync_for_device(
-            queue as usize,
-            core::mem::size_of::<LegacyQueue>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(
-            buffer as usize,
-            frame.len() + VNET_HEADER_SIZE,
-            DmaDirection::ToDevice,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                queue as usize,
+                core::mem::size_of::<LegacyQueue>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                buffer as usize,
+                frame.len() + VNET_HEADER_SIZE,
+                DmaDirection::ToDevice,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 1);
 
@@ -458,12 +470,14 @@ fn transmit(frame: &[u8]) -> Result<(), NetError> {
         }
 
         for _ in 0..POLL_LIMIT {
-            nebula_core::dma_cache::sync_for_cpu(
-                addr_of!((*queue).used) as usize,
-                core::mem::size_of::<UsedRing>(),
-                DmaDirection::Bidirectional,
-            )
-            .map_err(|_| NetError::DmaViolation)?;
+            unsafe {
+    nebula_core::dma_cache::sync_for_cpu(
+                    addr_of!((*queue).used) as usize,
+                    core::mem::size_of::<UsedRing>(),
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| NetError::DmaViolation)?;
+}
             fence(Ordering::SeqCst);
             let used = read_volatile(addr_of!((*queue).used.index));
             if used != TX_LAST_USED {
@@ -491,12 +505,14 @@ fn receive_dhcp_offer(
         let queue = addr_of_mut!(RX_QUEUE);
         let buffers = addr_of_mut!(RX_BUFFERS);
         for _ in 0..POLL_LIMIT {
-            nebula_core::dma_cache::sync_for_cpu(
-                addr_of!((*queue).used) as usize,
-                core::mem::size_of::<UsedRing>(),
-                DmaDirection::Bidirectional,
-            )
-            .map_err(|_| NetError::DmaViolation)?;
+            unsafe {
+    nebula_core::dma_cache::sync_for_cpu(
+                    addr_of!((*queue).used) as usize,
+                    core::mem::size_of::<UsedRing>(),
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| NetError::DmaViolation)?;
+}
             fence(Ordering::SeqCst);
             let used = read_volatile(addr_of!((*queue).used.index));
             if used == RX_LAST_USED {
@@ -530,12 +546,14 @@ fn receive_dhcp_offer(
             if !valid_dma {
                 return Err(NetError::DmaViolation);
             }
-            nebula_core::dma_cache::sync_for_cpu(
-                addr_of!((*buffers)[id].0) as usize,
-                RX_BUFFER_SIZE,
-                DmaDirection::FromDevice,
-            )
-            .map_err(|_| NetError::DmaViolation)?;
+            unsafe {
+    nebula_core::dma_cache::sync_for_cpu(
+                    addr_of!((*buffers)[id].0) as usize,
+                    RX_BUFFER_SIZE,
+                    DmaDirection::FromDevice,
+                )
+                .map_err(|_| NetError::DmaViolation)?;
+}
             let accepted = if length >= VNET_HEADER_SIZE && length <= RX_BUFFER_SIZE {
                 let bytes = &(*buffers)[id].0;
                 nebula_core::net::parse_dhcp_offer(&bytes[VNET_HEADER_SIZE..length], transaction_id)
@@ -552,18 +570,22 @@ fn receive_dhcp_offer(
                 addr_of_mut!((*queue).available.index),
                 available.wrapping_add(1),
             );
-            nebula_core::dma_cache::sync_for_device(
-                addr_of!((*queue).available) as usize,
-                core::mem::size_of::<AvailableRing>(),
-                DmaDirection::Bidirectional,
-            )
-            .map_err(|_| NetError::DmaViolation)?;
-            nebula_core::dma_cache::sync_for_device(
-                addr_of!((*buffers)[id].0) as usize,
-                RX_BUFFER_SIZE,
-                DmaDirection::FromDevice,
-            )
-            .map_err(|_| NetError::DmaViolation)?;
+            unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                    addr_of!((*queue).available) as usize,
+                    core::mem::size_of::<AvailableRing>(),
+                    DmaDirection::Bidirectional,
+                )
+                .map_err(|_| NetError::DmaViolation)?;
+}
+            unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                    addr_of!((*buffers)[id].0) as usize,
+                    RX_BUFFER_SIZE,
+                    DmaDirection::FromDevice,
+                )
+                .map_err(|_| NetError::DmaViolation)?;
+}
             fence(Ordering::SeqCst);
             mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
             if let Some(configuration) = accepted {
@@ -639,12 +661,14 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
         }
         let queue = addr_of_mut!(RX_QUEUE);
         let buffers = addr_of_mut!(RX_BUFFERS);
-        nebula_core::dma_cache::sync_for_cpu(
-            addr_of!((*queue).used) as usize,
-            core::mem::size_of::<UsedRing>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_cpu(
+                addr_of!((*queue).used) as usize,
+                core::mem::size_of::<UsedRing>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
         let used = read_volatile(addr_of!((*queue).used.index));
         if used == RX_LAST_USED {
             return Ok(None);
@@ -676,12 +700,14 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
         if !valid_dma {
             return Err(NetError::DmaViolation);
         }
-        nebula_core::dma_cache::sync_for_cpu(
-            addr_of!((*buffers)[id].0) as usize,
-            RX_BUFFER_SIZE,
-            DmaDirection::FromDevice,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_cpu(
+                addr_of!((*buffers)[id].0) as usize,
+                RX_BUFFER_SIZE,
+                DmaDirection::FromDevice,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
         let frame_len = length.saturating_sub(VNET_HEADER_SIZE);
         let valid_length = length >= VNET_HEADER_SIZE + 14
             && length <= RX_BUFFER_SIZE
@@ -704,18 +730,22 @@ pub fn receive_frame(output: &mut [u8]) -> Result<Option<usize>, NetError> {
             addr_of_mut!((*queue).available.index),
             available.wrapping_add(1),
         );
-        nebula_core::dma_cache::sync_for_device(
-            addr_of!((*queue).available) as usize,
-            core::mem::size_of::<AvailableRing>(),
-            DmaDirection::Bidirectional,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
-        nebula_core::dma_cache::sync_for_device(
-            addr_of!((*buffers)[id].0) as usize,
-            RX_BUFFER_SIZE,
-            DmaDirection::FromDevice,
-        )
-        .map_err(|_| NetError::DmaViolation)?;
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                addr_of!((*queue).available) as usize,
+                core::mem::size_of::<AvailableRing>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
+        unsafe {
+    nebula_core::dma_cache::sync_for_device(
+                addr_of!((*buffers)[id].0) as usize,
+                RX_BUFFER_SIZE,
+                DmaDirection::FromDevice,
+            )
+            .map_err(|_| NetError::DmaViolation)?;
+}
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
         if !valid_length {
