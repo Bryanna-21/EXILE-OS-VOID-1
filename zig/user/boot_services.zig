@@ -207,17 +207,17 @@ fn startNextService(
     const pid = supervisor.processId(id) orelse return false;
     if (id == system_ui_id) status.ui_pid = pid;
     if (!delegateDeviceCapability(id, pid)) {
-        _ = syscall.write("NEBULA-SERVICE: device capability delegation failed\\n") catch {};
+        _ = syscall.write("NEBULA-SERVICE: device capability delegation failed\n") catch {};
         return false;
     }
     status.ready[id] = false;
     status.last_heartbeat[id] = syscall.ticks();
     if (!sendMessage(pid, 'S', id)) {
-        _ = syscall.write("NEBULA-SERVICE: worker start message failed\\n") catch {};
+        _ = syscall.write("NEBULA-SERVICE: worker start message failed\n") catch {};
         return false;
     }
     if (!waitForReady(id, supervisor, backend, status)) {
-        _ = syscall.write("NEBULA-SERVICE: worker readiness failed\\n") catch {};
+        _ = syscall.write("NEBULA-SERVICE: worker readiness failed\n") catch {};
         return false;
     }
     if (id == system_ui_id and status.key_event_seen) _ = sendMessage(pid, 'K', system_ui_id);
