@@ -17,6 +17,8 @@ pub struct DhcpConfiguration {
     pub dns: [u8; 4],
     pub mac: [u8; 6],
     pub reserved_tail: [u8; 2],
+    pub lease_seconds: u32,
+    pub server: [u8; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +131,8 @@ pub fn parse_dhcp_offer(frame: &[u8], transaction_id: u32) -> Option<DhcpConfigu
     let mut prefix = None;
     let mut gateway = [0u8; 4];
     let mut dns = [0u8; 4];
+    let mut lease_seconds = 3600u32;
+    let mut server = [frame[ip + 12], frame[ip + 13], frame[ip + 14], frame[ip + 15]];
     let mut message_is_offer = false;
     let mut cursor = dhcp + BOOTP_FIXED + 4;
     while cursor < options_end {
@@ -183,6 +187,21 @@ pub fn parse_dhcp_offer(frame: &[u8], transaction_id: u32) -> Option<DhcpConfigu
                 }
                 dns.copy_from_slice(&frame[cursor..cursor + 4]);
             }
+            51 => {
+                if length != 4 {
+                    return None;
+                }
+                lease_seconds = u32::from_be_bytes(frame[cursor..end].try_into().ok()?);
+                if lease_seconds == 0 {
+                    return None;
+                }
+            }
+            54 => {
+                if length != 4 {
+                    return None;
+                }
+                server.copy_from_slice(&frame[cursor..end]);
+            }
             _ => {}
         }
         cursor = end;
@@ -198,6 +217,8 @@ pub fn parse_dhcp_offer(frame: &[u8], transaction_id: u32) -> Option<DhcpConfigu
         dns,
         mac: [0; 6],
         reserved_tail: [0; 2],
+        lease_seconds,
+        server,
     })
 }
 
