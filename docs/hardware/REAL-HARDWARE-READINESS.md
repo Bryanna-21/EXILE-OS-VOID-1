@@ -39,11 +39,12 @@ The software `DmaDomain` remains an authorization/range checker. It is **not** a
 
 The Actions history contains repeated failures during the recent integrated-system work. The most hardware-relevant examples were QEMU boot/qualification failures rather than formatting failures:
 
-- A 2026-12-29 AArch64 run built successfully and passed most kernel self-tests, but service-worker processes faulted during supervised-service startup. The log ended with `NEBULA-INIT: supervised services FAIL`; the generic kernel self-test PASS line did not mean the complete system acceptance test had passed.
-- A 2026-12-30 ARMv7-A run reached the same broad stage but reported `NEBULA-SERVICE: worker readiness failed` and `NEBULA-INIT: supervised services FAIL`.
-- The current mainline QEMU qualification run after those changes completed successfully on both AArch64 and ARMv7-A. The boot harness also checks the supervised-service success markers, so these older regressions are not silently accepted as a complete boot.
+- A 2026-12-28 AArch64 run rejected embedded service child entry points, reported `NEBULA-INIT: supervised services FAIL`, and failed the simultaneous managed-ELF address-space frame-reclamation self-test (48 passed, 1 failed). This was a real memory/process-lifecycle regression, not a formatter issue. [Run 52385472217](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/52385472217).
+- A 2026-12-29 AArch64 run built successfully and passed most kernel self-tests, but service-worker processes faulted during supervised-service startup. The log ended with `NEBULA-INIT: supervised services FAIL`; the generic kernel self-test PASS line did not mean the complete system acceptance test had passed. [Run 52613932125](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/52613932125).
+- A 2026-12-30 ARMv7-A run reached the same broad stage but reported `NEBULA-SERVICE: worker readiness failed` and `NEBULA-INIT: supervised services FAIL`. [Run 52718239262](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/52718239262).
+- The later mainline QEMU qualification run completed successfully on both AArch64 and ARMv7-A. The boot harness checks the supervised-service success markers, so these older regressions are not silently accepted as a complete boot. [Run 52731328330](https://github.com/Bryanna-21/EXILE-OS-VOID-1/actions/runs/52731328330).
 
-The service failures are historical regressions that current QEMU qualification now catches. They should remain in the regression suite.
+The service/ELF failures are historical regressions that current QEMU qualification now catches. They should remain in the regression suite.
 
 ## Qualification rule
 
