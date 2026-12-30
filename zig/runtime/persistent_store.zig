@@ -16,7 +16,7 @@ pub const max_package_bytes: usize = 16 * 1024 * 1024 + 1104;
 const max_index_bytes: usize = 320;
 const index_magic = "NBLIDX1\x00";
 pub const max_packages: usize = 24;
-const catalog_magic = "NBLCAT1\\x00";
+const catalog_magic = "NBLCAT1\x00";
 const catalog_paths = [_][]const u8{ "/nebula-catalog-a", "/nebula-catalog-b" };
 const O_RDONLY: u32 = 0;
 const O_RDWR_CREATE_TRUNC: u32 = 0x40 | 2 | 0x200;
@@ -35,6 +35,7 @@ pub const Recovered = struct {
     payload_len: usize,
     generation: u32,
     slot: u8,
+    payload_crc: u32,
 };
 
 pub const Store = struct {
@@ -46,6 +47,7 @@ pub const Store = struct {
     stage_slot: u8 = 0,
     expected_len: usize = 0,
     written_len: usize = 0,
+    stage_crc: u32 = 0xffff_ffff,
     staged_manifest: manifest_mod.Manifest = .{},
 
     pub fn init(io: Io) Store {
@@ -66,7 +68,7 @@ pub const Store = struct {
             const path = storagePath("ni", self.storage_slot, @intCast(index), &path_buffer);
             const record = self.readIndex(path) catch continue;
             if (best == null or newer(record.generation, best.?.generation)) {
-                if (self.validateSlot(record.slot, record.payload_len)) {
+                if (self.validateSlot(record.slot, record.payload_len, record.payload_crc)) {
                     best = record;
                     best_index = @intCast(index);
                 }
@@ -95,14 +97,16 @@ pub const Store = struct {
         const fd = self.io.open_fn(self.io.context, path, O_RDONLY) catch return error.Io;
         defer self.io.close_fn(self.io.context, fd) catch {};
         var offset: usize = 0;
+        var crc: u32 = 0xffff_ffff;
         while (offset < active.payload_len) {
             const count = self.io.read_fn(self.io.context, fd, output[offset..active.payload_len]) catch return error.Io;
             if (count == 0 or count > active.payload_len - offset) return error.Corrupt;
+            crc = crc32Update(crc, output[offset .. offset + count]);
             offset += count;
         }
         var probe: [1]u8 = undefined;
         const extra = self.io.read_fn(self.io.context, fd, &probe) catch return error.Io;
-        if (extra != 0) return error.Corrupt;
+        if (extra != 0 or ~crc != active.payload_crc) return error.Corrupt;
         return output[0..offset];
     }
 
@@ -119,6 +123,7 @@ pub const Store = struct {
         self.stage_slot = slot;
         self.expected_len = payload_len;
         self.written_len = 0;
+        self.stage_crc = 0xffff_ffff;
         self.staged_manifest = manifest.*;
     }
 
@@ -132,6 +137,7 @@ pub const Store = struct {
             if (count == 0 or count > bytes.len - written) return error.Io;
             written += count;
         }
+        self.stage_crc = crc32Update(self.stage_crc, bytes);
         self.written_len += written;
     }
 
@@ -148,6 +154,7 @@ pub const Store = struct {
             self.nextGeneration(),
             self.stage_slot,
             self.expected_len,
+            ~self.stage_crc,
             &self.staged_manifest,
         ) catch return error.Io;
         const next_index: u8 = 1 - self.active_index;
@@ -169,6 +176,7 @@ pub const Store = struct {
             .payload_len = self.expected_len,
             .generation = self.nextGeneration(),
             .slot = self.stage_slot,
+            .payload_crc = ~self.stage_crc,
         };
         self.active_index = next_index;
         self.expected_len = 0;
@@ -181,6 +189,7 @@ pub const Store = struct {
         self.stage_fd = null;
         self.expected_len = 0;
         self.written_len = 0;
+        self.stage_crc = 0xffff_ffff;
     }
 
     fn nextGeneration(self: *const Store) u32 {
@@ -205,7 +214,7 @@ pub const Store = struct {
         return decodeIndex(bytes[0..length]);
     }
 
-    fn validateSlot(self: *Store, slot: u8, expected_len: usize) bool {
+    fn validateSlot(self: *Store, slot: u8, expected_len: usize, expected_crc: u32) bool {
         if (slot > 1 or expected_len == 0 or expected_len > max_package_bytes) return false;
         var path_buffer: [6]u8 = undefined;
         const path = storagePath("np", self.storage_slot, slot, &path_buffer);
@@ -213,14 +222,16 @@ pub const Store = struct {
         defer self.io.close_fn(self.io.context, fd) catch {};
         var buffer: [2048]u8 = undefined;
         var total: usize = 0;
+        var crc: u32 = 0xffff_ffff;
         while (total < expected_len) {
             const wanted = @min(buffer.len, expected_len - total);
             const count = self.io.read_fn(self.io.context, fd, buffer[0..wanted]) catch return false;
             if (count == 0 or count > wanted) return false;
+            crc = crc32Update(crc, buffer[0..count]);
             total += count;
         }
         var probe: [1]u8 = undefined;
-        return (self.io.read_fn(self.io.context, fd, &probe) catch return false) == 0;
+        return (self.io.read_fn(self.io.context, fd, &probe) catch return false) == 0 and ~crc == expected_crc;
     }
 };
 
@@ -531,8 +542,8 @@ fn read32(bytes: []const u8, offset: usize) u32 {
         (@as(u32, bytes[offset + 3]) << 24);
 }
 
-fn crc32(bytes: []const u8) u32 {
-    var crc: u32 = 0xffff_ffff;
+fn crc32Update(initial: u32, bytes: []const u8) u32 {
+    var crc = initial;
     for (bytes) |byte| {
         crc ^= byte;
         for (0..8) |_| {
@@ -540,19 +551,23 @@ fn crc32(bytes: []const u8) u32 {
             crc = (crc >> 1) ^ (0xedb8_8320 & mask);
         }
     }
-    return ~crc;
+    return crc;
+}
+
+fn crc32(bytes: []const u8) u32 {
+    return ~crc32Update(0xffff_ffff, bytes);
 }
 
 fn newer(a: u32, b: u32) bool {
     return @as(i32, @bitCast(a -% b)) > 0;
 }
 
-fn encodeIndex(output: []u8, generation: u32, slot: u8, payload_len: usize, manifest: *const manifest_mod.Manifest) Error!usize {
+fn encodeIndex(output: []u8, generation: u32, slot: u8, payload_len: usize, payload_crc: u32, manifest: *const manifest_mod.Manifest) Error!usize {
     const id = manifest.idSlice();
     const name = manifest.nameSlice();
     const version = manifest.versionSlice();
     const executable = manifest.executableSlice();
-    const length = 24 + id.len + name.len + version.len + executable.len + 4;
+    const length = 28 + id.len + name.len + version.len + executable.len + 4;
     if (length > output.len or slot > 1 or payload_len > max_package_bytes) return error.Io;
     @memcpy(output[0..8], index_magic);
     write32(output, 8, generation);
@@ -563,7 +578,8 @@ fn encodeIndex(output: []u8, generation: u32, slot: u8, payload_len: usize, mani
     output[16] = @intCast(executable.len);
     output[17] = manifest.permissions;
     write32(output, 20, @intCast(payload_len));
-    var cursor: usize = 24;
+    write32(output, 24, payload_crc);
+    var cursor: usize = 28;
     for ([_][]const u8{ id, name, version, executable }) |field| {
         @memcpy(output[cursor .. cursor + field.len], field);
         cursor += field.len;
@@ -573,12 +589,12 @@ fn encodeIndex(output: []u8, generation: u32, slot: u8, payload_len: usize, mani
 }
 
 fn decodeIndex(bytes: []const u8) Error!Recovered {
-    if (bytes.len < 28 or !std.mem.eql(u8, bytes[0..8], index_magic)) return error.Corrupt;
+    if (bytes.len < 32 or !std.mem.eql(u8, bytes[0..8], index_magic)) return error.Corrupt;
     const id_len: usize = bytes[13];
     const name_len: usize = bytes[14];
     const version_len: usize = bytes[15];
     const executable_len: usize = bytes[16];
-    const expected = 24 + id_len + name_len + version_len + executable_len + 4;
+    const expected = 28 + id_len + name_len + version_len + executable_len + 4;
     if (bytes[12] > 1 or id_len == 0 or id_len > manifest_mod.max_id or
         name_len == 0 or name_len > manifest_mod.max_name or
         version_len == 0 or version_len > manifest_mod.max_version or
@@ -588,7 +604,7 @@ fn decodeIndex(bytes: []const u8) Error!Recovered {
         return error.Corrupt;
     }
     var manifest = manifest_mod.Manifest{};
-    var cursor: usize = 24;
+    var cursor: usize = 28;
     @memcpy(manifest.id[0..id_len], bytes[cursor .. cursor + id_len]);
     manifest.id_len = @intCast(id_len);
     cursor += id_len;
@@ -606,6 +622,7 @@ fn decodeIndex(bytes: []const u8) Error!Recovered {
         .payload_len = read32(bytes, 20),
         .generation = read32(bytes, 8),
         .slot = bytes[12],
+        .payload_crc = read32(bytes, 24),
     };
 }
 
