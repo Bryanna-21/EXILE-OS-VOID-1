@@ -381,7 +381,7 @@ test "TCP close handshake and time-wait expiry are bounded" {
 }
 
 test "TCP retransmission budget expires instead of retrying forever" {
-    const t = std.testing;
+    const t = @import("std").testing;
     var connection = Connection{};
     _ = try connection.activeOpen(.{ 192, 0, 2, 1 }, .{ 192, 0, 2, 2 }, 42000, 80, 1, 0);
     var now: u64 = initial_rto_ticks;
