@@ -97,7 +97,7 @@ struct LegacyQueue {
     used: UsedRing,
 }
 
-#[repr(C)]
+#[repr(C, align(4096))]
 struct BlockRequest {
     request_type: u32,
     reserved: u32,
@@ -130,8 +130,12 @@ static mut REQUEST: BlockRequest = BlockRequest {
     reserved: 0,
     sector: 0,
 };
-static mut DATA: [u8; SECTOR_BYTES] = [0; SECTOR_BYTES];
-static mut REQUEST_STATUS: u8 = 0xff;
+#[repr(C, align(4096))]
+struct BlockData([u8; SECTOR_BYTES]);
+#[repr(C, align(4096))]
+struct BlockStatus(u8);
+static mut DATA: BlockData = BlockData([0; SECTOR_BYTES]);
+static mut REQUEST_STATUS: BlockStatus = BlockStatus(0xff);
 static mut DEVICE_BASE: usize = 0;
 static mut DEVICE_MMIO_BASE: usize = 0;
 static mut DEVICE_WINDOW_SIZE: u64 = 0;
@@ -238,8 +242,8 @@ fn initialize_inner(base: u64, window_size: u64, reset: bool) -> Result<u64, Blo
             return Err(BlockError::QueueUnavailable);
         }
         let request = addr_of_mut!(REQUEST);
-        let data = addr_of_mut!(DATA);
-        let status = addr_of_mut!(REQUEST_STATUS);
+        let data = addr_of_mut!(DATA.0);
+        let status = addr_of_mut!(REQUEST_STATUS.0);
         let domain = addr_of_mut!(DMA_DOMAIN);
         (*domain).revoke_device(DMA_DEVICE_ID);
         DMA_QUEUE_MAPPING = Some(
@@ -291,11 +295,17 @@ fn initialize_inner(base: u64, window_size: u64, reset: bool) -> Result<u64, Blo
             (*domain).revoke_device(DMA_DEVICE_ID);
             return Err(BlockError::DmaViolation);
         }
+        nebula_core::dma_cache::sync_for_device(
+            queue as usize,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaDirection::Bidirectional,
+        )
+        .map_err(|_| BlockError::DmaViolation)?;
         mmio_write(base, REG_GUEST_PAGE_SIZE, PAGE_SIZE as u32);
         mmio_write(base, REG_QUEUE_NUM, QUEUE_SIZE as u32);
         mmio_write(base, REG_QUEUE_ALIGN, PAGE_SIZE as u32);
         mmio_write(base, REG_QUEUE_PFN, (queue_address >> 12) as u32);
-        REQUEST_STATUS = 0xff;
+        REQUEST_STATUS.0 = 0xff;
         LAST_USED_INDEX = 0;
     }
 
@@ -375,8 +385,8 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
 
         let queue = addr_of_mut!(QUEUE);
         let request = addr_of_mut!(REQUEST);
-        let data = addr_of_mut!(DATA) as *mut u8;
-        let status = addr_of_mut!(REQUEST_STATUS);
+        let data = addr_of_mut!(DATA.0) as *mut u8;
+        let status = addr_of_mut!(REQUEST_STATUS.0);
         if !dma_authorized(
             DMA_QUEUE_MAPPING,
             queue as u64,
@@ -431,11 +441,31 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
             addr_of_mut!((*queue).available.index),
             available_index.wrapping_add(1),
         );
+        nebula_core::dma_cache::sync_for_device(
+            queue as usize,
+            core::mem::size_of::<LegacyQueue>(),
+            DmaDirection::Bidirectional,
+        )
+        .map_err(|_| BlockError::DmaViolation)?;
+        nebula_core::dma_cache::sync_for_device(
+            request as usize,
+            core::mem::size_of::<BlockRequest>(),
+            DmaDirection::ToDevice,
+        )
+        .map_err(|_| BlockError::DmaViolation)?;
+        nebula_core::dma_cache::sync_for_device(status as usize, 1, DmaDirection::FromDevice)
+            .map_err(|_| BlockError::DmaViolation)?;
         fence(Ordering::SeqCst);
         mmio_write(DEVICE_BASE, REG_QUEUE_NOTIFY, 0);
 
         let mut completed = false;
         for _ in 0..POLL_LIMIT {
+            nebula_core::dma_cache::sync_for_cpu(
+                queue as usize,
+                core::mem::size_of::<LegacyQueue>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| BlockError::DmaViolation)?;
             fence(Ordering::SeqCst);
             let used_index = read_volatile(addr_of!((*queue).used.index));
             if used_index != LAST_USED_INDEX {
@@ -448,6 +478,8 @@ pub fn write_sector(sector: u64, input: &[u8; SECTOR_BYTES]) -> Result<(), Block
         if !completed {
             return Err(BlockError::Timeout);
         }
+        nebula_core::dma_cache::sync_for_cpu(status as usize, 1, DmaDirection::FromDevice)
+            .map_err(|_| BlockError::DmaViolation)?;
         fence(Ordering::SeqCst);
         let request_status = read_volatile(status);
         if request_status != 0 {
@@ -525,6 +557,12 @@ pub fn flush() -> Result<(), BlockError> {
 
         let mut completed = false;
         for _ in 0..POLL_LIMIT {
+            nebula_core::dma_cache::sync_for_cpu(
+                queue as usize,
+                core::mem::size_of::<LegacyQueue>(),
+                DmaDirection::Bidirectional,
+            )
+            .map_err(|_| BlockError::DmaViolation)?;
             fence(Ordering::SeqCst);
             let used_index = read_volatile(addr_of!((*queue).used.index));
             if used_index != LAST_USED_INDEX {
@@ -661,6 +699,8 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
         if request_status != 0 {
             return Err(BlockError::IoError(request_status));
         }
+        nebula_core::dma_cache::sync_for_cpu(data as usize, SECTOR_BYTES, DmaDirection::FromDevice)
+            .map_err(|_| BlockError::DmaViolation)?;
         for (index, byte) in output.iter_mut().enumerate() {
             *byte = read_volatile(data.add(index));
         }
