@@ -12,7 +12,7 @@ pub const Error = error{
     TransactionBusy,
 };
 
-pub const max_package_bytes: usize = 16 * 1024 * 1024;
+pub const max_package_bytes: usize = 16 * 1024 * 1024 + 1104;
 const max_index_bytes: usize = 320;
 const index_magic = "NBLIDX1\x00";
 const slot_paths = [_][]const u8{ "/nebula-package-a.bin", "/nebula-package-b.bin" };
@@ -139,14 +139,15 @@ pub const Store = struct {
         ) catch return error.Io;
         const next_index: u8 = 1 - self.active_index;
         const index_fd = try self.io.open_fn(self.io.context, index_paths[next_index], O_RDWR_CREATE_TRUNC);
-        var wrote = false;
-        self.io.write_fn(self.io.context, index_fd, record[0..length]) catch {
+        const count = self.io.write_fn(self.io.context, index_fd, record[0..length]) catch {
             self.io.close_fn(self.io.context, index_fd) catch {};
             return error.Io;
         };
-        wrote = true;
+        if (count != length) {
+            self.io.close_fn(self.io.context, index_fd) catch {};
+            return error.Io;
+        }
         self.io.close_fn(self.io.context, index_fd) catch return error.Io;
-        if (!wrote) return error.Io;
 
         self.active = .{
             .manifest = self.staged_manifest,
@@ -201,7 +202,8 @@ pub const Store = struct {
             if (count == 0 or count > wanted) return false;
             total += count;
         }
-        return true;
+        var probe: [1]u8 = undefined;
+        return (self.io.read_fn(self.io.context, fd, &probe) catch return false) == 0;
     }
 };
 
