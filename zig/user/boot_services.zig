@@ -254,7 +254,7 @@ fn appExecutionSelfTest() ?bool {
     syscall.close(fd) catch return false;
 
     const manifest = runtime_manifest.parse(
-        "id=org.nebula.k9-exec-test\\nname=K9 Execution Test\\nversion=1.0.0\\nexecutable=/k9app.elf\\npermissions=none\\n",
+        "id=org.nebula.k9-exec-test\nname=K9 Execution Test\nversion=1.0.0\nexecutable=/k9app.elf\npermissions=none\n",
     ) catch return false;
     var manager = app_lifecycle.Manager{};
     manager.attachBackend(backend_mod.applicationBackend());
@@ -352,7 +352,7 @@ fn runRuntimeWorker(id: u8) noreturn {
             _ = sendParent('F', id);
             syscall.exit(49);
         }
-        _ = syscall.write("NEBULA-APP: file-backed executable launch PASS\\n") catch {};
+        _ = syscall.write("NEBULA-APP: file-backed executable launch PASS\n") catch {};
     }
     _ = sendParent('M', id);
     _ = sendParent('R', id);
@@ -507,7 +507,7 @@ fn stopServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_mod.
         var attempts: usize = 0;
         while (!status.stopped[index] and attempts < 2000) : (attempts += 1) {
             if (!receiveOne(status, true)) {
-                return failQualification("NEBULA-SERVICE: IPC wait failed during runtime crash test\\n");
+                return failQualification("NEBULA-SERVICE: IPC wait failed during runtime crash test\n");
             }
         }
         const exit_status = supervisor.reap(id, backend) catch return false;
@@ -610,16 +610,16 @@ fn runQualificationAfterStart(
 ) bool {
     status.crash_notice_seen = false;
     const runtime_pid = supervisor.processId(runtime_id) orelse
-        return failQualification("NEBULA-SERVICE: runtime worker missing before crash test\\n");
+        return failQualification("NEBULA-SERVICE: runtime worker missing before crash test\n");
     if (!sendMessage(runtime_pid, 'C', runtime_id)) {
-        return failQualification("NEBULA-SERVICE: runtime crash command send failed\\n");
+        return failQualification("NEBULA-SERVICE: runtime crash command send failed\n");
     }
     var crash_wait: usize = 0;
     while (!status.crash_notice_seen and crash_wait < 2000) : (crash_wait += 1) {
         if (!receiveOne(status, true)) return false;
     }
     if (!status.crash_notice_seen) {
-        return failQualification("NEBULA-SERVICE: runtime crash notice missing\\n");
+        return failQualification("NEBULA-SERVICE: runtime crash notice missing\n");
     }
 
     var reaped = false;
@@ -631,16 +631,16 @@ fn runQualificationAfterStart(
         if (!reaped) syscall.sleep(1);
     }
     if (!reaped or (supervisor.state(runtime_id) orelse return false) != .restart_pending) {
-        return failQualification("NEBULA-SERVICE: runtime child was not reaped for restart\\n");
+        return failQualification("NEBULA-SERVICE: runtime child was not reaped for restart\n");
     }
     if (!startNextService(supervisor, backend, runtime_id, status)) {
-        return failQualification("NEBULA-SERVICE: runtime restart failed\\n");
+        return failQualification("NEBULA-SERVICE: runtime restart failed\n");
     }
 
     const network_pid = supervisor.processId(network_id) orelse
-        return failQualification("NEBULA-SERVICE: network worker missing before watchdog test\\n");
+        return failQualification("NEBULA-SERVICE: network worker missing before watchdog test\n");
     if (!sendMessage(network_pid, 'H', network_id)) {
-        return failQualification("NEBULA-SERVICE: network hang command send failed\\n");
+        return failQualification("NEBULA-SERVICE: network hang command send failed\n");
     }
     const start_tick = syscall.ticks();
     while (syscall.ticks() -| start_tick < service_test_ticks) {
@@ -683,16 +683,16 @@ fn runQualificationAfterStart(
             ok: bool,
             message: []const u8,
         }{
-            .{ .ok = status.runtime_manifest_ok, .message = "NEBULA-SERVICE: runtime manifest missing\\n" },
-            .{ .ok = status.network_capability_ok, .message = "NEBULA-SERVICE: network capability missing\\n" },
-            .{ .ok = status.input_capability_ok, .message = "NEBULA-SERVICE: input capability missing\\n" },
-            .{ .ok = status.display_capability_ok, .message = "NEBULA-SERVICE: display capability missing\\n" },
-            .{ .ok = status.key_event_seen, .message = "NEBULA-SERVICE: KEY_A event missing\\n" },
-            .{ .ok = status.watchdog_recovered, .message = "NEBULA-SERVICE: watchdog recovery missing\\n" },
-            .{ .ok = status.input_heartbeats_after_key > 0, .message = "NEBULA-SERVICE: input heartbeat after KEY_A missing\\n" },
-            .{ .ok = heartbeats_ok, .message = "NEBULA-SERVICE: heartbeat minimum missing\\n" },
-            .{ .ok = runtime_running, .message = "NEBULA-SERVICE: runtime restart missing\\n" },
-            .{ .ok = stopped, .message = "NEBULA-SERVICE: graceful shutdown failed\\n" },
+            .{ .ok = status.runtime_manifest_ok, .message = "NEBULA-SERVICE: runtime manifest missing\n" },
+            .{ .ok = status.network_capability_ok, .message = "NEBULA-SERVICE: network capability missing\n" },
+            .{ .ok = status.input_capability_ok, .message = "NEBULA-SERVICE: input capability missing\n" },
+            .{ .ok = status.display_capability_ok, .message = "NEBULA-SERVICE: display capability missing\n" },
+            .{ .ok = status.key_event_seen, .message = "NEBULA-SERVICE: KEY_A event missing\n" },
+            .{ .ok = status.watchdog_recovered, .message = "NEBULA-SERVICE: watchdog recovery missing\n" },
+            .{ .ok = status.input_heartbeats_after_key > 0, .message = "NEBULA-SERVICE: input heartbeat after KEY_A missing\n" },
+            .{ .ok = heartbeats_ok, .message = "NEBULA-SERVICE: heartbeat minimum missing\n" },
+            .{ .ok = runtime_running, .message = "NEBULA-SERVICE: runtime restart missing\n" },
+            .{ .ok = stopped, .message = "NEBULA-SERVICE: graceful shutdown failed\n" },
         };
         for (checks) |check| {
             if (!check.ok) {
