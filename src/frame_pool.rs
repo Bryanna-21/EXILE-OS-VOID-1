@@ -784,7 +784,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn repeated_shared_lease_churn_restores_every_frame_and_rejects_stale_tokens() {
         let mut bits = [0u64; 1];
         let mut leases = FrameLeaseStore::new();
@@ -806,6 +805,8 @@ mod tests {
             assert_eq!(pool.release_lease(recipient, shared), Err(PoolError::StaleLease));
         }
     }
+
+    #[test]
     fn malformed_regions_and_metadata_capacity_are_rejected() {
         let mut bits = [0; 1];
         let mut lease_store = FrameLeaseStore::new();
