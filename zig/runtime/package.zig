@@ -193,13 +193,22 @@ test "signed package authenticates metadata and executable for the selected arch
     const parsed = try validateSigned(&bytes, key_pair.public_key.toBytes(), 183);
     const wrong_seed = [_]u8{0x43} ** Ed25519.KeyPair.seed_length;
     const wrong_key = try Ed25519.KeyPair.create(wrong_seed);
-    try t.expectError(error.InvalidSignature, validateSigned(&bytes, wrong_key.public_key.toBytes(), 183));
+    try t.expectError(
+        error.InvalidSignature,
+        validateSigned(&bytes, wrong_key.public_key.toBytes(), 183),
+    );
     try t.expectEqualStrings("org.nebula.signed", parsed.manifest.idSlice());
     try t.expectEqualSlices(u8, &executable, parsed.payload);
-    try t.expectError(error.InvalidExecutable, validateSigned(&bytes, key_pair.public_key.toBytes(), 40));
+    try t.expectError(
+        error.InvalidExecutable,
+        validateSigned(&bytes, key_pair.public_key.toBytes(), 40),
+    );
 
     bytes[header_size] ^= 1;
-    try t.expectError(error.InvalidManifest, validateSigned(&bytes, key_pair.public_key.toBytes(), 183));
+    try t.expectError(
+        error.InvalidManifest,
+        validateSigned(&bytes, key_pair.public_key.toBytes(), 183),
+    );
 
     // Recompute the non-authenticating CRC after tampering: Ed25519 must still
     // reject the altered executable because the publisher signature covers it.
@@ -210,5 +219,8 @@ test "signed package authenticates metadata and executable for the selected arch
     tampered[crc_offset + 1] = @truncate(tampered_crc >> 16);
     tampered[crc_offset + 2] = @truncate(tampered_crc >> 8);
     tampered[crc_offset + 3] = @truncate(tampered_crc);
-    try t.expectError(error.InvalidSignature, validateSigned(&tampered, key_pair.public_key.toBytes(), 183));
+    try t.expectError(
+        error.InvalidSignature,
+        validateSigned(&tampered, key_pair.public_key.toBytes(), 183),
+    );
 }
