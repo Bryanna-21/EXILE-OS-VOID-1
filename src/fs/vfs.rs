@@ -64,6 +64,7 @@ struct OpenFile {
     offset: u32,
     flags: u32,
     cursor: u32,
+    dirty: bool,
 }
 
 pub struct Vfs<F: FileSystem> {
@@ -103,8 +104,12 @@ impl<F: FileSystem> Vfs<F> {
             .iter()
             .position(Option::is_none)
             .ok_or(KernelError::TooManyOpen)?;
+        let mut created = false;
         let mut node = match self.fs.lookup(path) {
-            Err(KernelError::NotFound) if flags & O_CREAT != 0 => self.fs.create(path),
+            Err(KernelError::NotFound) if flags & O_CREAT != 0 => {
+                created = true;
+                self.fs.create(path)
+            },
             other => other,
         }?;
         if node.is_dir && writing {
@@ -128,6 +133,7 @@ impl<F: FileSystem> Vfs<F> {
             offset,
             flags,
             cursor: 0,
+            dirty: created || flags & O_TRUNC != 0,
         });
         Ok(slot + FIRST_FD)
     }
@@ -164,6 +170,7 @@ impl<F: FileSystem> Vfs<F> {
         }
         let n = self.fs.write(&mut f.node, f.offset, data)?;
         f.offset = f.offset.checked_add(n as u32).ok_or(KernelError::Corrupt)?;
+        f.dirty |= n != 0;
         self.files[fd - FIRST_FD] = Some(f);
         Ok(n)
     }
@@ -193,21 +200,34 @@ impl<F: FileSystem> Vfs<F> {
         if slot >= MAX_OPEN || self.files[slot].is_none_or(|f| f.owner != owner) {
             return Err(KernelError::BadDescriptor);
         }
+        let dirty = self.files[slot].is_some_and(|file| file.dirty);
         self.files[slot] = None;
-        self.fs.sync()
+        if dirty {
+            self.fs.sync()
+        } else {
+            Ok(())
+        }
     }
 
     pub fn close_owner(&mut self, owner: usize) -> Result<()> {
-        for f in &mut self.files {
-            if f.is_some_and(|v| v.owner == owner) {
-                *f = None;
+        let mut dirty = false;
+        for file in &mut self.files {
+            if file.is_some_and(|value| value.owner == owner) {
+                dirty |= file.is_some_and(|value| value.dirty);
+                *file = None;
             }
         }
-        self.fs.sync()
+        if dirty {
+            self.fs.sync()
+        } else {
+            Ok(())
+        }
     }
 
     pub fn mkdir(&mut self, path: &str) -> Result<Node> {
-        self.fs.mkdir(path)
+        let node = self.fs.mkdir(path)?;
+        self.fs.sync()?;
+        Ok(node)
     }
     pub fn unlink(&mut self, path: &str) -> Result<()> {
         let node = self.fs.lookup(path)?;
@@ -219,7 +239,8 @@ impl<F: FileSystem> Vfs<F> {
         {
             return Err(KernelError::Busy);
         }
-        self.fs.unlink(path)
+        self.fs.unlink(path)?;
+        self.fs.sync()
     }
     pub fn rmdir(&mut self, path: &str) -> Result<()> {
         let node = self.fs.lookup(path)?;
@@ -231,14 +252,122 @@ impl<F: FileSystem> Vfs<F> {
         {
             return Err(KernelError::Busy);
         }
-        self.fs.rmdir(path)
+        self.fs.rmdir(path)?;
+        self.fs.sync()
     }
     pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
-        self.fs.rename(from, to)
+        self.fs.rename(from, to)?;
+        self.fs.sync()
     }
 
     /// Flush filesystem metadata and pending data without closing descriptors.
     pub fn sync(&mut self) -> Result<()> {
         self.fs.sync()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockFs {
+        sync_count: usize,
+        created: bool,
+    }
+
+    impl FileSystem for MockFs {
+        fn lookup(&mut self, path: &str) -> Result<Node> {
+            if path == "/file" || self.created {
+                Ok(Node { start: 0, size: 0, is_dir: false, entry: 1 })
+            } else {
+                Err(KernelError::NotFound)
+            }
+        }
+
+        fn create(&mut self, _path: &str) -> Result<Node> {
+            self.created = true;
+            Ok(Node { start: 0, size: 0, is_dir: false, entry: 1 })
+        }
+
+        fn read(&mut self, _node: &Node, _offset: u32, _buf: &mut [u8]) -> Result<usize> {
+            Ok(0)
+        }
+
+        fn write(&mut self, node: &mut Node, offset: u32, data: &[u8]) -> Result<usize> {
+            node.size = node.size.max(offset + data.len() as u32);
+            Ok(data.len())
+        }
+
+        fn truncate(&mut self, node: &mut Node) -> Result<()> {
+            node.size = 0;
+            Ok(())
+        }
+
+        fn next_entry(&mut self, _node: &Node, _cursor: &mut u32) -> Result<Option<DirEntry>> {
+            Ok(None)
+        }
+
+        fn mkdir(&mut self, path: &str) -> Result<Node> {
+            Ok(Node { start: 0, size: 0, is_dir: true, entry: path.len() as u64 })
+        }
+
+        fn unlink(&mut self, _path: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn rmdir(&mut self, _path: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn rename(&mut self, _from: &str, _to: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn sync(&mut self) -> Result<()> {
+            self.sync_count += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn read_only_close_does_not_issue_flush() {
+        let mut vfs = Vfs::new(MockFs { sync_count: 0, created: true });
+        let fd = vfs.open(7, "/file", O_RDONLY).unwrap();
+        vfs.close(7, fd).unwrap();
+        assert_eq!(vfs.filesystem().sync_count, 0);
+    }
+
+    #[test]
+    fn write_close_flushes_once() {
+        let mut vfs = Vfs::new(MockFs { sync_count: 0, created: true });
+        let fd = vfs.open(7, "/file", O_RDWR).unwrap();
+        assert_eq!(vfs.write(7, fd, b"data").unwrap(), 4);
+        vfs.close(7, fd).unwrap();
+        assert_eq!(vfs.filesystem().sync_count, 1);
+    }
+
+    #[test]
+    fn create_and_truncate_close_flush_metadata() {
+        let mut vfs = Vfs::new(MockFs { sync_count: 0, created: false });
+        let created = vfs.open(7, "/new", O_CREAT | O_RDWR).unwrap();
+        vfs.close(7, created).unwrap();
+        assert_eq!(vfs.filesystem().sync_count, 1);
+
+        let truncated = vfs.open(7, "/file", O_RDWR | O_TRUNC).unwrap();
+        vfs.close(7, truncated).unwrap();
+        assert_eq!(vfs.filesystem().sync_count, 2);
+    }
+
+    #[test]
+    fn close_owner_flushes_only_dirty_descriptors() {
+        let mut vfs = Vfs::new(MockFs { sync_count: 0, created: true });
+        let read_fd = vfs.open(7, "/file", O_RDONLY).unwrap();
+        let write_fd = vfs.open(8, "/file", O_RDWR).unwrap();
+        vfs.write(8, write_fd, b"x").unwrap();
+        vfs.close_owner(7).unwrap();
+        assert_eq!(vfs.filesystem().sync_count, 0);
+        vfs.close_owner(8).unwrap();
+        assert_eq!(vfs.filesystem().sync_count, 1);
+        assert!(vfs.close(7, read_fd).is_err());
     }
 }
