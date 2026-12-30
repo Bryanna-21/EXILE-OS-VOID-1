@@ -38,7 +38,6 @@ test "TCP parser rejects truncated and malformed headers" {
     try t.expectError(error.Truncated, parse(&packet, .{ 0, 0, 0, 0 }, .{ 0, 0, 0, 0 }));
 }
 
-
 pub const State = enum {
     closed,
     syn_sent,
@@ -364,14 +363,24 @@ test "TCP close handshake and time-wait expiry are bounded" {
     const remote = [4]u8{ 198, 51, 100, 2 };
     _ = try connection.activeOpen(local, remote, 41000, 80, 10, 0);
     _ = try connection.onSegment(remote, local, .{
-        .source_port = 80, .destination_port = 41000, .sequence = 50,
-        .acknowledgement = 11, .flags = flag_syn | flag_ack, .window = 1024, .payload = "",
+        .source_port = 80,
+        .destination_port = 41000,
+        .sequence = 50,
+        .acknowledgement = 11,
+        .flags = flag_syn | flag_ack,
+        .window = 1024,
+        .payload = "",
     }, 1);
     try t.expectEqual(Action.send_fin, try connection.close(2));
     try t.expectEqual(State.fin_wait_1, connection.state);
     const peer_fin = Segment{
-        .source_port = 80, .destination_port = 41000, .sequence = 51,
-        .acknowledgement = 12, .flags = flag_fin | flag_ack, .window = 1024, .payload = "",
+        .source_port = 80,
+        .destination_port = 41000,
+        .sequence = 51,
+        .acknowledgement = 12,
+        .flags = flag_fin | flag_ack,
+        .window = 1024,
+        .payload = "",
     };
     try t.expectEqual(
         Action.acknowledge_peer_close,
@@ -394,7 +403,6 @@ test "TCP retransmission budget expires instead of retrying forever" {
     try t.expectEqual(Action.timed_out, connection.onTimeout(now));
     try t.expectEqual(State.reset, connection.state);
 }
-
 
 test "TCP simultaneous close retains FIN retransmission until acknowledgement" {
     const t = @import("std").testing;
