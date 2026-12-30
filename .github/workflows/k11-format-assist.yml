@@ -1,0 +1,22 @@
+name: K11 temporary formatter report
+
+on:
+  push:
+    branches:
+      - release/k11-persistent-packages-dhcp-lease-2026-12-30
+
+permissions:
+  contents: read
+
+jobs:
+  format-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Format and print the exact formatter diff
+        run: |
+          zig fmt build.zig zig
+          git diff --unified=1 -- zig/runtime/persistent_store.zig zig/runtime/package_manager.zig
