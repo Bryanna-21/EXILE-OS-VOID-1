@@ -524,16 +524,16 @@ pub extern "C" fn supervisor(_: usize) {
         "two independently loaded Zig init ELF processes execute and exit cleanly",
         init_results == Some((Some(EXITED), Some(EXITED))),
     );
-    let init_frames_after = with_frames(|pool| pool.free_frames());
-    kprintln!(
-        "init frame accounting: before={} after={} delta={}",
-        init_frames_before,
-        init_frames_after,
-        init_frames_before as isize - init_frames_after as isize,
+    let deferred_reclaimed_after_init = crate::kernel::reclaim_pending_user_images();
+    check(
+        "deferred user address spaces are reclaimed after init exit",
+        deferred_reclaimed_after_init,
     );
+    let init_frames_after = with_frames(|pool| pool.free_frames());
     check(
         "simultaneous managed ELF address spaces release all frames after reap",
         init_results == Some((Some(EXITED), Some(EXITED)))
+            && deferred_reclaimed_after_init
             && init_frames_after == init_frames_before,
     );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
