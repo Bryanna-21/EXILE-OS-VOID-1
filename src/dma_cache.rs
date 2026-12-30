@@ -211,7 +211,11 @@ fn maintain(address: usize, length: usize, operation: Operation) -> Result<(), D
 /// Make CPU-written data and descriptors visible before the device is notified.
 /// Device-write and bidirectional buffers are cleaned and invalidated first so a
 /// dirty CPU line cannot later overwrite bytes produced by the device.
-pub fn sync_for_device(
+///
+/// # Safety
+/// The cache-line-rounded range must be a valid direct-mapped DMA allocation whose
+/// cache lines are exclusively owned by this device transfer.
+pub unsafe fn sync_for_device(
     address: usize,
     length: usize,
     direction: DmaDirection,
@@ -220,7 +224,12 @@ pub fn sync_for_device(
 }
 
 /// Make device-written data visible to the CPU after completion has been observed.
-pub fn sync_for_cpu(
+///
+/// # Safety
+/// The cache-line-rounded range must be a valid direct-mapped DMA allocation whose
+/// cache lines are exclusively owned by this device transfer. The caller must have
+/// observed the device's completion before invalidating a device-write buffer.
+pub unsafe fn sync_for_cpu(
     address: usize,
     length: usize,
     direction: DmaDirection,
@@ -289,15 +298,15 @@ mod tests {
 
     #[test]
     fn every_dma_direction_has_a_valid_maintenance_path() {
-        assert_eq!(sync_for_device(0x1003, 32, DmaDirection::ToDevice), Ok(()));
+        assert_eq!(unsafe { sync_for_device(0x1003, 32, DmaDirection::ToDevice) }, Ok(()));
         assert_eq!(
-            sync_for_device(0x1003, 32, DmaDirection::FromDevice),
+            unsafe { sync_for_device(0x1003, 32, DmaDirection::FromDevice) },
             Ok(())
         );
         assert_eq!(
-            sync_for_device(0x1003, 32, DmaDirection::Bidirectional),
+            unsafe { sync_for_device(0x1003, 32, DmaDirection::Bidirectional) },
             Ok(())
         );
-        assert_eq!(sync_for_cpu(0x1003, 32, DmaDirection::FromDevice), Ok(()));
+        assert_eq!(unsafe { sync_for_cpu(0x1003, 32, DmaDirection::FromDevice) }, Ok(()));
     }
 }
