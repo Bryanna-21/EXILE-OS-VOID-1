@@ -5,7 +5,12 @@ const transport = @import("transport.zig");
 const types = @import("types");
 
 pub const MAX_CONNECTIONS: usize = 4;
-pub const Error = tcp.ConnectionError || transport.Error || error{ CapacityExceeded, InvalidHandle, WrongPeer, NoConnection };
+pub const Error = tcp.ConnectionError || transport.Error || error{
+    CapacityExceeded,
+    InvalidHandle,
+    WrongPeer,
+    NoConnection,
+};
 pub const Handle = struct { slot: usize, generation: u32 };
 const Slot = struct {
     active: bool = false,
@@ -31,18 +36,46 @@ pub const Manager = struct {
         if (!slot.active or slot.generation != handle.generation) return error.InvalidHandle;
         return slot;
     }
-    fn emit(slot: *Slot, seq: u32, ack: u32, flags: u9, output: []u8) Error![]const u8 {
+    fn emit(
+        slot: *Slot,
+        seq: u32,
+        ack: u32,
+        flags: u9,
+        output: []u8,
+    ) Error![]const u8 {
         const c = &slot.connection;
-        const frame = try transport.encode(slot.local_mac, slot.remote_mac, c.local_address, c.remote_address,
-            c.local_port, c.remote_port, seq, ack, flags, @intCast(tcp.max_stream_payload), "", slot.ip_id, output);
+        const frame = try transport.encode(
+            slot.local_mac,
+            slot.remote_mac,
+            c.local_address,
+            c.remote_address,
+            c.local_port,
+            c.remote_port,
+            seq,
+            ack,
+            flags,
+            @intCast(tcp.max_stream_payload),
+            "",
+            slot.ip_id,
+            output,
+        );
         slot.ip_id +%= 1;
         return frame;
     }
 
     /// Create an active-open session and return its initial SYN frame.
-    pub fn connect(self: *Manager, local_mac: types.MacAddress, remote_mac: types.MacAddress,
-        local_ip: [4]u8, remote_ip: [4]u8, local_port: u16, remote_port: u16,
-        initial_sequence: u32, now: u64, output: []u8) Error!struct { handle: Handle, frame: []const u8 } {
+    pub fn connect(
+        self: *Manager,
+        local_mac: types.MacAddress,
+        remote_mac: types.MacAddress,
+        local_ip: [4]u8,
+        remote_ip: [4]u8,
+        local_port: u16,
+        remote_port: u16,
+        initial_sequence: u32,
+        now: u64,
+        output: []u8,
+    ) Error!struct { handle: Handle, frame: []const u8 } {
         if (!usableIp(local_ip) or !usableIp(remote_ip) or local_port == 0 or remote_port == 0) return error.WrongPeer;
         for (&self.slots, 0..) |*slot, i| {
             if (slot.active) continue;
@@ -50,7 +83,14 @@ pub const Manager = struct {
             slot.local_mac = local_mac;
             slot.remote_mac = remote_mac;
             slot.ip_id = 1;
-            _ = slot.connection.activeOpen(local_ip, remote_ip, local_port, remote_port, initial_sequence, now) catch {
+            _ = slot.connection.activeOpen(
+                local_ip,
+                remote_ip,
+                local_port,
+                remote_port,
+                initial_sequence,
+                now,
+            ) catch {
                 slot.active = false;
                 return error.NoConnection;
             };
@@ -72,10 +112,16 @@ pub const Manager = struct {
             if (!slot.active) continue;
             const c = &slot.connection;
             if (!types.MacAddress.eql(packet.frame.source, slot.remote_mac) or
-                !types.MacAddress.eql(packet.frame.destination, slot.local_mac)) continue;
+                !types.MacAddress.eql(packet.frame.destination, slot.local_mac))
+            {
+                continue;
+            }
             if (!std.mem.eql(u8, &packet.ip.source, &c.remote_address) or
                 !std.mem.eql(u8, &packet.ip.destination, &c.local_address) or
-                packet.segment.source_port != c.remote_port or packet.segment.destination_port != c.local_port) continue;
+                packet.segment.source_port != c.remote_port or packet.segment.destination_port != c.local_port)
+            {
+                continue;
+            }
             const action = c.onSegment(packet.ip.source, packet.ip.destination, packet.segment, now) catch |err| return err;
             switch (action) {
                 .connected, .acknowledge_data, .acknowledge_peer_close, .send_ack, .duplicate_ack =>
@@ -136,15 +182,53 @@ test "TCP session engine emits SYN, completes handshake and receives ordered dat
     var manager = Manager{};
     var tx: [1600]u8 = undefined;
     var rx: [1600]u8 = undefined;
-    const opened = try manager.connect(lm, rm, lip, rip, 41000, 443, 100, 0, &tx);
+    const opened = try manager.connect(
+        lm,
+        rm,
+        lip,
+        rip,
+        41000,
+        443,
+        100,
+        0,
+        &tx,
+    );
     try t.expectEqual(@as(u9, 2), (try transport.parse(opened.frame)).segment.flags);
-    const syn_ack = try transport.encode(rm, lm, rip, lip, 443, 41000, 900, 101, 0x012, 4096, "", 2, &rx);
+    const syn_ack = try transport.encode(
+        rm,
+        lm,
+        rip,
+        lip,
+        443,
+        41000,
+        900,
+        101,
+        0x012,
+        4096,
+        "",
+        2,
+        &rx,
+    );
     const ack = (try manager.ingest(syn_ack, &tx, 1)).?;
     const ack_packet = try transport.parse(ack);
     try t.expectEqual(@as(u9, 0x010), ack_packet.segment.flags);
     try t.expectEqual(@as(u32, 901), ack_packet.segment.acknowledgement);
     try t.expectEqual(tcp.State.established, try manager.state(opened.handle));
-    const data = try transport.encode(rm, lm, rip, lip, 443, 41000, 901, 101, 0x010, 4096, "hello", 3, &rx);
+    const data = try transport.encode(
+        rm,
+        lm,
+        rip,
+        lip,
+        443,
+        41000,
+        901,
+        101,
+        0x010,
+        4096,
+        "hello",
+        3,
+        &rx,
+    );
     _ = (try manager.ingest(data, &tx, 2)).?;
     var received: [8]u8 = undefined;
     const count = try manager.read(opened.handle, &received);
@@ -157,7 +241,17 @@ test "TCP session engine retransmits SYN finitely and invalidates expired handle
     const rm = types.MacAddress{ .octets = .{ 2, 0, 0, 0, 0, 2 } };
     var manager = Manager{};
     var output: [1600]u8 = undefined;
-    const opened = try manager.connect(lm, rm, .{ 10, 0, 2, 15 }, .{ 10, 0, 2, 2 }, 42000, 80, 7, 0, &output);
+    const opened = try manager.connect(
+        lm,
+        rm,
+        .{ 10, 0, 2, 15 },
+        .{ 10, 0, 2, 2 },
+        42000,
+        80,
+        7,
+        0,
+        &output,
+    );
     const retry = (try manager.pollTimeouts(tcp.initial_rto_ticks, &output)).?;
     try t.expectEqual(@as(u9, 2), (try transport.parse(retry)).segment.flags);
     var now: u64 = tcp.initial_rto_ticks;
