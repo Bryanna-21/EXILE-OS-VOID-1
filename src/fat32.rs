@@ -3164,6 +3164,7 @@ mod tests {
         inner: MemDisk,
         writes_before_loss: usize,
         power_lost: bool,
+        writes_completed: usize,
     }
 
     impl BlockDevice for CrashDisk {
@@ -3184,7 +3185,9 @@ mod tests {
                 return Err(KernelError::Io);
             }
             self.writes_before_loss -= 1;
-            self.inner.write(sector, data)
+            self.inner.write(sector, data)?;
+            self.writes_completed = self.writes_completed.saturating_add(1);
+            Ok(())
         }
 
         fn flush(&mut self) -> Result<()> {
@@ -3828,6 +3831,7 @@ mod tests {
             inner: disk,
             writes_before_loss: 1,
             power_lost: false,
+            writes_completed: 0,
         };
         let mut fs = Fat32::mount(crash).unwrap();
         assert_eq!(fs.repair_secondary_fat_from_primary(), Err(KernelError::Io));
@@ -3858,6 +3862,7 @@ mod tests {
             inner: fixture(),
             writes_before_loss: 1,
             power_lost: false,
+            writes_completed: 0,
         };
         let mut fs = Fat32::mount(crash).unwrap();
         assert_eq!(fs.set_fat_entry(4, 0x0fff_ffff), Err(KernelError::Io));
@@ -3888,6 +3893,7 @@ mod tests {
             inner: fixture(),
             writes_before_loss: 1,
             power_lost: false,
+            writes_completed: 0,
         };
         let mut fs = Fat32::mount(crash).unwrap();
         let mut first = [0u8; 32];
@@ -4884,6 +4890,7 @@ mod tests {
             inner: fixture(),
             writes_before_loss: 1,
             power_lost: false,
+            writes_completed: 0,
         };
         let mut fs = Fat32::mount(crash).unwrap();
         assert_eq!(fs.rename("/HELLO.TXT", "/GREET.TXT"), Err(KernelError::Io));
@@ -4905,6 +4912,7 @@ mod tests {
             inner: fixture(),
             writes_before_loss: 1,
             power_lost: false,
+            writes_completed: 0,
         };
         let mut fs = Fat32::mount(crash).unwrap();
         assert_eq!(fs.unlink("/HELLO.TXT"), Err(KernelError::Io));
@@ -4923,6 +4931,7 @@ mod tests {
             inner: fixture(),
             writes_before_loss: 1,
             power_lost: false,
+            writes_completed: 0,
         };
         let mut fs = Fat32::mount(crash).unwrap();
         let mut node = fs.lookup("/HELLO.TXT").unwrap();
@@ -4944,6 +4953,7 @@ mod tests {
             // reach the device; publishing the parent entry is interrupted.
             writes_before_loss: 3,
             power_lost: false,
+            writes_completed: 0,
         };
         let mut fs = Fat32::mount(crash).unwrap();
         assert_eq!(fs.mkdir("/CUT"), Err(KernelError::Io));
@@ -4963,6 +4973,7 @@ mod tests {
             // first data sector. The next data-sector write is cut off.
             writes_before_loss: 5,
             power_lost: false,
+            writes_completed: 0,
         };
         let mut fs = Fat32::mount(crash).unwrap();
         let mut node = fs.lookup("/HELLO.TXT").unwrap();
@@ -4980,6 +4991,58 @@ mod tests {
         // automatically because recovery cannot infer the intended write.
         assert_eq!(remounted.fat_entry(3).unwrap(), 4);
         assert_eq!(remounted.fat_entry(4).unwrap(), 0x0fff_ffff);
+    }
+
+    #[test]
+    fn file_growth_survives_every_sector_write_cut_point() {
+        // First run without a cut to discover the exact number of successful
+        // sector writes in this operation. The fixture and payload are then
+        // replayed from clean media for every possible cut boundary.
+        let baseline = CrashDisk {
+            inner: fixture(),
+            writes_before_loss: usize::MAX,
+            power_lost: false,
+            writes_completed: 0,
+        };
+        let mut fs = Fat32::mount(baseline).unwrap();
+        let mut node = fs.lookup("/HELLO.TXT").unwrap();
+        let payload = [0x5au8; 695];
+        assert_eq!(fs.write(&mut node, 5, &payload), Ok(payload.len()));
+        let total_writes = fs.into_device().writes_completed;
+        assert!(total_writes > 0, "growth must issue sector writes");
+
+        for cut_after in 0..=total_writes {
+            let crash = CrashDisk {
+                inner: fixture(),
+                writes_before_loss: cut_after,
+                power_lost: false,
+                writes_completed: 0,
+            };
+            let mut fs = Fat32::mount(crash).unwrap();
+            let mut node = fs.lookup("/HELLO.TXT").unwrap();
+            let result = fs.write(&mut node, 5, &payload);
+            let disk = fs.into_device().inner;
+
+            let mut recovered = Fat32::mount(disk)
+                .unwrap_or_else(|_| panic!("remount failed after cut at write {cut_after}"));
+            let file = recovered
+                .lookup("/HELLO.TXT")
+                .unwrap_or_else(|_| panic!("file missing after cut at write {cut_after}"));
+            let mut prefix = [0u8; 5];
+            assert_eq!(recovered.read(&file, 0, &mut prefix).unwrap(), 5);
+            assert_eq!(&prefix, b"hello");
+
+            if cut_after < total_writes {
+                assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
+                assert_eq!(file.size, 5, "partial growth published at cut {cut_after}");
+            } else {
+                assert_eq!(result, Ok(payload.len()));
+                assert_eq!(file.size, 700);
+                let mut grown = [0u8; 695];
+                assert_eq!(recovered.read(&file, 5, &mut grown).unwrap(), grown.len());
+                assert!(grown.iter().all(|byte| *byte == 0x5a));
+            }
+        }
     }
 
     #[test]
