@@ -36,7 +36,7 @@ The software `DmaDomain` remains an authorization/range checker. It is **not** a
 | Power and thermal | No board-specific regulator, clock, reset, pinctrl, thermal or battery-management stack is present. | Implement and validate the board's power sequencing and thermal safety interfaces. |
 | Physical qualification | CI boots QEMU `virt`; no physical board is part of the current acceptance matrix. | Test on a named board with its exact bootloader, firmware, DTB and storage. Record serial logs and peripheral results. |
 
-## Additional hardening merged after the audit
+## Additional hardening in this change
 
 The FDT parser now translates direct SoC child resources through the SoC node's `ranges` entries and rejects unmapped or partially covered resources. MMIO resource validation rejects arithmetic overflow, duplicate/overlapping windows, and conflicts with RAM or reserved-memory ranges. Early boot also rejects any discovered MMIO range that is outside the existing Device-mapped aperture, rather than allowing a later driver access to fault.
 
