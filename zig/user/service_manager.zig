@@ -222,7 +222,7 @@ test "registration rejects invalid and duplicate dependencies" {
 
     const base = try manager.register("base", &.{}, .never, 0);
     try testing.expectError(error.DuplicateName, manager.register("base", &.{}, .never, 0));
-    try testing.expectError(error.DuplicateDependency, manager.register("child", &.{ base, base }, .never, 0));
+    try testing.expectError(error.DuplicateDependency, manager.register("child", &.{base, base}, .never, 0));
 }
 
 test "always restart policy applies only within its configured limit" {
