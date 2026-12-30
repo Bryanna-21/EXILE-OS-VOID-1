@@ -709,9 +709,7 @@ fn install_high_mmio(
     Ok(())
 }
 
-fn qualify_high_mmio_mapper(
-    spaces: &mut [Space; MAX_THREADS],
-) -> Result<(), &'static str> {
+fn qualify_high_mmio_mapper(spaces: &mut [Space; MAX_THREADS]) -> Result<(), &'static str> {
     if install_high_mmio(spaces, &[(RAM_BASE + PAGE, PAGE)], &[], &[]).is_ok() {
         return Err("high MMIO mapper accepted a window inside the RAM aperture");
     }
