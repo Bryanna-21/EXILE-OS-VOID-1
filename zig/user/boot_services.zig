@@ -14,6 +14,8 @@ const input_service = @import("input_service");
 const network_types = @import("network_types");
 const ethernet = @import("ethernet");
 const arp = @import("arp");
+const ipv4 = @import("ipv4");
+const tcp_sessions = @import("tcp_service");
 
 const runtime_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.runtime);
 const network_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.network);
@@ -29,6 +31,9 @@ var input_service_state = input_service.Service{};
 var network_arp_payload: [28]u8 = undefined;
 var network_frame_buffer: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
 var network_received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+var network_config: abi.NetworkConfig = undefined;
+var network_gateway_mac = network_types.MacAddress{ .octets = .{ 0, 0, 0, 0, 0, 0 } };
+var network_tcp_manager = tcp_sessions.Manager{};
 
 const Status = struct {
     ready: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
@@ -350,12 +355,11 @@ fn appExecutionSelfTest() ?bool {
 }
 
 fn networkServiceProbe() bool {
-    var config: abi.NetworkConfig = undefined;
-    syscall.networkConfig(&config) catch return false;
-    if (config.address[0] == 0 or config.gateway[0] == 0) return false;
-    const local_mac = network_types.MacAddress{ .octets = config.mac };
-    const local_ip = network_types.IPv4{ .octets = config.address };
-    const peer_ip = network_types.IPv4{ .octets = config.gateway };
+    syscall.networkConfig(&network_config) catch return false;
+    if (network_config.address[0] == 0 or network_config.gateway[0] == 0) return false;
+    const local_mac = network_types.MacAddress{ .octets = network_config.mac };
+    const local_ip = network_types.IPv4{ .octets = network_config.address };
+    const peer_ip = network_types.IPv4{ .octets = network_config.gateway };
     const broadcast = network_types.MacAddress{ .octets = .{ 255, 255, 255, 255, 255, 255 } };
 
     arp.buildRequest(local_mac, local_ip, peer_ip, &network_arp_payload);
@@ -371,8 +375,12 @@ fn networkServiceProbe() bool {
         const parsed = ethernet.parse(network_received_frame[0..length]) catch continue;
         if (parsed.ether_type != 0x0806) continue;
         if (arp.isReply(parsed.payload, peer_ip, local_ip, local_mac)) |peer_mac| {
-            return network_types.MacAddress.eql(parsed.source, peer_mac) and
-                network_types.MacAddress.eql(parsed.destination, local_mac);
+            if (network_types.MacAddress.eql(parsed.source, peer_mac) and
+                network_types.MacAddress.eql(parsed.destination, local_mac))
+            {
+                network_gateway_mac = peer_mac;
+                return true;
+            }
         } else |_| {}
     }
     return false;
@@ -436,13 +444,110 @@ fn runRuntimeWorker(id: u8) noreturn {
     runWorkerLoop(id, null);
 }
 
+fn sendTcpFrame(frame: []const u8) bool {
+    return (syscall.networkSend(frame) catch return false) == frame.len;
+}
+
+/// Pass only validated IPv4/TCP frames into the session engine. Other network
+/// traffic remains available to the existing ARP and UDP paths.
+fn ingestTcpFrame(manager: *tcp_sessions.Manager, bytes: []const u8, now: u64) void {
+    const frame = ethernet.parse(bytes) catch return;
+    if (frame.ether_type != 0x0800) return;
+    const packet = ipv4.parse(frame.payload) catch return;
+    if (packet.protocol != 6) return;
+    const response = manager.ingest(bytes, &network_frame_buffer, now) catch return;
+    if (response) |outbound| _ = sendTcpFrame(outbound);
+}
+
+/// QEMU qualification opens a real TCP active-open toward a deliberately
+/// unused gateway port and requires the peer's RST to traverse RX, IPv4/TCP
+/// validation and generation-safe session retirement.
+fn networkTcpPacketPathSelfTest() bool {
+    network_tcp_manager = .{};
+    const initial_resets = network_tcp_manager.reset_count;
+    const initial_timeouts = network_tcp_manager.timeout_count;
+    const opened = network_tcp_manager.connect(
+        .{ .octets = network_config.mac },
+        network_gateway_mac,
+        network_config.address,
+        network_config.gateway,
+        49152,
+        65000,
+        0x4e454255,
+        syscall.ticks(),
+        &network_frame_buffer,
+    ) catch return false;
+    if (!sendTcpFrame(opened.frame)) {
+        _ = network_tcp_manager.release(opened.handle) catch {};
+        return false;
+    }
+
+    var attempts: usize = 0;
+    while (attempts < 400) : (attempts += 1) {
+        if (network_tcp_manager.reset_count != initial_resets) return true;
+        if (network_tcp_manager.timeout_count != initial_timeouts) return false;
+        const now = syscall.ticks();
+        const received = syscall.networkReceive(&network_received_frame) catch return false;
+        if (received) |length| ingestTcpFrame(&network_tcp_manager, network_received_frame[0..length], now);
+        if (network_tcp_manager.pollTimeouts(now, &network_frame_buffer) catch null) |retry| {
+            if (!sendTcpFrame(retry)) return false;
+        }
+        syscall.sleep(1);
+    }
+    _ = network_tcp_manager.release(opened.handle) catch {};
+    return false;
+}
+
+fn runNetworkWorkerLoop(id: u8) noreturn {
+    const parent = syscall.parentPid();
+    var last_heartbeat = syscall.ticks();
+    while (true) {
+        var command = abi.IpcMessage{ .len = 0, .bytes = [_]u8{0} ** 64 };
+        if (syscall.receiveNonblocking(&command) catch null) |length| {
+            if (length == 2 and command.len == 2 and command.bytes[1] == id) {
+                switch (command.bytes[0]) {
+                    'X' => {
+                        _ = sendMessage(parent, 'T', id);
+                        syscall.exit(0);
+                    },
+                    'C' => {
+                        _ = sendParentReliable('F', id);
+                        syscall.exit(41);
+                    },
+                    'H' => while (true) syscall.sleep(1),
+                    else => {},
+                }
+            }
+        }
+
+        const now = syscall.ticks();
+        if (now -| last_heartbeat >= heartbeat_interval) {
+            if (!sendParent('H', id)) syscall.exit(46);
+            last_heartbeat = now;
+        }
+        const received = syscall.networkReceive(&network_received_frame) catch syscall.exit(55);
+        if (received) |length| ingestTcpFrame(&network_tcp_manager, network_received_frame[0..length], now);
+        if (network_tcp_manager.pollTimeouts(now, &network_frame_buffer) catch null) |retry| {
+            if (!sendTcpFrame(retry)) syscall.exit(56);
+        }
+        syscall.sleep(1);
+    }
+}
+
 fn runNetworkWorker(id: u8) noreturn {
     if (!networkServiceProbe()) {
         _ = sendParentReliable('F', id);
         syscall.exit(43);
     }
+    if (build_options.service_test) {
+        if (!networkTcpPacketPathSelfTest()) {
+            _ = sendParentReliable('F', id);
+            syscall.exit(54);
+        }
+        _ = syscall.write("NEBULA-NET: live TCP RST handling PASS\n") catch {};
+    }
     if (!sendParentReliable('N', id) or !sendParentReliable('R', id)) syscall.exit(51);
-    runWorkerLoop(id, null);
+    runNetworkWorkerLoop(id);
 }
 
 fn runInputWorker(id: u8) noreturn {
