@@ -528,28 +528,6 @@ pub extern "C" fn supervisor(_: usize) {
             init_frames_after,
             init_frames_before as isize - init_frames_after as isize,
         );
-        for slot in 1..MAX_THREADS {
-            let (space_live, stack, pid, parent, pending) = unsafe {
-                (
-                    !ADDRESS_SPACES[slot].is_null(),
-                    KSTACKS[slot],
-                    PROCESS_IDS[slot],
-                    PARENT_IDS[slot],
-                    PENDING_ADDRESS_SPACE_RELEASE[slot],
-                )
-            };
-            if space_live || stack != 0 || pending {
-                kprintln!(
-                    "init frame residue: slot={} space={} stack={:#x} pid={:#x} parent={:#x} pending={}",
-                    slot,
-                    space_live,
-                    stack,
-                    pid,
-                    parent,
-                    pending,
-                );
-            }
-        }
     }
     check(
         "simultaneous managed ELF address spaces release all frames after reap",
