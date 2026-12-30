@@ -33,6 +33,10 @@ const REG_CONFIG: usize = 0x100;
 const REQUEST_READ: u32 = 0;
 const REQUEST_FLUSH: u32 = 4;
 const FEATURE_FLUSH: u32 = 1 << 9;
+
+const fn negotiate_features(offered: u32) -> u32 {
+    offered & FEATURE_FLUSH
+}
 const SECTOR_BYTES: usize = 512;
 const POLL_LIMIT: usize = 20_000_000;
 
@@ -200,7 +204,7 @@ fn initialize_inner(base: u64, window_size: u64, reset: bool) -> Result<u64, Blo
     // feature bits remain disabled; a missing bit must never imply durability.
     mmio_write(base, REG_DEVICE_FEATURES_SEL, 0);
     let offered_features = mmio_read(base, REG_DEVICE_FEATURES);
-    let negotiated_features = offered_features & FEATURE_FLUSH;
+    let negotiated_features = negotiate_features(offered_features);
     mmio_write(base, REG_GUEST_FEATURES_SEL, 0);
     mmio_write(base, REG_GUEST_FEATURES, negotiated_features);
     mmio_write(
@@ -663,4 +667,17 @@ pub fn read_sector(sector: u64, output: &mut [u8; SECTOR_BYTES]) -> Result<(), B
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+
+    #[test]
+    fn flush_is_negotiated_only_when_advertised() {
+        assert_eq!(negotiate_features(0), 0);
+        assert_eq!(negotiate_features(FEATURE_FLUSH), FEATURE_FLUSH);
+        assert_eq!(negotiate_features(u32::MAX), FEATURE_FLUSH);
+    }
 }
