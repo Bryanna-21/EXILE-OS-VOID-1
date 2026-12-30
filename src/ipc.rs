@@ -137,6 +137,26 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn sustained_enqueue_dequeue_cycles_preserve_fifo_and_capacity() {
+        let mut queue = Queue::new();
+        for batch in 0..4096u32 {
+            for offset in 0..QUEUE_CAPACITY {
+                let value = batch * QUEUE_CAPACITY as u32 + offset as u32;
+                let payload = value.to_le_bytes();
+                queue.enqueue(Message::new((value % 7) as u64 + 1, &payload).unwrap()).unwrap();
+            }
+            assert!(queue.is_full());
+            assert_eq!(queue.enqueue(Message::new(99, &[0xEE]).unwrap()), Err(QueueError::Full));
+            for offset in 0..QUEUE_CAPACITY {
+                let value = batch * QUEUE_CAPACITY as u32 + offset as u32;
+                let message = queue.dequeue().unwrap();
+                assert_eq!(message.sender, (value % 7) as u64 + 1);
+                assert_eq!(message.payload(), &value.to_le_bytes());
+            }
+            assert!(queue.is_empty());
+        }
+    }
     fn clear_discards_all_pending_messages() {
         let mut q = Queue::new();
         q.enqueue(Message::new(1, &[1, 2, 3]).unwrap()).unwrap();
