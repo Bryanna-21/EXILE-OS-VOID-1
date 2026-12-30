@@ -29,7 +29,7 @@ The negotiated VirtIO block flush barrier only confirms that the device accepted
 - Address-space create/map/unmap/destroy pressure with frame and page-table accounting, including target-side ARM/QEMU evidence.
 - Guest-visible repeated process spawn/exit, IPC saturation and service crash/restart workloads through the actual syscall paths.
 - A versioned, tested crash-consistency contract for each supported filesystem. If atomic replacement is required, implement an on-disk transaction/journal design with format-versioning and recovery tests; do not retrofit an incompatible layout silently.
-- Deterministic interruption tests at metadata, allocation-table, directory and flush boundaries for FAT32, in addition to the NebulaFS v1 data-write matrix.
+- Exhaustive cut-point sweeps across every FAT32 write boundary, including metadata, allocation-table, directory, data and flush ordering; the current representative matrix is not yet exhaustive. Continue recording safe leaks, duplicate namespace links and visible-data limits rather than implying automatic recovery.
 - Long-duration QEMU soak profiles covering process/address-space churn, frame pressure, IPC saturation, service restart budgets, block/network/device recovery and filesystem capacity.
 - Reproducible performance measurements with commit, architecture, QEMU version, runner, sample count, raw data and explicit acceptance thresholds.
 - Release-image build reproducibility, complete component verification, version/build metadata, checksum publication and documented rollback/recovery procedure.
@@ -49,3 +49,14 @@ The integrated stress branch adds deterministic host and guest coverage without 
 - The AArch64 and ARMv7-A guest self-test increases parent/child IPC process churn from 16 to 64 complete spawn, exchange, wait and reap lifecycles, with the free-frame count required to return to baseline.
 
 These are bounded regression workloads, not a substitute for an extended multi-hour soak or physical-board qualification. Existing single-core/IRQ-masked synchronization constraints remain unchanged. The QEMU run must pass on both architectures at the exact tested commit before this increment is considered qualified.
+## FAT32 power-cut operation matrix (host regression)
+
+The FAT32 host suite now injects permanent write loss across representative multi-step operations and remounts the resulting media:
+
+- **Directory creation:** interruption after allocation and directory-cluster initialization, before parent publication; the directory remains absent and the allocated cluster is an orphan.
+- **File growth:** interruption after the new cluster is linked and the first data sector is written; the old file length and prefix remain readable, while the extra allocation remains attached beyond EOF.
+- **Rename:** interruption after destination publication but before source retirement may leave both names pointing to the same file chain.
+- **Unlink and truncate:** interruption after namespace detachment but during FAT release leaves the old allocation leaked rather than exposing a live entry to released storage.
+- **Flush:** a rejected flush is returned to the caller; successful sector writes followed by a flush error are not treated as durable.
+
+These tests qualify only software-visible sector-write ordering against the in-memory BlockDevice simulator. They do not model torn sectors, volatile controller caches, reordering, real media, or physical power behavior. No journal, repair, or crash-atomicity guarantee is introduced.
