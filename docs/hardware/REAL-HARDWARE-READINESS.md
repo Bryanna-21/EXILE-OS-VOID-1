@@ -26,7 +26,7 @@ The software `DmaDomain` remains an authorization/range checker. It is **not** a
 | Area | Current repository behaviour | Required before physical-board qualification |
 |---|---|---|
 | RAM and image placement | Kernel entry validation and linker scripts use the QEMU `virt` memory layout, including the 0x40000000 RAM base. | Add a board boot profile or a relocatable image/early memory handoff. Validate the DTB and image against the board's actual RAM banks. |
-| Device Tree buses | The FDT parser reads root/SOC address-cell properties and device `reg` entries, but does not translate nested-bus `ranges`. | Implement parent-bus address translation and validate nested `ranges` with representative board DTBs. |
+| Device Tree buses | The FDT parser now follows bounded `ranges` mappings from a device's immediate parent bus through each ancestor bus to the root, including empty identity mappings. Missing mappings, partial coverage, malformed tuples, and arithmetic overflow are rejected. Synthetic multi-level translation tests cover parent-order composition. | Add full DTB fixtures from representative physical boards and validate PCI/bridge-specific address spaces and interrupt routing. |
 | MMIO mapping | DTB MMIO regions are checked for overflow, overlap with RAM/reserved memory, overlap with one another, and containment in the currently identity-mapped Device aperture below `0x40000000`. Unsupported high MMIO is rejected during boot before driver initialization. | Replace the broad low-aperture identity map with a page-table-backed, DTB-derived allow-list mapper that supports validated high physical MMIO windows and Device attributes on both architectures. |
 | Interrupt controller | Kernel boot accepts GICv2; GICv3 is explicitly reported unsupported and rejected. | Implement GICv3 distributor/redistributor discovery and system-register CPU interface, then test both supported GIC generations. |
 | DMA addressability | Current VirtIO devices receive identity-mapped kernel addresses. Software mappings do not provide SMMU/IOMMU isolation. | Add a platform DMA mapping interface and either a verified identity-DMA contract or SMMU/IOMMU integration. Validate address width and cache coherency for each device. |
@@ -40,7 +40,7 @@ The software `DmaDomain` remains an authorization/range checker. It is **not** a
 
 The FDT parser now translates direct SoC child resources through the SoC node's `ranges` entries and rejects unmapped or partially covered resources. MMIO resource validation rejects arithmetic overflow, duplicate/overlapping windows, and conflicts with RAM or reserved-memory ranges. Early boot also rejects any discovered MMIO range that is outside the existing Device-mapped aperture, rather than allowing a later driver access to fault.
 
-This is deliberately not described as a general nested-bus mapper: translation through multiple downstream bridge levels and dynamic high-address MMIO page-table mappings remain open. The current supported QEMU `virt` profile continues to use its existing low-MMIO identity map.
+Nested translation is bounded by the parser's fixed depth and per-bus range limits; it is generic for standard address-cell `ranges` tuples but does not yet implement PCI-specific address-space flags or interrupt-map routing. Dynamic high-address MMIO page-table mappings remain open, so the supported QEMU `virt` profile continues to use its existing low-MMIO identity map.
 
 ## Historical CI failures reviewed
 
