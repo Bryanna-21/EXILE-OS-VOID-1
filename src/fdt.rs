@@ -18,6 +18,7 @@ pub enum FdtError {
     TooManyRegions,
     AddressOverflow,
     TooManyCpus,
+    UnmappedBusAddress,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -56,6 +57,13 @@ impl MemoryRegion {
 pub struct InterruptController {
     pub phandle: u32,
     pub interrupt_cells: u32,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+struct BusRange {
+    child_base: u64,
+    parent_base: u64,
+    size: u64,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -109,6 +117,69 @@ fn cells(b: &[u8], n: u32) -> Option<(u64, usize)> {
         v = (v << 32) | be32(b, i * 4)? as u64;
     }
     Some((v, n as usize * 4))
+}
+
+fn translate_bus_range(
+    address: u64,
+    size: u64,
+    ranges: &[Option<BusRange>; 8],
+    count: usize,
+) -> Result<u64, FdtError> {
+    let end = address.checked_add(size).ok_or(FdtError::AddressOverflow)?;
+    for range in ranges.iter().take(count).flatten() {
+        let child_end = range
+            .child_base
+            .checked_add(range.size)
+            .ok_or(FdtError::AddressOverflow)?;
+        if address >= range.child_base && end <= child_end {
+            return range
+                .parent_base
+                .checked_add(address - range.child_base)
+                .ok_or(FdtError::AddressOverflow);
+        }
+    }
+    Err(FdtError::UnmappedBusAddress)
+}
+
+pub fn validate_mmio_regions(
+    regions: &[Option<MemoryRegion>; MAX_MMIO_REGIONS],
+    count: usize,
+    memory: &[Option<MemoryRegion>; MAX_MEMORY_BANKS],
+    memory_count: usize,
+    reserved: &[Option<MemoryRegion>; MAX_RESERVED_REGIONS],
+    reserved_count: usize,
+) -> Result<(), FdtError> {
+    if count > MAX_MMIO_REGIONS
+        || memory_count > MAX_MEMORY_BANKS
+        || reserved_count > MAX_RESERVED_REGIONS
+    {
+        return Err(FdtError::TooManyRegions);
+    }
+    for (index, region) in regions.iter().take(count).flatten().enumerate() {
+        let end = region.end().ok_or(FdtError::AddressOverflow)?;
+        if region.size == 0 {
+            return Err(FdtError::AddressOverflow);
+        }
+        for other in regions.iter().take(count).flatten().skip(index + 1) {
+            let other_end = other.end().ok_or(FdtError::AddressOverflow)?;
+            if region.base < other_end && other.base < end {
+                return Err(FdtError::OverlappingBlocks);
+            }
+        }
+        for ram in memory.iter().take(memory_count).flatten() {
+            let ram_end = ram.end().ok_or(FdtError::AddressOverflow)?;
+            if region.base < ram_end && ram.base < end {
+                return Err(FdtError::OverlappingBlocks);
+            }
+        }
+        for held in reserved.iter().take(reserved_count).flatten() {
+            let held_end = held.end().ok_or(FdtError::AddressOverflow)?;
+            if region.base < held_end && held.base < end {
+                return Err(FdtError::OverlappingBlocks);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn one_cell(data: &[u8]) -> Option<u32> {
@@ -287,6 +358,14 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     let mut virtio = [None; MAX_VIRTIO_MMIO];
     let mut virtio_count = 0usize;
     let mut device = PendingDevice::EMPTY;
+    // A bus's ranges property translates its child address space into its parent.
+    // The bounded raw buffer defers decoding until all bus cell properties are known.
+    let mut soc_ranges_raw = [0u8; 256];
+    let mut soc_ranges_len = 0usize;
+    let mut soc_ranges_present = false;
+    let mut soc_ranges_identity = false;
+    let mut soc_ranges = [None; 8];
+    let mut soc_ranges_count = 0usize;
     let mut pos = 0usize;
     // Property values are only interpreted for the node they belong to.
     loop {
@@ -332,6 +411,50 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     device = PendingDevice::EMPTY;
                     top = Top::Other;
                 } else if depth == 3 && soc_depth {
+                    soc_ranges_count = 0;
+                    soc_ranges_identity = false;
+                    if soc_ranges_present {
+                        if soc_ranges_len == 0 {
+                            // Empty ranges is the Device Tree identity mapping.
+                            soc_ranges_identity = true;
+                        } else {
+                            let tuple_bytes = (addr_cells as usize
+                                + root_addr_cells as usize
+                                + size_cells as usize)
+                                .checked_mul(4)
+                                .ok_or(FdtError::BadMemoryReg)?;
+                            if tuple_bytes == 0 || !soc_ranges_len.is_multiple_of(tuple_bytes) {
+                                return Err(FdtError::BadMemoryReg);
+                            }
+                            for tuple in soc_ranges_raw[..soc_ranges_len].chunks_exact(tuple_bytes)
+                            {
+                                if soc_ranges_count == soc_ranges.len() {
+                                    return Err(FdtError::TooManyRegions);
+                                }
+                                let (child_base, child_used) =
+                                    cells(tuple, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                                let (parent_base, parent_used) =
+                                    cells(&tuple[child_used..], root_addr_cells)
+                                        .ok_or(FdtError::BadMemoryReg)?;
+                                let (range_size, size_used) =
+                                    cells(&tuple[child_used + parent_used..], size_cells)
+                                        .ok_or(FdtError::BadMemoryReg)?;
+                                if child_used + parent_used + size_used != tuple.len()
+                                    || range_size == 0
+                                    || child_base.checked_add(range_size).is_none()
+                                    || parent_base.checked_add(range_size).is_none()
+                                {
+                                    return Err(FdtError::AddressOverflow);
+                                }
+                                soc_ranges[soc_ranges_count] = Some(BusRange {
+                                    child_base,
+                                    parent_base,
+                                    size: range_size,
+                                });
+                                soc_ranges_count += 1;
+                            }
+                        }
+                    }
                     device = PendingDevice::EMPTY;
                     device.interrupt_parent = soc_interrupt_parent.or(default_interrupt_parent);
                     top = Top::Device;
@@ -372,10 +495,25 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         if expected == 0 || reg.len() != expected {
                             return Err(FdtError::BadMemoryReg);
                         }
-                        let (base, used) = cells(reg, addr_cells).ok_or(FdtError::BadMemoryReg)?;
+                        let (raw_base, used) =
+                            cells(reg, addr_cells).ok_or(FdtError::BadMemoryReg)?;
                         let (size, _) =
                             cells(&reg[used..], size_cells).ok_or(FdtError::BadMemoryReg)?;
-                        if size == 0 || base.checked_add(size).is_none() {
+                        if size == 0 || raw_base.checked_add(size).is_none() {
+                            return Err(FdtError::AddressOverflow);
+                        }
+                        let base = if depth == 3 && soc_depth {
+                            if soc_ranges_identity {
+                                raw_base
+                            } else if soc_ranges_present {
+                                translate_bus_range(raw_base, size, &soc_ranges, soc_ranges_count)?
+                            } else {
+                                return Err(FdtError::UnmappedBusAddress);
+                            }
+                        } else {
+                            raw_base
+                        };
+                        if base.checked_add(size).is_none() {
                             return Err(FdtError::AddressOverflow);
                         }
                         match kind {
@@ -415,6 +553,9 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                     top = Top::Other;
                     soc_depth = false;
                     reserved_memory = false;
+                    soc_ranges_present = false;
+                    soc_ranges_len = 0;
+                    soc_ranges_count = 0;
                 }
                 depth -= 1;
             }
@@ -452,6 +593,13 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                         addr_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
                     } else if pname == b"#size-cells" {
                         size_cells = be32(data, 0).ok_or(FdtError::Truncated)?;
+                    } else if pname == b"ranges" {
+                        if data.len() > soc_ranges_raw.len() {
+                            return Err(FdtError::TooManyRegions);
+                        }
+                        soc_ranges_raw[..data.len()].copy_from_slice(data);
+                        soc_ranges_len = data.len();
+                        soc_ranges_present = true;
                     } else if pname == b"interrupt-parent" {
                         soc_interrupt_parent = Some(be32(data, 0).ok_or(FdtError::Truncated)?);
                     }
@@ -682,6 +830,14 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     if cpu_id_count != cpus as usize {
         return Err(FdtError::BadMemoryReg);
     }
+    validate_mmio_regions(
+        &mmio_regions,
+        mmio_count,
+        &memory_banks,
+        memory_count,
+        &reserved_regions,
+        reserved_count,
+    )?;
     let (mem_base, mem_size) = mem.ok_or(FdtError::NoMemory)?;
     if mem_size == 0 {
         return Err(FdtError::NoMemory);
@@ -711,4 +867,103 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
         virtio_count,
         total_size: total as u32,
     })
+}
+
+#[cfg(test)]
+mod bus_translation_tests {
+    use super::*;
+
+    #[test]
+    fn translates_address_inside_soc_window_with_offset() {
+        let ranges = [
+            Some(BusRange {
+                child_base: 0x1000,
+                parent_base: 0x8000_0000,
+                size: 0x4000,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(
+            translate_bus_range(0x1800, 0x100, &ranges, 1),
+            Ok(0x8000_0800)
+        );
+    }
+
+    #[test]
+    fn rejects_range_crossing_and_unmapped_addresses() {
+        let ranges = [
+            Some(BusRange {
+                child_base: 0x1000,
+                parent_base: 0x8000_0000,
+                size: 0x1000,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(
+            translate_bus_range(0x1f00, 0x200, &ranges, 1),
+            Err(FdtError::UnmappedBusAddress)
+        );
+        assert_eq!(
+            translate_bus_range(0x3000, 0x100, &ranges, 1),
+            Err(FdtError::UnmappedBusAddress)
+        );
+    }
+
+    #[test]
+    fn validates_mmio_ranges_against_ram_and_each_other() {
+        let mut mmio = [None; MAX_MMIO_REGIONS];
+        mmio[0] = Some(MemoryRegion {
+            base: 0x1000,
+            size: 0x1000,
+        });
+        let mut ram = [None; MAX_MEMORY_BANKS];
+        ram[0] = Some(MemoryRegion {
+            base: 0x4000,
+            size: 0x2000,
+        });
+        let reserved = [None; MAX_RESERVED_REGIONS];
+        assert_eq!(
+            validate_mmio_regions(&mmio, 1, &ram, 1, &reserved, 0),
+            Ok(())
+        );
+        mmio[0] = Some(MemoryRegion {
+            base: 0x4800,
+            size: 0x1000,
+        });
+        assert_eq!(
+            validate_mmio_regions(&mmio, 1, &ram, 1, &reserved, 0),
+            Err(FdtError::OverlappingBlocks)
+        );
+    }
+
+    #[test]
+    fn rejects_overlapping_mmio_windows() {
+        let mut mmio = [None; MAX_MMIO_REGIONS];
+        mmio[0] = Some(MemoryRegion {
+            base: 0x1000,
+            size: 0x1000,
+        });
+        mmio[1] = Some(MemoryRegion {
+            base: 0x1800,
+            size: 0x1000,
+        });
+        let ram = [None; MAX_MEMORY_BANKS];
+        let reserved = [None; MAX_RESERVED_REGIONS];
+        assert_eq!(
+            validate_mmio_regions(&mmio, 2, &ram, 0, &reserved, 0),
+            Err(FdtError::OverlappingBlocks)
+        );
+    }
 }

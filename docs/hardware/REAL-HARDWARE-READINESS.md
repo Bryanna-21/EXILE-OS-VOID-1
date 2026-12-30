@@ -27,7 +27,7 @@ The software `DmaDomain` remains an authorization/range checker. It is **not** a
 |---|---|---|
 | RAM and image placement | Kernel entry validation and linker scripts use the QEMU `virt` memory layout, including the 0x40000000 RAM base. | Add a board boot profile or a relocatable image/early memory handoff. Validate the DTB and image against the board's actual RAM banks. |
 | Device Tree buses | The FDT parser reads root/SOC address-cell properties and device `reg` entries, but does not translate nested-bus `ranges`. | Implement parent-bus address translation and validate nested `ranges` with representative board DTBs. |
-| MMIO mapping | UART/GIC checks and the current device mapping are constrained to the QEMU low-MMIO window below `0x40000000`. Many SoCs place peripherals above that range. | Build a DTB-driven MMIO mapper with Device memory attributes, overflow/window validation and explicit allow-listed regions. |
+| MMIO mapping | DTB MMIO regions are checked for overflow, overlap with RAM/reserved memory, overlap with one another, and containment in the currently identity-mapped Device aperture below `0x40000000`. Unsupported high MMIO is rejected during boot before driver initialization. | Replace the broad low-aperture identity map with a page-table-backed, DTB-derived allow-list mapper that supports validated high physical MMIO windows and Device attributes on both architectures. |
 | Interrupt controller | Kernel boot accepts GICv2; GICv3 is explicitly reported unsupported and rejected. | Implement GICv3 distributor/redistributor discovery and system-register CPU interface, then test both supported GIC generations. |
 | DMA addressability | Current VirtIO devices receive identity-mapped kernel addresses. Software mappings do not provide SMMU/IOMMU isolation. | Add a platform DMA mapping interface and either a verified identity-DMA contract or SMMU/IOMMU integration. Validate address width and cache coherency for each device. |
 | Device drivers | Current hardware drivers are QEMU VirtIO-MMIO v1 block/network/GPU/input plus PL011 UART. | Add native drivers for the chosen board's boot storage, display, touch, connectivity, sensors and power/clock/reset/pinctrl controllers. |
@@ -35,6 +35,12 @@ The software `DmaDomain` remains an authorization/range checker. It is **not** a
 | CPU topology | Secondary CPUs are discovered and parked; SMP is intentionally disabled. | Keep single-core until per-core startup, GIC routing, scheduler synchronization, TLB shootdown and DMA ownership are qualified. |
 | Power and thermal | No board-specific regulator, clock, reset, pinctrl, thermal or battery-management stack is present. | Implement and validate the board's power sequencing and thermal safety interfaces. |
 | Physical qualification | CI boots QEMU `virt`; no physical board is part of the current acceptance matrix. | Test on a named board with its exact bootloader, firmware, DTB and storage. Record serial logs and peripheral results. |
+
+## Additional hardening in this change
+
+The FDT parser now translates direct SoC child resources through the SoC node's `ranges` entries and rejects unmapped or partially covered resources. MMIO resource validation rejects arithmetic overflow, duplicate/overlapping windows, and conflicts with RAM or reserved-memory ranges. Early boot also rejects any discovered MMIO range that is outside the existing Device-mapped aperture, rather than allowing a later driver access to fault.
+
+This is deliberately not described as a general nested-bus mapper: translation through multiple downstream bridge levels and dynamic high-address MMIO page-table mappings remain open. The current supported QEMU `virt` profile continues to use its existing low-MMIO identity map.
 
 ## Historical CI failures reviewed
 
