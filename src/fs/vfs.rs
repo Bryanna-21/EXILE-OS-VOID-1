@@ -161,6 +161,8 @@ impl<F: FileSystem> Vfs<F> {
     }
 
     pub fn write(&mut self, owner: usize, fd: usize, data: &[u8]) -> Result<usize> {
+        let slot = fd.checked_sub(FIRST_FD).ok_or(KernelError::BadDescriptor)?;
+        self.file(owner, fd)?.dirty = true;
         let mut f = *self.file(owner, fd)?;
         if f.flags & ACCESS == O_RDONLY {
             return Err(KernelError::BadDescriptor);
@@ -171,7 +173,7 @@ impl<F: FileSystem> Vfs<F> {
         let n = self.fs.write(&mut f.node, f.offset, data)?;
         f.offset = f.offset.checked_add(n as u32).ok_or(KernelError::Corrupt)?;
         f.dirty |= n != 0;
-        self.files[fd - FIRST_FD] = Some(f);
+        self.files[slot] = Some(f);
         Ok(n)
     }
 
