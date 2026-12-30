@@ -520,10 +520,36 @@ pub extern "C" fn supervisor(_: usize) {
         "two independently loaded Zig init ELF processes execute and exit cleanly",
         init_results == Some((Some(EXITED), Some(EXITED))),
     );
+    let init_frames_after = with_frames(|pool| pool.free_frames());
+    if init_frames_after != init_frames_before {
+        kprintln!(
+            "init frame accounting: before={} after={} delta={}",
+            init_frames_before,
+            init_frames_after,
+            init_frames_before as isize - init_frames_after as isize,
+        );
+        for slot in 1..MAX_THREADS {
+            let (space_live, stack, pid, parent, pending) = unsafe {
+                (
+                    !ADDRESS_SPACES[slot].is_null(),
+                    KSTACKS[slot],
+                    PROCESS_IDS[slot],
+                    PARENT_IDS[slot],
+                    PENDING_ADDRESS_SPACE_RELEASE[slot],
+                )
+            };
+            if space_live || stack != 0 || pending {
+                kprintln!(
+                    "init frame residue: slot={} space={} stack={:#x} pid={:#x} parent={:#x} pending={}",
+                    slot, space_live, stack, pid, parent, pending,
+                );
+            }
+        }
+    }
     check(
         "simultaneous managed ELF address spaces release all frames after reap",
         init_results == Some((Some(EXITED), Some(EXITED)))
-            && with_frames(|pool| pool.free_frames()) == init_frames_before,
+            && init_frames_after == init_frames_before,
     );
     let (p, f) = (PASSES.load(SeqCst), FAILS.load(SeqCst));
     kprintln!("-- done: {p} passed, {f} failed --");
