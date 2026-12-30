@@ -12,7 +12,7 @@ The two-week target is a QEMU-qualified release candidate for the documented ARM
 | Parent/child IPC and capabilities | Bounded policy, explicit rights attenuation, duplicate/transfer, nonblocking polling and direct-child watchdog termination | Independent security review and broader abuse testing |
 | GICv2, timer and scheduler | Operational on QEMU virt | Interrupt/timer stress; SMP remains unsupported |
 | VirtIO block and mounted NebulaFS/FAT32 | QEMU-tested; retained-volume reboot and cross-architecture tests | Flush negotiation, crash consistency and physical media testing |
-| VirtIO network | DHCP discovery, bounded raw Ethernet/ARP, UDP/DNS transaction; bounded TCP connection state machine host-tested | TCP packet/socket integration, DHCP renewal, DNS retry/cache policy and physical NICs |
+| VirtIO network | DHCP discovery, bounded raw Ethernet/ARP, UDP/DNS transaction; bounded TCP connection state machine host-tested | TCP connection-state integration with the new Ethernet/IPv4/TCP codec, socket syscalls, DHCP renewal, DNS retry/cache policy and physical NICs |
 | UDP/DNS | Bounded UDP endpoint table and one QEMU DNS transaction | General socket syscalls, concurrent delivery and resilient DNS policy |
 | VirtIO GPU/compositor | 2D scanout, compositor syscall and K8 resident system-UI worker | Complete window/focus integration, accelerated rendering and physical display |
 | VirtIO input | Keyboard/pointer delivery through K8 input broker | Complete gesture/focus policy and physical devices |
