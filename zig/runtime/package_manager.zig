@@ -69,7 +69,6 @@ pub const Manager = struct {
     }
 };
 
-
 test "package manager provisions a root-signed publisher and recovers signed apps" {
     const testing = std.testing;
     const Ed25519 = std.crypto.sign.Ed25519;
