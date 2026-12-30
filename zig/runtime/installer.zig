@@ -120,8 +120,8 @@ test "installer authenticates before opening a transaction and commits staged by
     @memcpy(bytes[signature_offset..], &signature_bytes);
 
     const Fake = struct {
-        staging: [64]u8 = [_]u8{0} ** 64,
-        active: [64]u8 = [_]u8{0} ** 64,
+        staging: [512]u8 = [_]u8{0} ** 512,
+        active: [512]u8 = [_]u8{0} ** 512,
         staged_len: usize = 0,
         active_len: usize = 0,
         begun: bool = false,
