@@ -307,6 +307,35 @@ fn handle_table() -> &'static mut HandleTable {
     unsafe { &mut *(&raw mut HANDLE_TABLE) }
 }
 
+fn file_open_required_rights(flags: u32) -> Option<u8> {
+    let access_mode = flags & 0x3;
+    if access_mode > 2 {
+        return None;
+    }
+    let mut required = 0u8;
+    if access_mode == 0 || access_mode == 2 {
+        required |= 1;
+    }
+    if access_mode == 1 || access_mode == 2 || (flags & (0x40 | 0x200 | 0x400)) != 0 {
+        required |= 2;
+    }
+    Some(required)
+}
+
+#[cfg(test)]
+mod file_open_rights_tests {
+    use super::*;
+
+    #[test]
+    fn read_and_write_open_modes_require_matching_device_rights() {
+        assert_eq!(file_open_required_rights(0), Some(1));
+        assert_eq!(file_open_required_rights(1), Some(2));
+        assert_eq!(file_open_required_rights(2), Some(3));
+        assert_eq!(file_open_required_rights(0x40), Some(3));
+        assert_eq!(file_open_required_rights(3), None);
+    }
+}
+
 /// Check a process-scoped grant before entering a privileged device operation.
 fn process_has_block_right(slot: usize, required: nebula_core::handles::Rights) -> bool {
     if slot == 0 || slot >= MAX_THREADS {
@@ -4627,17 +4656,12 @@ fn syscall(f: *mut Frame, fr: &mut Frame, from_user: bool) -> *mut Frame {
             fr.set_ret(ERR);
             return f;
         };
-        let access_mode = flags & 0x3;
-        if access_mode > 2 {
+        let Some(required_rights) = file_open_required_rights(flags) else {
             fr.set_ret(ERR);
             return f;
-        }
-        let needs_read = access_mode == 0 || access_mode == 2;
-        let needs_write = access_mode == 1
-            || access_mode == 2
-            || (flags & (0x40 | 0x200 | 0x400)) != 0;
-        if (needs_read && !process_has_block_right(slot, RIGHT_READ))
-            || (needs_write && !process_has_block_right(slot, RIGHT_WRITE))
+        };
+        if (required_rights & 1 != 0 && !process_has_block_right(slot, RIGHT_READ))
+            || (required_rights & 2 != 0 && !process_has_block_right(slot, RIGHT_WRITE))
         {
             fr.set_ret(ERR);
             return f;
