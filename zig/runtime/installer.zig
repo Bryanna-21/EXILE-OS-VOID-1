@@ -126,11 +126,14 @@ test "installer authenticates before opening a transaction and commits staged by
         active_len: usize = 0,
         begun: bool = false,
         committed: bool = false,
+        fail_begin: bool = false,
         fail_write: bool = false,
+        fail_commit: bool = false,
+        rollback_count: usize = 0,
         fn begin(ctx: *anyopaque, _: *const manifest_mod.Manifest, length: usize) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(ctx));
-            if (length > self.staging.len) return error.NoSpace;
             self.begun = true;
+            if (self.fail_begin or length > self.staging.len) return error.NoSpace;
             self.staged_len = length;
         }
         fn write(ctx: *anyopaque, offset: usize, chunk: []const u8) anyerror!void {
@@ -140,12 +143,14 @@ test "installer authenticates before opening a transaction and commits staged by
         }
         fn commit(ctx: *anyopaque) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (self.fail_commit) return error.CommitFailed;
             @memcpy(self.active[0..self.staged_len], self.staging[0..self.staged_len]);
             self.active_len = self.staged_len;
             self.committed = true;
         }
         fn rollback(ctx: *anyopaque) anyerror!void {
             const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.rollback_count += 1;
             self.begun = false;
             self.staged_len = 0;
         }
@@ -158,11 +163,27 @@ test "installer authenticates before opening a transaction and commits staged by
     try t.expect(fake.committed);
     try t.expectEqualSlices(u8, &executable, fake.active[0..fake.active_len]);
 
+    const active_before_failure = fake.active;
+    const active_len_before_failure = fake.active_len;
     fake.committed = false;
     fake.fail_write = true;
     try t.expectError(error.StageWriteFailed, install(&bytes, key_pair.public_key.toBytes(), 183, backend));
     try t.expect(!fake.begun);
-    try t.expect(fake.committed == false);
+    try t.expect(!fake.committed);
+    try t.expectEqualSlices(u8, &active_before_failure, &fake.active);
+    try t.expectEqual(active_len_before_failure, fake.active_len);
+
+    fake.fail_write = false;
+    fake.fail_commit = true;
+    try t.expectError(error.CommitFailed, install(&bytes, key_pair.public_key.toBytes(), 183, backend));
+    try t.expect(!fake.begun);
+    try t.expectEqualSlices(u8, &active_before_failure, &fake.active);
+
+    fake.fail_commit = false;
+    fake.fail_begin = true;
+    try t.expectError(error.TransactionBeginFailed, install(&bytes, key_pair.public_key.toBytes(), 183, backend));
+    try t.expect(!fake.begun);
+    try t.expect(fake.rollback_count >= 3);
 }
 
 test "installer refuses unsigned or malformed input without touching storage" {
