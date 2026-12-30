@@ -8,7 +8,7 @@ it is not a claim that the project is production-ready.
 
 The Rust kernel adds additive ABI v1 syscall 37, `SYS_EXEC_FILE`. It accepts a
 bounded NUL-terminated VFS path, requires the caller's process-owned block-device
-READ capability, reads at most the kernel's configured 1 MiB ELF image limit into
+READ capability, reads at most the kernel's configured 256 KiB ELF image limit into
 a kernel-owned staging buffer, validates the complete static ELF for the current
 architecture, and creates a direct child with private user mappings and stack.
 
