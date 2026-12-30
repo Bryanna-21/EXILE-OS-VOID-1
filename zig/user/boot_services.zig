@@ -1,3 +1,4 @@
+const std = @import("std");
 const abi = @import("abi.zig");
 const builtin = @import("builtin");
 const syscall = @import("syscall.zig");
@@ -16,6 +17,8 @@ const ethernet = @import("ethernet");
 const arp = @import("arp");
 const ipv4 = @import("ipv4");
 const tcp_sessions = @import("tcp_service");
+const dhcp = @import("dhcp");
+const persistent_store = @import("persistent_store");
 
 const runtime_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.runtime);
 const network_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.network);
@@ -24,6 +27,32 @@ const system_ui_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.system_
 const heartbeat_interval: u64 = 5;
 const heartbeat_timeout: u64 = 40;
 const service_test_ticks: u64 = 500;
+
+var package_io_context: u8 = 0;
+fn packageStoreOpen(_: *anyopaque, path: []const u8, flags: u32) anyerror!usize {
+    return try syscall.open(path, flags);
+}
+fn packageStoreRead(_: *anyopaque, fd: usize, output: []u8) anyerror!usize {
+    return try syscall.read(fd, output);
+}
+fn packageStoreWrite(_: *anyopaque, fd: usize, bytes: []const u8) anyerror!usize {
+    return try syscall.writeFile(fd, bytes);
+}
+fn packageStoreSeek(_: *anyopaque, fd: usize, offset: u32) anyerror!u32 {
+    return try syscall.seek(fd, offset);
+}
+fn packageStoreClose(_: *anyopaque, fd: usize) anyerror!void {
+    return try syscall.close(fd);
+}
+
+var package_catalog = persistent_store.Catalog.init(.{
+    .context = &package_io_context,
+    .open_fn = packageStoreOpen,
+    .read_fn = packageStoreRead,
+    .write_fn = packageStoreWrite,
+    .seek_fn = packageStoreSeek,
+    .close_fn = packageStoreClose,
+});
 
 var ui_pixels = [_]u32{0} ** abi.GPU_FRAME_PIXELS;
 var runtime_registry = app_registry.Registry{};
@@ -34,6 +63,9 @@ var network_received_frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
 var network_config: abi.NetworkConfig = undefined;
 var network_gateway_mac = network_types.MacAddress{ .octets = .{ 0, 0, 0, 0, 0, 0 } };
 var network_tcp_manager = tcp_sessions.Manager{};
+var network_lease_manager: ?dhcp.LeaseManager = null;
+var network_dhcp_xid: u32 = 0x4e42_4c31;
+var network_lease_expired = false;
 
 const Status = struct {
     ready: [service_manifest.services.len]bool = [_]bool{false} ** service_manifest.services.len,
@@ -290,6 +322,38 @@ fn startAllServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_
     return true;
 }
 
+fn packageStoreSelfTest() ?bool {
+    const root = syscall.open("/", abi.O_RDONLY) catch return null;
+    syscall.close(root) catch return false;
+    const recovered_count = package_catalog.recover() catch return false;
+    if (recovered_count != 0) {
+        _ = syscall.write("NEBULA-PKG: persistent package recovery PASS\n") catch {};
+        return true;
+    }
+
+    const manifest = runtime_manifest.parse(
+        "id=org.nebula.k11-store-test\nname=K11 Store Test\nversion=1.0.0\nexecutable=/apps/k11-store-test.elf\n",
+    ) catch return false;
+    const backend = package_catalog.backend();
+    const fixture = "NEBULA-K11-PERSISTENT-PACKAGE-RECORD";
+    backend.begin_fn(backend.context, &manifest, fixture.len) catch return false;
+    backend.write_fn(backend.context, 0, fixture) catch {
+        backend.rollback_fn(backend.context) catch {};
+        return false;
+    };
+    backend.commit_fn(backend.context) catch {
+        backend.rollback_fn(backend.context) catch {};
+        return false;
+    };
+    var recovered = persistent_store.Catalog.init(package_catalog.io);
+    if ((recovered.recover() catch return false) != 1) return false;
+    var output: [64]u8 = undefined;
+    const loaded = recovered.load("org.nebula.k11-store-test", &output) catch return false;
+    if (!std.mem.eql(u8, loaded, fixture)) return false;
+    _ = syscall.write("NEBULA-PKG: persistent package store PASS\n") catch {};
+    return true;
+}
+
 fn runtimeRegistrySelfTest() bool {
     const manifests = [_][]const u8{
         "id=org.nebula.launcher\nname=Nebula Launcher\nversion=1.0.0\nexecutable=/apps/launcher.elf\npermissions=display,input\n",
@@ -379,11 +443,92 @@ fn networkServiceProbe() bool {
                 network_types.MacAddress.eql(parsed.destination, local_mac))
             {
                 network_gateway_mac = peer_mac;
-                return true;
+                network_lease_manager = dhcp.LeaseManager.init(toDhcpConfiguration(network_config), syscall.ticks());
+                network_lease_expired = false;
+                return network_config.lease_seconds != 0 and network_config.server[0] != 0;
             }
         } else |_| {}
     }
     return false;
+}
+
+fn toDhcpConfiguration(config: abi.NetworkConfig) dhcp.Configuration {
+    return .{
+        .address = config.address,
+        .prefix = config.prefix,
+        .gateway = config.gateway,
+        .dns = config.dns,
+        .mac = config.mac,
+        .lease_seconds = config.lease_seconds,
+        .server = config.server,
+    };
+}
+
+fn fromDhcpConfiguration(config: dhcp.Configuration) abi.NetworkConfig {
+    return .{
+        .address = config.address,
+        .prefix = config.prefix,
+        .reserved = .{ 0, 0, 0 },
+        .gateway = config.gateway,
+        .dns = config.dns,
+        .mac = config.mac,
+        .reserved_tail = .{ 0, 0 },
+        .lease_seconds = config.lease_seconds,
+        .server = config.server,
+    };
+}
+
+fn ingestDhcpReply(frame: []const u8, now: u64) void {
+    if (network_lease_manager) |*manager| {
+        const current = toDhcpConfiguration(network_config);
+        const renewed = dhcp.parseReply(frame, network_dhcp_xid, current) catch |err| {
+            if (err == error.Nak) {
+                if (!network_lease_expired) _ = syscall.write("NEBULA-NET: DHCP lease NAK; network paused\n") catch {};
+                network_lease_expired = true;
+                manager.expire();
+            }
+            return;
+        };
+        const updated = fromDhcpConfiguration(renewed);
+        syscall.networkConfigUpdate(&updated) catch return;
+        const route_changed = !std.mem.eql(u8, &renewed.address, &current.address) or
+            !std.mem.eql(u8, &renewed.gateway, &current.gateway);
+        network_config = updated;
+        manager.apply(renewed, now);
+        network_lease_expired = false;
+        if (route_changed and !networkServiceProbe()) network_lease_expired = true;
+        _ = syscall.write("NEBULA-NET: DHCP lease renewed PASS\n") catch {};
+    }
+}
+
+fn sendDhcpLeaseRequest(manager: *dhcp.LeaseManager, now: u64, rebind: bool) void {
+    network_dhcp_xid = @truncate(now ^ syscall.currentPid() ^ 0x4e42_4c31);
+    if (network_dhcp_xid == 0) network_dhcp_xid = 1;
+    var frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    const length = dhcp.buildRequest(
+        toDhcpConfiguration(network_config),
+        network_dhcp_xid,
+        network_gateway_mac.octets,
+        rebind,
+        &frame,
+    ) orelse return;
+    if ((syscall.networkSend(frame[0..length]) catch return) == length) manager.requestSent(now);
+}
+
+fn serviceDhcpLease(now: u64) void {
+    if (network_lease_manager) |*manager| {
+        switch (manager.poll(now)) {
+            .none => {},
+            .expired => {
+                if (!network_lease_expired) {
+                    network_lease_expired = true;
+                    _ = syscall.write("NEBULA-NET: DHCP lease expired; network paused\n") catch {};
+                }
+            },
+            .renew => sendDhcpLeaseRequest(manager, now, false),
+            .rebind => sendDhcpLeaseRequest(manager, now, true),
+        }
+    }
 }
 
 fn initializeInputService(service: *input_service.Service) bool {
@@ -432,6 +577,16 @@ fn runRuntimeWorker(id: u8) noreturn {
     if (!runtimeRegistrySelfTest()) {
         _ = sendParentReliable('F', id);
         syscall.exit(42);
+    }
+    if (build_options.service_test) {
+        if (packageStoreSelfTest()) |passed| {
+            if (!passed) {
+                _ = sendParentReliable('F', id);
+                syscall.exit(58);
+            }
+        } else {
+            _ = syscall.write("NEBULA-PKG: persistent package store SKIP\n") catch {};
+        }
     }
     if (appExecutionSelfTest()) |passed| {
         if (!passed) {
@@ -525,10 +680,16 @@ fn runNetworkWorkerLoop(id: u8) noreturn {
             if (!sendParent('H', id)) syscall.exit(46);
             last_heartbeat = now;
         }
+        serviceDhcpLease(now);
         const received = syscall.networkReceive(&network_received_frame) catch syscall.exit(55);
-        if (received) |length| ingestTcpFrame(&network_tcp_manager, network_received_frame[0..length], now);
-        if (network_tcp_manager.pollTimeouts(now, &network_frame_buffer) catch null) |retry| {
-            if (!sendTcpFrame(retry)) syscall.exit(56);
+        if (received) |length| {
+            ingestDhcpReply(network_received_frame[0..length], now);
+            if (!network_lease_expired) ingestTcpFrame(&network_tcp_manager, network_received_frame[0..length], now);
+        }
+        if (!network_lease_expired) {
+            if (network_tcp_manager.pollTimeouts(now, &network_frame_buffer) catch null) |retry| {
+                if (!sendTcpFrame(retry)) syscall.exit(56);
+            }
         }
         syscall.sleep(1);
     }
@@ -540,6 +701,11 @@ fn runNetworkWorker(id: u8) noreturn {
         syscall.exit(43);
     }
     if (build_options.service_test) {
+        if (network_lease_manager == null) {
+            _ = sendParentReliable('F', id);
+            syscall.exit(57);
+        }
+        _ = syscall.write("NEBULA-NET: DHCP lease manager PASS\\n") catch {};
         if (!networkTcpPacketPathSelfTest()) {
             _ = sendParentReliable('F', id);
             syscall.exit(54);

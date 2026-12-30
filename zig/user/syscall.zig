@@ -78,6 +78,16 @@ pub fn networkConfig(output: *abi.NetworkConfig) abi.Error!void {
     if (result != @as(u64, @intCast(@sizeOf(abi.NetworkConfig)))) return error.KernelRejected;
 }
 
+/// Update the kernel's active lease after a validated DHCPACK.
+pub fn networkConfigUpdate(configuration: *const abi.NetworkConfig) abi.Error!void {
+    const result = try abi.decode(invoke(
+        abi.SYS_NET_CONFIG_UPDATE,
+        @intCast(@intFromPtr(configuration)),
+        0,
+    ));
+    if (result != @as(u64, @intCast(@sizeOf(abi.NetworkConfig)))) return error.KernelRejected;
+}
+
 /// Submit one complete logical XRGB8888 frame; the kernel retains DMA and scanout ownership.
 pub fn gpuPresent(pixels: []const u32) abi.Error!void {
     if (pixels.len != abi.GPU_FRAME_PIXELS) return error.InvalidLength;

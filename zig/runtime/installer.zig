@@ -45,15 +45,15 @@ pub fn install(
     const parsed = package_mod.validateSigned(bytes, trusted_public_key, expected_machine) catch
         return error.InvalidPackage;
 
-    storage.begin_fn(storage.context, &parsed.manifest, parsed.payload.len) catch {
+    storage.begin_fn(storage.context, &parsed.manifest, bytes.len) catch {
         storage.rollback_fn(storage.context) catch return error.RollbackFailed;
         return error.TransactionBeginFailed;
     };
 
     var offset: usize = 0;
-    while (offset < parsed.payload.len) {
-        const end = @min(offset + 2048, parsed.payload.len);
-        storage.write_fn(storage.context, offset, parsed.payload[offset..end]) catch {
+    while (offset < bytes.len) {
+        const end = @min(offset + 2048, bytes.len);
+        storage.write_fn(storage.context, offset, bytes[offset..end]) catch {
             storage.rollback_fn(storage.context) catch return error.RollbackFailed;
             return error.StageWriteFailed;
         };
@@ -120,8 +120,8 @@ test "installer authenticates before opening a transaction and commits staged by
     @memcpy(bytes[signature_offset..], &signature_bytes);
 
     const Fake = struct {
-        staging: [64]u8 = [_]u8{0} ** 64,
-        active: [64]u8 = [_]u8{0} ** 64,
+        staging: [512]u8 = [_]u8{0} ** 512,
+        active: [512]u8 = [_]u8{0} ** 512,
         staged_len: usize = 0,
         active_len: usize = 0,
         begun: bool = false,
@@ -161,7 +161,7 @@ test "installer authenticates before opening a transaction and commits staged by
     try t.expectEqualStrings("org.nebula.install", installed.manifest.idSlice());
     try t.expectEqual(executable.len, installed.payload_bytes);
     try t.expect(fake.committed);
-    try t.expectEqualSlices(u8, &executable, fake.active[0..fake.active_len]);
+    try t.expectEqualSlices(u8, &bytes, fake.active[0..fake.active_len]);
 
     const active_before_failure = fake.active;
     const active_len_before_failure = fake.active_len;

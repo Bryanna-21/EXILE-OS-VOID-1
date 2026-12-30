@@ -28,7 +28,7 @@ pub const services = [_]Descriptor{
         .restart_policy = .on_failure,
         .restart_limit = 2,
         .device_class = abi.DEVICE_CLASS_BLOCK,
-        .device_rights = abi.CAP_RIGHT_READ,
+        .device_rights = abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE,
     },
     .{
         .id = .network,
@@ -80,7 +80,7 @@ test "service manifest is unique topological and least privilege" {
     }
     try t.expectEqual(@as(usize, 4), services.len);
     try t.expectEqual(abi.DEVICE_CLASS_BLOCK, descriptor(.runtime).device_class.?);
-    try t.expectEqual(abi.CAP_RIGHT_READ, descriptor(.runtime).device_rights);
+    try t.expectEqual(abi.CAP_RIGHT_READ | abi.CAP_RIGHT_WRITE, descriptor(.runtime).device_rights);
     try t.expectEqual(abi.DEVICE_CLASS_NETWORK, descriptor(.network).device_class.?);
     try t.expectEqual(abi.DEVICE_CLASS_INPUT, descriptor(.input_broker).device_class.?);
     try t.expectEqual(abi.DEVICE_CLASS_GPU, descriptor(.system_ui).device_class.?);

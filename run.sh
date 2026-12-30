@@ -135,7 +135,11 @@ if [[ -f "dist/$arch/zig-init-embedded" ]]; then
   grep -q "NEBULA-INIT: compositor GPU presentation PASS" "$log"
   grep -q "NEBULA-INIT: supervised services PASS" "$log"
   grep -q "NEBULA-SERVICE: manifest and capability delegation PASS" "$log"
+  grep -q "NEBULA-NET: DHCP lease manager PASS" "$log"
   grep -q "NEBULA-NET: live TCP RST handling PASS" "$log"
+  if [[ "${NEBULA_FS_TEST:-0}" == "1" || "${FAT32_FS_TEST:-0}" == "1" ]]; then
+    grep -Eq "NEBULA-PKG: persistent package (store|recovery) PASS" "$log"
+  fi
   grep -q "NEBULA-SERVICE: persistent heartbeat PASS" "$log"
   grep -q "NEBULA-SERVICE: crash restart PASS" "$log"
   grep -q "NEBULA-SERVICE: hung worker watchdog restart PASS" "$log"
