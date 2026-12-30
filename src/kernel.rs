@@ -3607,7 +3607,10 @@ fn spawn_user_elf_detailed(bytes: &[u8], prio: u8) -> Result<usize, usize> {
     } else {
         Machine::Arm
     };
-    let plan = elf::validate(bytes, machine).map_err(|_| 0usize)?;
+    let plan = elf::validate(bytes, machine).map_err(|error| {
+        kprintln!("file-exec: ELF validation rejected image: {:?}", error);
+        0usize
+    })?;
     spawn_user_elf_plan(bytes, &plan, prio, plan.entry as usize, 0)
 }
 
@@ -3645,7 +3648,10 @@ fn spawn_user_elf_plan(
     // are installed. The outer lock prevents IRQ-driven scheduling from observing
     // a partially initialized process.
     locked(|| {
-        let slot = spawn(entry, arg, prio, true).ok_or(0usize)?;
+        let slot = spawn(entry, arg, prio, true).ok_or_else(|| {
+            kprintln!("file-exec: no scheduler slot or kernel stack available");
+            0usize
+        })?;
         match load_user_elf_pages(slot, bytes, plan) {
             Ok(_) => Ok(slot),
             Err(mapped_pages) => {
