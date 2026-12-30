@@ -709,6 +709,55 @@ fn install_high_mmio(
     Ok(())
 }
 
+fn qualify_high_mmio_mapper(
+    spaces: &mut [Space; MAX_THREADS],
+) -> Result<(), &'static str> {
+    if install_high_mmio(spaces, &[(RAM_BASE + PAGE, PAGE)], &[], &[]).is_ok() {
+        return Err("high MMIO mapper accepted a window inside the RAM aperture");
+    }
+    install_high_mmio(spaces, &[(HIGH_MMIO_FIRST_GB, PAGE)], &[], &[])?;
+
+    let root = spaces[0].l1.0[3];
+    if root & 0b11 != 0b11 {
+        return Err("high MMIO mapper self-test did not install an L1 table");
+    }
+    let l2 = (root & pt::ADDR_MASK) as *const u64;
+    // SAFETY: the self-test just installed a static L2 table at this descriptor.
+    let l2_entry = unsafe { *l2 };
+    if l2_entry & 0b11 != 0b11 {
+        return Err("high MMIO mapper self-test did not install an L2 table");
+    }
+    let l3 = (l2_entry & pt::ADDR_MASK) as *const u64;
+    // SAFETY: the self-test just installed a static L3 table at this descriptor.
+    let leaf = unsafe { *l3 };
+    if leaf != pt::page_desc(HIGH_MMIO_FIRST_GB, Kind::Device) {
+        return Err("high MMIO mapper self-test produced an invalid Device leaf");
+    }
+    if install_high_mmio(spaces, &[(HIGH_MMIO_FIRST_GB, PAGE)], &[], &[]).is_ok() {
+        return Err("high MMIO mapper accepted a duplicate page");
+    }
+
+    for space in spaces.iter_mut() {
+        space.l1.0[3] = 0;
+    }
+    // SAFETY: the temporary self-test mappings have been detached from every root.
+    unsafe {
+        core::ptr::write_bytes(
+            (&raw mut HIGH_MMIO_L2).cast::<HighMmioTable>(),
+            0,
+            MAX_HIGH_MMIO_L2,
+        );
+        core::ptr::write_bytes(
+            (&raw mut HIGH_MMIO_L3).cast::<HighMmioTable>(),
+            0,
+            MAX_HIGH_MMIO_L3,
+        );
+        (&mut *(&raw mut HIGH_MMIO_L2_ROOTS)).fill(u16::MAX);
+        (&mut *(&raw mut HIGH_MMIO_L3_KEYS)).fill((u16::MAX, u16::MAX));
+    }
+    Ok(())
+}
+
 pub fn mmu_enable(
     banks: &[(u64, u64)],
     reserved: &[(u64, u64)],
@@ -783,6 +832,7 @@ pub fn mmu_enable(
                 s.l3.0[p] = pt::page_desc(pa, kind);
             }
         }
+        qualify_high_mmio_mapper(spaces)?;
         install_high_mmio(spaces, mmio, banks, reserved)?;
         let parange: u64;
         asm!("mrs {0}, id_aa64mmfr0_el1", out(reg) parange, options(nomem, nostack));
