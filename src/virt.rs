@@ -4,17 +4,6 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub const UART: usize = 0x0900_0000;
 pub const RAM_BASE: u64 = 0x4000_0000;
-pub const MMIO_APERTURE_END: u64 = RAM_BASE;
-
-/// The current early identity map marks [0, RAM_BASE) as Device memory.
-/// Reject a DTB resource unless its complete range is inside that mapped aperture.
-pub fn mmio_range_is_mapped(base: u64, size: u64) -> bool {
-    size != 0
-        && base < MMIO_APERTURE_END
-        && base
-            .checked_add(size)
-            .is_some_and(|end| end <= MMIO_APERTURE_END)
-}
 pub const TIMER_PPI: u32 = 30;
 static UART_BASE: AtomicUsize = AtomicUsize::new(UART);
 
