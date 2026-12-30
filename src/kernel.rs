@@ -39,7 +39,7 @@ use nebula_core::uaccess;
 pub const HZ: u64 = 100;
 const STACK_FRAMES: usize = 4; // 16 KiB kernel stacks
 const MAX_USER_IMAGE_PAGES: usize = 256;
-const MAX_EXEC_IMAGE_BYTES: usize = MAX_USER_IMAGE_PAGES * PAGE as usize;
+const MAX_EXEC_IMAGE_BYTES: usize = 64 * PAGE as usize;
 static EXEC_IMAGE_BUSY: AtomicBool = AtomicBool::new(false);
 static mut EXEC_IMAGE_BUFFER: [u8; MAX_EXEC_IMAGE_BYTES] = [0; MAX_EXEC_IMAGE_BYTES];
 const MAX_USER_MAPPING_RANGE_PAGES: usize = 512;
