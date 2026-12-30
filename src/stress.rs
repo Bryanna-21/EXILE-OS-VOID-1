@@ -6,7 +6,7 @@
 use crate::frame::PAGE;
 use crate::frame_pool::{FrameLease, FrameLeaseStore, FramePool};
 use crate::handles::{HandleTable, ObjectType, RIGHT_READ, RIGHT_TRANSFER};
-use crate::ipc::{Message, Queue, QUEUE_CAPACITY};
+use crate::ipc::{Message, QUEUE_CAPACITY, Queue};
 use crate::process::{ProcessState, ProcessTable};
 
 #[test]
@@ -17,7 +17,9 @@ fn process_memory_ipc_and_capability_churn_returns_to_baseline() {
 
     let mut processes = ProcessTable::new();
     let parent = processes.reserve(0, 0).unwrap();
-    processes.transition(parent, ProcessState::Runnable).unwrap();
+    processes
+        .transition(parent, ProcessState::Runnable)
+        .unwrap();
     processes.transition(parent, ProcessState::Running).unwrap();
 
     let mut bitmap = [0u64; 1];
@@ -59,27 +61,44 @@ fn process_memory_ipc_and_capability_churn_returns_to_baseline() {
                 .unwrap();
         }
         assert!(queue.is_full());
-        assert!(queue.enqueue(Message::new(child, &[0xff]).unwrap()).is_err());
+        assert!(
+            queue
+                .enqueue(Message::new(child, &[0xff]).unwrap())
+                .is_err()
+        );
         for item in 0..QUEUE_CAPACITY {
             let message = queue.dequeue().expect("queued message");
             assert_eq!(message.sender, child);
-            assert_eq!(message.payload(), &[cycle as u8, item as u8, (cycle >> 8) as u8]);
+            assert_eq!(
+                message.payload(),
+                &[cycle as u8, item as u8, (cycle >> 8) as u8]
+            );
         }
         assert!(queue.is_empty());
 
         // Revoke each generation-tagged capability and prove that the stale value
         // cannot authorize a later process using the same table slot.
         let handle = handles
-            .insert(child, cycle as u32, ObjectType::Channel, RIGHT_READ | RIGHT_TRANSFER)
+            .insert(
+                child,
+                cycle as u32,
+                ObjectType::Channel,
+                RIGHT_READ | RIGHT_TRANSFER,
+            )
             .unwrap();
         assert!(handles.authorize(child, handle, RIGHT_READ).is_ok());
         assert_eq!(handles.revoke_all(child), 1);
         assert!(handles.authorize(child, handle, RIGHT_READ).is_err());
 
-        processes.transition(child, ProcessState::Exited(cycle as i32)).unwrap();
+        processes
+            .transition(child, ProcessState::Exited(cycle as i32))
+            .unwrap();
         assert_eq!(processes.wait_child(parent, child), Ok(Some(cycle as i32)));
         assert_eq!(processes.reap(parent, child), Ok(cycle as i32));
-        assert_eq!(processes.get(child).unwrap_err(), crate::process::ProcessError::StalePid);
+        assert_eq!(
+            processes.get(child).unwrap_err(),
+            crate::process::ProcessError::StalePid
+        );
         assert_eq!(processes.active(), 1);
         assert_eq!(handles.count_owner(child), 0);
     }
