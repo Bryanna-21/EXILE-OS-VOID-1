@@ -271,9 +271,12 @@ test "DHCP renewal and rebinding requests carry the existing client address" {
 test "lease manager follows T1 renewal T2 rebinding and expiry with bounded retries" {
     const testing = std.testing;
     const config = Configuration{
-        .address = .{ 10, 0, 2, 15 }, .prefix = 24,
-        .gateway = .{ 10, 0, 2, 2 }, .dns = .{ 10, 0, 2, 3 },
-        .mac = .{ 2, 0, 0, 0, 0, 1 }, .lease_seconds = 100,
+        .address = .{ 10, 0, 2, 15 },
+        .prefix = 24,
+        .gateway = .{ 10, 0, 2, 2 },
+        .dns = .{ 10, 0, 2, 3 },
+        .mac = .{ 2, 0, 0, 0, 0, 1 },
+        .lease_seconds = 100,
         .server = .{ 10, 0, 2, 2 },
     };
     var manager = LeaseManager.init(config, 100);
@@ -288,14 +291,16 @@ test "lease manager follows T1 renewal T2 rebinding and expiry with bounded retr
     try testing.expectEqual(Action.none, manager.poll(10101));
 }
 
-
 test "DHCPACK parser validates transaction and client then refreshes lease parameters" {
     const testing = std.testing;
     const current = Configuration{
-        .address = .{ 10, 0, 2, 15 }, .prefix = 24,
-        .gateway = .{ 10, 0, 2, 2 }, .dns = .{ 10, 0, 2, 3 },
+        .address = .{ 10, 0, 2, 15 },
+        .prefix = 24,
+        .gateway = .{ 10, 0, 2, 2 },
+        .dns = .{ 10, 0, 2, 3 },
         .mac = .{ 0x52, 0x54, 0, 0x12, 0x34, 0x56 },
-        .lease_seconds = 60, .server = .{ 10, 0, 2, 2 },
+        .lease_seconds = 60,
+        .server = .{ 10, 0, 2, 2 },
     };
     var frame: [400]u8 = [_]u8{0} ** 400;
     @memset(frame[0..6], 0xff);
@@ -320,12 +325,17 @@ test "DHCPACK parser validates transaction and client then refreshes lease param
     @memcpy(frame[bootp + bootp_len .. bootp + bootp_len + 4], &cookie);
     var cursor = bootp + bootp_len + 4;
     const options = [_]u8{
-        53, 1, 5,
-        51, 4, 0, 0, 0, 120,
-        54, 4, 10, 0, 2, 2,
-        1, 4, 255, 255, 255, 0,
-        3, 4, 10, 0, 2, 2,
-        6, 4, 10, 0, 2, 3,
+        53,  1,   5,
+        51,  4,   0,
+        0,   0,   120,
+        54,  4,   10,
+        0,   2,   2,
+        1,   4,   255,
+        255, 255, 0,
+        3,   4,   10,
+        0,   2,   2,
+        6,   4,   10,
+        0,   2,   3,
         255,
     };
     @memcpy(frame[cursor .. cursor + options.len], &options);
