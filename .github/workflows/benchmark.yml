@@ -1,0 +1,59 @@
+name: QEMU benchmark baseline
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: "Number of measured runs per architecture (1-100)"
+        required: true
+        default: "10"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qemu-benchmark-\${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: ARM32 + ARM64 QEMU harness measurements
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NEBULA_SERVICE_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          components: rust-src, llvm-tools-preview
+      - name: Install QEMU and LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-system-arm llvm
+      - name: Record toolchain and build both architectures
+        run: |
+          rustc --version
+          cargo --version
+          zig version
+          qemu-system-aarch64 --version
+          qemu-system-arm --version
+          chmod +x build.sh run.sh
+          ./build.sh all
+      - name: Capture repeated QEMU harness samples
+        run: python3 scripts/benchmark-qemu.py --samples "\${{ inputs.samples }}" --arch all
+      - name: Upload raw benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nebula-qemu-benchmark-\${{ github.sha }}-\${{ github.run_id }}
+          path: |
+            dist/benchmarks/
+            dist/aarch64/
+            dist/armv7/
+          if-no-files-found: error
+          retention-days: 90
