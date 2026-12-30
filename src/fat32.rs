@@ -5078,7 +5078,10 @@ mod tests {
             } else {
                 assert_eq!(result, Ok(()));
             }
-            assert!(source.is_ok() || destination.is_ok(), "both names lost at cut {cut_after}");
+            assert!(
+                source.is_ok() || destination.is_ok(),
+                "both names lost at cut {cut_after}"
+            );
             for node in [&source, &destination]
                 .into_iter()
                 .filter_map(|entry| entry.as_ref().ok())
@@ -5168,8 +5171,14 @@ mod tests {
                 assert_eq!(recovered_file.start, 3);
                 assert_eq!(recovered_file.size, 5);
             } else {
-                assert_eq!(recovered_file.start, 0, "cluster still visible at cut {cut_after}");
-                assert_eq!(recovered_file.size, 0, "old length visible at cut {cut_after}");
+                assert_eq!(
+                    recovered_file.start, 0,
+                    "cluster still visible at cut {cut_after}"
+                );
+                assert_eq!(
+                    recovered_file.size, 0,
+                    "old length visible at cut {cut_after}"
+                );
             }
             if cut_after < total_writes {
                 assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
@@ -5214,14 +5223,28 @@ mod tests {
             }
             if let Ok(directory) = directory {
                 assert!(directory.is_dir);
-                let mut cursor = 0;
-                let mut dot_entries = 0;
-                while let Some(entry) = recovered.next_entry(&directory, &mut cursor).unwrap() {
-                    if entry.name() == b"." || entry.name() == b".." {
-                        dot_entries += 1;
-                    }
-                }
-                assert_eq!(dot_entries, 2, "published directory incomplete at cut {cut_after}");
+                // next_entry intentionally filters the special "." and ".."
+                // records from callers. Inspect the on-disk directory slots
+                // directly so this recovery check verifies the actual metadata.
+                let base = recovered.cluster_sector(directory.start).unwrap();
+                let mut sector = [0u8; SECTOR];
+                recovered.device.read(base, &mut sector).unwrap();
+                assert_eq!(
+                    &sector[..11], b".          ",
+                    "missing dot entry at cut {cut_after}"
+                );
+                assert_eq!(
+                    &sector[32..43], b"..         ",
+                    "missing dot-dot entry at cut {cut_after}"
+                );
+                assert_eq!(
+                    sector[11], ATTR_DIRECTORY,
+                    "dot entry is not a directory at cut {cut_after}"
+                );
+                assert_eq!(
+                    sector[43], ATTR_DIRECTORY,
+                    "dot-dot entry is not a directory at cut {cut_after}"
+                );
             }
         }
     }
