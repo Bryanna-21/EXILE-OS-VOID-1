@@ -3463,6 +3463,9 @@ fn spawn_user_file(slot: usize, path: &str) -> Option<u64> {
     }
     let close = with_nebula_vfs(|filesystem| filesystem.close(slot, fd));
     if failed || !matches!(close, Some(Ok(()))) || image_len == 0 {
+        unsafe {
+            EXEC_IMAGE_BUFFER[..image_len].fill(0);
+        }
         return None;
     }
     // SAFETY: the busy guard prevents another exec syscall from modifying the
