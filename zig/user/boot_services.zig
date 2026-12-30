@@ -17,6 +17,7 @@ const arp = @import("arp");
 const ipv4 = @import("ipv4");
 const tcp_sessions = @import("tcp_service");
 const dhcp = @import("dhcp");
+const persistent_store = @import("persistent_store");
 
 const runtime_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.runtime);
 const network_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.network);
@@ -25,6 +26,32 @@ const system_ui_id: supervisor_mod.Id = @intFromEnum(service_manifest.Id.system_
 const heartbeat_interval: u64 = 5;
 const heartbeat_timeout: u64 = 40;
 const service_test_ticks: u64 = 500;
+
+var package_io_context: u8 = 0;
+fn packageStoreOpen(_: *anyopaque, path: []const u8, flags: u32) anyerror!usize {
+    return try syscall.open(path, flags);
+}
+fn packageStoreRead(_: *anyopaque, fd: usize, output: []u8) anyerror!usize {
+    return try syscall.read(fd, output);
+}
+fn packageStoreWrite(_: *anyopaque, fd: usize, bytes: []const u8) anyerror!usize {
+    return try syscall.writeFile(fd, bytes);
+}
+fn packageStoreSeek(_: *anyopaque, fd: usize, offset: u32) anyerror!u32 {
+    return try syscall.seek(fd, offset);
+}
+fn packageStoreClose(_: *anyopaque, fd: usize) anyerror!void {
+    return try syscall.close(fd);
+}
+
+var package_store = persistent_store.Store.init(.{
+    .context = &package_io_context,
+    .open_fn = packageStoreOpen,
+    .read_fn = packageStoreRead,
+    .write_fn = packageStoreWrite,
+    .seek_fn = packageStoreSeek,
+    .close_fn = packageStoreClose,
+});
 
 var ui_pixels = [_]u32{0} ** abi.GPU_FRAME_PIXELS;
 var runtime_registry = app_registry.Registry{};
@@ -294,6 +321,40 @@ fn startAllServices(supervisor: *supervisor_mod.Supervisor, backend: supervisor_
     return true;
 }
 
+fn packageStoreSelfTest() ?bool {
+    const root = syscall.open("/", abi.O_RDONLY) catch return null;
+    syscall.close(root) catch return false;
+    const recovered = package_store.recover() catch return false;
+    if (recovered) |active| {
+        if (active.payload_len == 0 or active.manifest.idSlice().len == 0) return false;
+        _ = syscall.write("NEBULA-PKG: persistent package recovery PASS\n") catch {};
+        return true;
+    }
+
+    const manifest = runtime_manifest.parse(
+        "id=org.nebula.k11-store-test\nname=K11 Store Test\nversion=1.0.0\nexecutable=/apps/k11-store-test.elf\n",
+    ) catch return false;
+    const backend = package_store.backend();
+    const fixture = "NEBULA-K11-PERSISTENT-PACKAGE-RECORD";
+    backend.begin_fn(backend.context, &manifest, fixture.len) catch return false;
+    backend.write_fn(backend.context, 0, fixture) catch {
+        backend.rollback_fn(backend.context) catch {};
+        return false;
+    };
+    backend.commit_fn(backend.context) catch {
+        backend.rollback_fn(backend.context) catch {};
+        return false;
+    };
+    const verified = package_store.recover() catch return false;
+    const active = verified orelse return false;
+    if (!std.mem.eql(u8, active.manifest.idSlice(), "org.nebula.k11-store-test")) return false;
+    var output: [64]u8 = undefined;
+    const loaded = package_store.loadActive(&output) catch return false;
+    if (!std.mem.eql(u8, loaded, fixture)) return false;
+    _ = syscall.write("NEBULA-PKG: persistent package store PASS\n") catch {};
+    return true;
+}
+
 fn runtimeRegistrySelfTest() bool {
     const manifests = [_][]const u8{
         "id=org.nebula.launcher\nname=Nebula Launcher\nversion=1.0.0\nexecutable=/apps/launcher.elf\npermissions=display,input\n",
@@ -516,6 +577,16 @@ fn runRuntimeWorker(id: u8) noreturn {
     if (!runtimeRegistrySelfTest()) {
         _ = sendParentReliable('F', id);
         syscall.exit(42);
+    }
+    if (build_options.service_test) {
+        if (packageStoreSelfTest()) |passed| {
+            if (!passed) {
+                _ = sendParentReliable('F', id);
+                syscall.exit(58);
+            }
+        } else {
+            _ = syscall.write("NEBULA-PKG: persistent package store SKIP\n") catch {};
+        }
     }
     if (appExecutionSelfTest()) |passed| {
         if (!passed) {
