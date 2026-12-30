@@ -25,6 +25,19 @@ pub const Keyring = struct {
     keys: [max_keys][32]u8,
     count: usize,
 
+    pub fn validatePackage(
+        self: *const Keyring,
+        bytes: []const u8,
+        expected_machine: u16,
+    ) package_mod.Error!package_mod.Package {
+        for (self.keys[0..self.count]) |key| {
+            if (package_mod.validateSigned(bytes, key, expected_machine)) |parsed| {
+                return parsed;
+            } else |_| {}
+        }
+        return error.InvalidSignature;
+    }
+
     pub fn installPackage(
         self: *const Keyring,
         bytes: []const u8,
@@ -183,17 +196,19 @@ test "trust bundle requires the offline root signature and rejects duplicate pub
     write16(&bytes, 8, 1);
     write32(&bytes, 10, 1);
     write16(&bytes, 14, @intCast(count));
-    @memcpy(bytes[16..48], &publisher.public_key.toBytes());
+    const publisher_bytes = publisher.public_key.toBytes();
+    @memcpy(bytes[16..48], &publisher_bytes);
     var message: [domain.len + signed_len]u8 = undefined;
     @memcpy(message[0..domain.len], domain);
     @memcpy(message[domain.len..], bytes[0..signed_len]);
     const signature = try root.sign(&message, null);
-    @memcpy(bytes[signed_len..], &signature.toBytes());
+    const signature_bytes = signature.toBytes();
+    @memcpy(bytes[signed_len..], &signature_bytes);
 
     const keyring = try validateBundle(&bytes, root.public_key.toBytes());
     try testing.expectEqual(@as(usize, 1), keyring.count);
     try testing.expectEqual(@as(u32, 1), keyring.generation);
-    try testing.expectEqualSlices(u8, &publisher.public_key.toBytes(), &keyring.keys[0]);
+    try testing.expectEqualSlices(u8, &publisher_bytes, &keyring.keys[0]);
 
     const wrong_root_seed = [_]u8{0x36} ** Ed25519.KeyPair.seed_length;
     const wrong_root = try Ed25519.KeyPair.create(wrong_root_seed);
