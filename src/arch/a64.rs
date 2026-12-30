@@ -345,6 +345,24 @@ static mut SPACES: [Space; MAX_THREADS] = [Space {
     l3: EMPTY,
 }; MAX_THREADS];
 
+// High MMIO is identity-mapped through shared kernel-only tables. The bounded
+// pool avoids allocating page-table memory before the frame allocator is ready.
+const MAX_HIGH_MMIO_L2: usize = 16;
+const MAX_HIGH_MMIO_L3: usize = 128;
+const MAX_HIGH_MMIO_PAGES: usize = 4096;
+const HIGH_MMIO_FIRST_GB: u64 = RAM_BASE + (2 << 30);
+#[repr(C, align(4096))]
+#[derive(Clone, Copy)]
+struct HighMmioTable([u64; 512]);
+const EMPTY_HIGH_MMIO: HighMmioTable = HighMmioTable([0; 512]);
+static mut HIGH_MMIO_L2: [HighMmioTable; MAX_HIGH_MMIO_L2] =
+    [EMPTY_HIGH_MMIO; MAX_HIGH_MMIO_L2];
+static mut HIGH_MMIO_L3: [HighMmioTable; MAX_HIGH_MMIO_L3] =
+    [EMPTY_HIGH_MMIO; MAX_HIGH_MMIO_L3];
+static mut HIGH_MMIO_L2_ROOTS: [u16; MAX_HIGH_MMIO_L2] = [u16::MAX; MAX_HIGH_MMIO_L2];
+static mut HIGH_MMIO_L3_KEYS: [(u16, u16); MAX_HIGH_MMIO_L3] =
+    [(u16::MAX, u16::MAX); MAX_HIGH_MMIO_L3];
+
 unsafe extern "C" {
     static __text_start: u8;
     static __text_end: u8;
@@ -595,7 +613,103 @@ pub fn install_granular_ram_mappings(
     Ok((tables, pages))
 }
 
-pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, &'static str> {
+fn install_high_mmio(
+    spaces: &mut [Space; MAX_THREADS],
+    regions: &[(u64, u64)],
+) -> Result<(), &'static str> {
+    let l2_tables = unsafe { &mut *(&raw mut HIGH_MMIO_L2) };
+    let l3_tables = unsafe { &mut *(&raw mut HIGH_MMIO_L3) };
+    let l2_roots = unsafe { &mut *(&raw mut HIGH_MMIO_L2_ROOTS) };
+    let l3_keys = unsafe { &mut *(&raw mut HIGH_MMIO_L3_KEYS) };
+    let mut l2_used = 0usize;
+    let mut l3_used = 0usize;
+    let mut mapped_pages = 0usize;
+
+    for &(base, size) in regions {
+        let end = base.checked_add(size).ok_or("MMIO range overflow")?;
+        if size == 0 {
+            return Err("empty MMIO range");
+        }
+        if end <= RAM_BASE {
+            continue; // Already covered by the early low-MMIO Device mapping.
+        }
+        if base < HIGH_MMIO_FIRST_GB {
+            return Err("MMIO range crosses or enters the reserved RAM identity-map aperture");
+        }
+        let start_page = base & !(PAGE - 1);
+        let end_page = end
+            .checked_add(PAGE - 1)
+            .ok_or("MMIO page alignment overflow")?
+            & !(PAGE - 1);
+        if end_page > (1u64 << 39) || end_page <= start_page {
+            return Err("MMIO range exceeds the AArch64 identity-map address width");
+        }
+
+        let mut page = start_page;
+        while page < end_page {
+            mapped_pages += 1;
+            if mapped_pages > MAX_HIGH_MMIO_PAGES {
+                return Err("high MMIO page capacity exceeded");
+            }
+            let root_index = (page >> 30) as usize;
+            if root_index < 3 || root_index >= 512 {
+                return Err("high MMIO root index is outside the supported range");
+            }
+            let root_key = root_index as u16;
+            let l2_slot = match l2_roots[..l2_used].iter().position(|&v| v == root_key) {
+                Some(index) => index,
+                None => {
+                    if l2_used == MAX_HIGH_MMIO_L2 {
+                        return Err("high MMIO root-table capacity exceeded");
+                    }
+                    if spaces[0].l1.0[root_index] != 0 {
+                        return Err("high MMIO conflicts with an existing root mapping");
+                    }
+                    let index = l2_used;
+                    l2_roots[index] = root_key;
+                    l2_used += 1;
+                    for space in spaces.iter_mut() {
+                        space.l1.0[root_index] =
+                            pt::table_desc(l2_tables[index].0.as_ptr() as u64);
+                    }
+                    index
+                }
+            };
+            let l2_index = ((page >> 21) & 0x1ff) as usize;
+            let key = (root_key, l2_index as u16);
+            let l3_slot = match l3_keys[..l3_used].iter().position(|&v| v == key) {
+                Some(index) => index,
+                None => {
+                    if l3_used == MAX_HIGH_MMIO_L3 {
+                        return Err("high MMIO leaf-table capacity exceeded");
+                    }
+                    if l2_tables[l2_slot].0[l2_index] != 0 {
+                        return Err("high MMIO conflicts with an existing block mapping");
+                    }
+                    let index = l3_used;
+                    l3_keys[index] = key;
+                    l3_used += 1;
+                    l2_tables[l2_slot].0[l2_index] =
+                        pt::table_desc(l3_tables[index].0.as_ptr() as u64);
+                    index
+                }
+            };
+            let page_index = ((page >> 12) & 0x1ff) as usize;
+            if l3_tables[l3_slot].0[page_index] != 0 {
+                return Err("overlapping high MMIO page mappings");
+            }
+            l3_tables[l3_slot].0[page_index] = pt::page_desc(page, Kind::Device);
+            page = page.checked_add(PAGE).ok_or("MMIO page iteration overflow")?;
+        }
+    }
+    Ok(())
+}
+
+pub fn mmu_enable(
+    banks: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+    mmio: &[(u64, u64)],
+) -> Result<u64, &'static str> {
     if banks.is_empty() {
         return Err("no usable RAM banks");
     }
@@ -665,6 +779,7 @@ pub fn mmu_enable(banks: &[(u64, u64)], reserved: &[(u64, u64)]) -> Result<u64, 
                 s.l3.0[p] = pt::page_desc(pa, kind);
             }
         }
+        install_high_mmio(spaces, mmio)?;
         let parange: u64;
         asm!("mrs {0}, id_aa64mmfr0_el1", out(reg) parange, options(nomem, nostack));
         asm!(
