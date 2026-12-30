@@ -787,14 +787,8 @@ mod tests {
     fn repeated_shared_lease_churn_restores_every_frame_and_rejects_stale_tokens() {
         let mut bits = [0u64; 1];
         let mut leases = FrameLeaseStore::new();
-        let mut pool = FramePool::new(
-            &mut bits,
-            &mut leases,
-            0x1000,
-            32,
-            &[(0x1000, 32 * PAGE)],
-        )
-        .unwrap();
+        let mut pool =
+            FramePool::new(&mut bits, &mut leases, 0x1000, 32, &[(0x1000, 32 * PAGE)]).unwrap();
         let baseline = pool.free_frames();
         for cycle in 0..512u64 {
             let owner = cycle + 1;
@@ -806,10 +800,16 @@ mod tests {
             pool.release_lease(owner, original).unwrap();
             assert_eq!(pool.lease_count(original.address), 1);
             assert_eq!(pool.free_frames(), baseline - 1);
-            assert_eq!(pool.release_lease(owner, original), Err(PoolError::StaleLease));
+            assert_eq!(
+                pool.release_lease(owner, original),
+                Err(PoolError::StaleLease)
+            );
             pool.release_lease(recipient, shared).unwrap();
             assert_eq!(pool.free_frames(), baseline);
-            assert_eq!(pool.release_lease(recipient, shared), Err(PoolError::StaleLease));
+            assert_eq!(
+                pool.release_lease(recipient, shared),
+                Err(PoolError::StaleLease)
+            );
         }
     }
 
