@@ -523,18 +523,14 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
                                 if soc_ranges_count == soc_ranges.len() {
                                     return Err(FdtError::TooManyRegions);
                                 }
-                                let (child_base, child_used) =
-                                    cells(tuple, node_addr_cells[1])
-                                        .ok_or(FdtError::BadMemoryReg)?;
+                                let (child_base, child_used) = cells(tuple, node_addr_cells[1])
+                                    .ok_or(FdtError::BadMemoryReg)?;
                                 let (parent_base, parent_used) =
                                     cells(&tuple[child_used..], node_addr_cells[0])
                                         .ok_or(FdtError::BadMemoryReg)?;
                                 let (range_size, size_used) =
-                                    cells(
-                                        &tuple[child_used + parent_used..],
-                                        node_size_cells[1],
-                                    )
-                                    .ok_or(FdtError::BadMemoryReg)?;
+                                    cells(&tuple[child_used + parent_used..], node_size_cells[1])
+                                        .ok_or(FdtError::BadMemoryReg)?;
                                 if child_used + parent_used + size_used != tuple.len()
                                     || range_size == 0
                                     || child_base.checked_add(range_size).is_none()
