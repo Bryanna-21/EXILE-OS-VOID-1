@@ -869,7 +869,6 @@ pub fn parse(blob: &[u8]) -> Result<BootInfo, FdtError> {
     })
 }
 
-
 #[cfg(test)]
 mod bus_translation_tests {
     use super::*;
