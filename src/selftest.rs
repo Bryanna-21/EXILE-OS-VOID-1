@@ -402,12 +402,13 @@ fn user_mode() {
         EXITED,
     );
     let address_space_frames_before = with_frames(|pool| pool.free_frames());
-    let address_space_reuse = (0..64).all(|_| {
-        match spawn_user(u_mmap_parent as *const () as usize, 0, 5) {
-            Some(id) => join(id) && OUTCOME[id].load(SeqCst) == EXITED,
-            None => false,
-        }
-    });
+    let address_space_reuse =
+        (0..64).all(
+            |_| match spawn_user(u_mmap_parent as *const () as usize, 0, 5) {
+                Some(id) => join(id) && OUTCOME[id].load(SeqCst) == EXITED,
+                None => false,
+            },
+        );
     // Reap deferred image releases before comparing the managed-frame baseline.
     let _ = crate::kernel::reclaim_pending_user_images();
     let address_space_frames_after = with_frames(|pool| pool.free_frames());
