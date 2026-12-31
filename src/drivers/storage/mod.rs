@@ -47,6 +47,7 @@ pub fn checked_range<D: BlockDevice>(device: &D, start: u64, count: u64) -> Resu
 #[cfg(test)]
 mod flush_tests {
     use super::*;
+    use std::vec::Vec;
 
     struct NoFlush;
 
