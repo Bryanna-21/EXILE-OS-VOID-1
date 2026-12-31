@@ -18,6 +18,12 @@ The test is deterministic and allocation-bounded in the kernel primitives under 
 
 `zig/user/stress_tests.zig` repeatedly launches and observes a service through the production `Supervisor` interface using a deterministic fake process backend. It verifies one initial launch plus exactly eight permitted retries, that every completed child identity is cleared, and that the service becomes failed rather than restarting indefinitely after the budget is exhausted.
 
+## Target-side address-space lifecycle pressure
+
+The live ARM self-test now repeats the existing parent/child dynamic-mapping fixture for 64 complete user-process lifecycles on each boot. Each cycle creates a parent address space, maps a private user page through SYS_MMAP, creates a child with a distinct address space, verifies that the child's mapping is isolated, unmaps both pages through SYS_MUNMAP, exits and reaps both processes, and then allows deferred address-space image releases to complete. The test compares the managed free-frame count before and after all 64 cycles.
+
+This is target-side QEMU evidence for repeated address-space creation, mapping, unmapping, process exit and frame reclamation. It is still a bounded single-CPU workload; it does not prove concurrent/SMP safety, maximum virtual-range fragmentation, multi-page mapping pressure, or physical-board behavior.
+
 ## CI and QEMU boundary
 
 Host checks and Quality run the Rust library tests and Zig host tests. The QEMU reliability soak now runs those integrated host suites before building both ARM targets, repeating the 15-profile boot matrix and repeating the resident-service QEMU qualification.
