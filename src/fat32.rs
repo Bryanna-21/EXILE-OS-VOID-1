@@ -5272,4 +5272,84 @@ mod tests {
         let mut fs = Fat32::mount(FlushFailureDisk(fixture())).unwrap();
         assert_eq!(fs.sync(), Err(KernelError::Io));
     }
+
+    #[test]
+    fn vfat_cross_directory_move_survives_every_sector_write_cut_point() {
+        const SOURCE: &str = "/Yearly report.txt";
+        const DESTINATION: &str = "/Archive/Archived report.txt";
+        const PAYLOAD: &[u8] = b"vfat move recovery payload";
+
+        let prepare = |fs: &mut Fat32<MemDisk>| {
+            fs.mkdir("/Archive").unwrap();
+            let mut file = fs.create(SOURCE).unwrap();
+            fs.write(&mut file, 0, PAYLOAD).unwrap();
+        };
+
+        let baseline = CrashDisk {
+            inner: {
+                let mut disk = fixture();
+                // Setup is completed before measuring the move's own writes.
+                let mut fs = Fat32::mount(disk).unwrap();
+                prepare(&mut fs);
+                disk = fs.into_device();
+                disk
+            },
+            writes_before_loss: usize::MAX,
+            power_lost: false,
+            writes_completed: 0,
+        };
+        let mut fs = Fat32::mount(baseline).unwrap();
+        fs.rename(SOURCE, DESTINATION).unwrap();
+        let total_writes = fs.into_device().writes_completed;
+        assert!(total_writes > 0, "VFAT move must issue sector writes");
+
+        for cut_after in 0..=total_writes {
+            let mut setup = Fat32::mount(fixture()).unwrap();
+            prepare(&mut setup);
+            let disk = setup.into_device();
+            let crash = CrashDisk {
+                inner: disk,
+                writes_before_loss: cut_after,
+                power_lost: false,
+                writes_completed: 0,
+            };
+            let mut fs = Fat32::mount(crash).unwrap();
+            let result = fs.rename(SOURCE, DESTINATION);
+            let disk = fs.into_device().inner;
+            let mut recovered = Fat32::mount(disk)
+                .unwrap_or_else(|_| panic!("VFAT move remount failed at write {cut_after}"));
+            let source = recovered.lookup(SOURCE);
+            let destination = recovered.lookup(DESTINATION);
+
+            if cut_after < total_writes {
+                assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
+            } else {
+                assert_eq!(result, Ok(()));
+            }
+            assert!(
+                source.is_ok() || destination.is_ok(),
+                "both VFAT names lost at cut {cut_after}"
+            );
+
+            for node in [&source, &destination]
+                .into_iter()
+                .filter_map(|entry| entry.as_ref().ok())
+            {
+                assert!(!node.is_dir);
+                assert_eq!(node.size, PAYLOAD.len() as u32);
+                let mut bytes = [0u8; 32];
+                let count = recovered.read(node, 0, &mut bytes).unwrap();
+                assert_eq!(&bytes[..count], PAYLOAD);
+            }
+
+            if cut_after == 0 {
+                assert!(source.is_ok());
+                assert!(destination.is_err());
+            }
+            if cut_after == total_writes {
+                assert!(source.is_err());
+                assert!(destination.is_ok());
+            }
+        }
+    }
 }
