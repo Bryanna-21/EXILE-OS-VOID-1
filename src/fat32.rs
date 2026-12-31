@@ -5385,7 +5385,10 @@ mod tests {
         let mut fs = Fat32::mount(baseline).unwrap();
         fs.create(PATH).unwrap();
         let total_writes = fs.into_device().writes_completed;
-        assert!(total_writes >= 6, "expansion must allocate, link and publish");
+        assert!(
+            total_writes >= 6,
+            "expansion must allocate, link and publish"
+        );
 
         for cut_after in 0..=total_writes {
             let crash = CrashDisk {
@@ -5480,5 +5483,4 @@ mod tests {
             assert_eq!(next, if primary_allocated { 6 } else { 5 });
         }
     }
-
 }
