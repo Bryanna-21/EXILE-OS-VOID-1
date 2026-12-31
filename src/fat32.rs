@@ -5352,4 +5352,135 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn directory_chain_expansion_survives_every_sector_write_cut_point() {
+        const PATH: &str = "/Expansion test.txt";
+
+        let prepare = || {
+            let fs = Fat32::mount(fixture()).unwrap();
+            let root_sector = fs.cluster_sector(fs.geometry.root_cluster).unwrap() as usize;
+            let mut disk = fs.into_device();
+            // Occupy every slot in the root cluster so creation must allocate
+            // and link another directory cluster before publishing the LFN.
+            for slot in 1..16usize {
+                let mut raw = [0u8; 32];
+                raw[..8].copy_from_slice(b"FILL0001");
+                raw[4] = b'0' + (slot / 10) as u8;
+                raw[5] = b'0' + (slot % 10) as u8;
+                raw[8..11].copy_from_slice(b"TXT");
+                raw[11] = 0x20;
+                let start = slot * 32;
+                disk.sectors[root_sector][start..start + 32].copy_from_slice(&raw);
+            }
+            disk
+        };
+
+        let baseline = CrashDisk {
+            inner: prepare(),
+            writes_before_loss: usize::MAX,
+            power_lost: false,
+            writes_completed: 0,
+        };
+        let mut fs = Fat32::mount(baseline).unwrap();
+        fs.create(PATH).unwrap();
+        let total_writes = fs.into_device().writes_completed;
+        assert!(
+            total_writes >= 6,
+            "expansion must allocate, link and publish"
+        );
+
+        for cut_after in 0..=total_writes {
+            let crash = CrashDisk {
+                inner: prepare(),
+                writes_before_loss: cut_after,
+                power_lost: false,
+                writes_completed: 0,
+            };
+            let mut fs = Fat32::mount(crash).unwrap();
+            let result = fs.create(PATH);
+            let disk = fs.into_device().inner;
+            let mut recovered = Fat32::mount(disk)
+                .unwrap_or_else(|_| panic!("directory remount failed at write {cut_after}"));
+
+            assert!(
+                recovered.lookup("/HELLO.TXT").is_ok(),
+                "pre-existing root entry lost at cut {cut_after}"
+            );
+            let created = recovered.lookup(PATH);
+            if cut_after < total_writes {
+                assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
+            } else {
+                assert!(result.is_ok(), "uncut expansion must complete");
+                assert!(created.is_ok(), "new entry missing after full operation");
+            }
+
+            if let Ok(node) = created {
+                assert!(!node.is_dir);
+                assert_eq!(node.size, 0);
+            }
+            if cut_after == 0 {
+                assert!(created.is_err());
+            }
+            if cut_after == total_writes {
+                assert!(created.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn fsinfo_write_cut_points_never_reuse_a_cluster_marked_allocated_in_primary_fat() {
+        let prepare = || {
+            let mut disk = fixture();
+            enable_fsinfo(&mut disk, 65_523, 5);
+            disk
+        };
+
+        let baseline = CrashDisk {
+            inner: prepare(),
+            writes_before_loss: usize::MAX,
+            power_lost: false,
+            writes_completed: 0,
+        };
+        let mut fs = Fat32::mount(baseline).unwrap();
+        assert_eq!(fs.allocate_cluster().unwrap(), 5);
+        let total_writes = fs.into_device().writes_completed;
+        assert_eq!(total_writes, 4, "zero, two FAT copies, then FSInfo");
+
+        for cut_after in 0..=total_writes {
+            let crash = CrashDisk {
+                inner: prepare(),
+                writes_before_loss: cut_after,
+                power_lost: false,
+                writes_completed: 0,
+            };
+            let mut fs = Fat32::mount(crash).unwrap();
+            let result = fs.allocate_cluster();
+            let disk = fs.into_device().inner;
+            let mut recovered = Fat32::mount(disk)
+                .unwrap_or_else(|_| panic!("FSInfo remount failed at write {cut_after}"));
+            let primary_allocated = recovered.fat_entry(5).unwrap() != 0;
+
+            if cut_after < 3 {
+                assert_eq!(result, Err(KernelError::Io), "cut at write {cut_after}");
+            } else {
+                assert_eq!(result, Ok(5), "allocation result at write {cut_after}");
+            }
+
+            let audit = recovered.audit_fsinfo().unwrap();
+            if cut_after == 2 || cut_after == 3 {
+                assert!(primary_allocated);
+                assert_eq!(audit.free_count_matches, Some(false));
+                assert_eq!(audit.next_free_is_free, Some(false));
+            } else {
+                assert_eq!(audit.free_count_matches, Some(true));
+                assert_eq!(audit.next_free_is_free, Some(true));
+            }
+
+            // FSInfo is only a hint. Even when its next-free value is stale,
+            // allocation must consult the primary FAT and skip allocated clusters.
+            let next = recovered.allocate_cluster().unwrap();
+            assert_eq!(next, if primary_allocated { 6 } else { 5 });
+        }
+    }
 }
