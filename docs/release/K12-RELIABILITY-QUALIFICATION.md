@@ -26,7 +26,7 @@ The negotiated VirtIO block flush barrier only confirms that the device accepted
 
 ## Remaining K12 release gates
 
-- Address-space create/map/unmap/destroy pressure with frame and page-table accounting, including target-side ARM/QEMU evidence.
+- Address-space create/map/unmap/destroy pressure with frame and page-table accounting, including target-side ARM/QEMU evidence. The live self-test now performs 64 parent/child dynamic-mapping lifecycle cycles per architecture and checks the managed-frame baseline; broader virtual-range fragmentation and multi-page pressure remain open.
 - Guest-visible repeated process spawn/exit, IPC saturation and service crash/restart workloads through the actual syscall paths.
 - A versioned, tested crash-consistency contract for each supported filesystem. If atomic replacement is required, implement an on-disk transaction/journal design with format-versioning and recovery tests; do not retrofit an incompatible layout silently.
 Extend FAT32 qualification for VFAT sequences that cross sector/cluster boundaries and for rollback failures that affect multiple FAT sectors. The current deterministic sweeps cover the tested directory-chain expansion, cross-directory move, FSInfo update and stale-hint recovery cases, but remain fixture-specific.

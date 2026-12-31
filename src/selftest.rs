@@ -401,6 +401,21 @@ fn user_mode() {
         0,
         EXITED,
     );
+    let address_space_frames_before = with_frames(|pool| pool.free_frames());
+    let address_space_reuse =
+        (0..64).all(
+            |_| match spawn_user(u_mmap_parent as *const () as usize, 0, 5) {
+                Some(id) => join(id) && OUTCOME[id].load(SeqCst) == EXITED,
+                None => false,
+            },
+        );
+    // Reap deferred image releases before comparing the managed-frame baseline.
+    let _ = crate::kernel::reclaim_pending_user_images();
+    let address_space_frames_after = with_frames(|pool| pool.free_frames());
+    check(
+        "64 user address-space create/map/unmap/destroy cycles restore frame baseline",
+        address_space_reuse && address_space_frames_before == address_space_frames_after,
+    );
     run_user(
         "user read of kernel memory kills the process",
         u_read_kernel,
