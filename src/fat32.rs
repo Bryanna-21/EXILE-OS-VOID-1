@@ -3379,6 +3379,67 @@ mod tests {
     }
 
     #[test]
+    fn failed_mirrored_fat_rollback_is_visible_after_remount_and_allocation_uses_primary() {
+        struct RollbackFailureDisk {
+            inner: MemDisk,
+            writes_before_failure: usize,
+            first_failure_seen: bool,
+            rollback_failure_seen: bool,
+        }
+
+        impl BlockDevice for RollbackFailureDisk {
+            fn sector_count(&self) -> u64 {
+                self.inner.sector_count()
+            }
+
+            fn read(&mut self, sector: u64, out: &mut [u8; SECTOR]) -> Result<()> {
+                self.inner.read(sector, out)
+            }
+
+            fn write(&mut self, sector: u64, data: &[u8; SECTOR]) -> Result<()> {
+                if !self.first_failure_seen {
+                    if self.writes_before_failure == 0 {
+                        self.first_failure_seen = true;
+                        return Err(KernelError::Io);
+                    }
+                    self.writes_before_failure -= 1;
+                } else if !self.rollback_failure_seen {
+                    self.rollback_failure_seen = true;
+                    return Err(KernelError::Io);
+                }
+                self.inner.write(sector, data)
+            }
+
+            fn flush(&mut self) -> Result<()> {
+                self.inner.flush()
+            }
+        }
+
+        let fault = RollbackFailureDisk {
+            inner: fixture(),
+            writes_before_failure: 1,
+            first_failure_seen: false,
+            rollback_failure_seen: false,
+        };
+        let mut fs = Fat32::mount(fault).unwrap();
+        assert_eq!(fs.set_fat_entry(4, 0x0fff_ffff), Err(KernelError::Io));
+
+        let disk = fs.into_device();
+        assert!(disk.first_failure_seen);
+        assert!(disk.rollback_failure_seen);
+        let mut recovered = Fat32::mount(disk.inner).unwrap();
+        assert_eq!(recovered.fat_entry(4).unwrap(), 0x0fff_ffff);
+
+        let mirrors = recovered.inspect_fat_mirrors().unwrap();
+        assert_eq!(mirrors.mismatched_sectors, 1);
+        assert_eq!(mirrors.first_mismatch, Some(0));
+
+        // The primary FAT remains authoritative for allocation. The stale
+        // secondary copy must not cause cluster 4 to be allocated a second time.
+        assert_eq!(recovered.allocate_cluster().unwrap(), 5);
+    }
+
+    #[test]
     fn primary_fat_audit_classifies_entries_without_writing() {
         let mut disk = fixture();
         disk.sectors[32][16..20].copy_from_slice(&0x0fff_fff0u32.to_le_bytes());
