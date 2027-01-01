@@ -65,6 +65,7 @@ var network_gateway_mac = network_types.MacAddress{ .octets = .{ 0, 0, 0, 0, 0, 
 var network_tcp_manager = tcp_sessions.Manager{};
 var network_lease_manager: ?dhcp.LeaseManager = null;
 var network_dhcp_xid: u32 = 0x4e42_4c31;
+var network_dhcp_pending_config: ?dhcp.Configuration = null;
 var network_lease_expired = false;
 
 const Status = struct {
@@ -485,10 +486,24 @@ fn fromDhcpConfiguration(config: dhcp.Configuration) abi.NetworkConfig {
 fn ingestDhcpReply(frame: []const u8, now: u64) void {
     if (network_lease_manager) |*manager| {
         const current = toDhcpConfiguration(network_config);
-        const renewed = dhcp.parseReply(frame, network_dhcp_xid, current) catch |err| {
+        if (manager.phase == .discovering) {
+            const offered = dhcp.parseOffer(frame, network_dhcp_xid, current) catch return;
+            network_dhcp_pending_config = offered;
+            manager.beginRequest(now);
+            sendDhcpSelectRequest(manager, now, offered);
+            _ = syscall.write("NEBULA-NET: DHCP offer accepted; requesting lease\n") catch {};
+            return;
+        }
+
+        const request_config = if (manager.phase == .requesting)
+            (network_dhcp_pending_config orelse return)
+        else
+            current;
+        const renewed = dhcp.parseReply(frame, network_dhcp_xid, request_config) catch |err| {
             if (err == error.Nak) {
                 if (!network_lease_expired) _ = syscall.write("NEBULA-NET: DHCP lease NAK; network paused\n") catch {};
                 network_lease_expired = true;
+                network_dhcp_pending_config = null;
                 manager.expire();
             }
             return;
@@ -498,10 +513,11 @@ fn ingestDhcpReply(frame: []const u8, now: u64) void {
         const route_changed = !std.mem.eql(u8, &renewed.address, &current.address) or
             !std.mem.eql(u8, &renewed.gateway, &current.gateway);
         network_config = updated;
+        network_dhcp_pending_config = null;
         manager.apply(renewed, now);
         network_lease_expired = false;
         if (route_changed and !networkServiceProbe()) network_lease_expired = true;
-        _ = syscall.write("NEBULA-NET: DHCP lease renewed PASS\n") catch {};
+        _ = syscall.write("NEBULA-NET: DHCP lease acquired or renewed PASS\n") catch {};
     }
 }
 
@@ -519,6 +535,21 @@ fn sendDhcpLeaseRequest(manager: *dhcp.LeaseManager, now: u64, rebind: bool) voi
     if ((syscall.networkSend(frame[0..length]) catch return) == length) manager.requestSent(now);
 }
 
+fn sendDhcpDiscover(manager: *dhcp.LeaseManager, now: u64) void {
+    network_dhcp_xid = @truncate(now ^ syscall.currentPid() ^ 0x4e42_4c31 ^ 0xd15c_0e7e);
+    if (network_dhcp_xid == 0) network_dhcp_xid = 1;
+    network_dhcp_pending_config = null;
+    var frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    const length = dhcp.buildDiscover(network_config.mac, network_dhcp_xid, &frame) orelse return;
+    if ((syscall.networkSend(frame[0..length]) catch return) == length) manager.requestSent(now);
+}
+
+fn sendDhcpSelectRequest(manager: *dhcp.LeaseManager, now: u64, offered: dhcp.Configuration) void {
+    var frame: [abi.MAX_NETWORK_FRAME_BYTES]u8 = undefined;
+    const length = dhcp.buildSelectRequest(offered, network_dhcp_xid, &frame) orelse return;
+    if ((syscall.networkSend(frame[0..length]) catch return) == length) manager.requestSent(now);
+}
+
 fn serviceDhcpLease(now: u64) void {
     if (network_lease_manager) |*manager| {
         switch (manager.poll(now)) {
@@ -531,6 +562,14 @@ fn serviceDhcpLease(now: u64) void {
             },
             .renew => sendDhcpLeaseRequest(manager, now, false),
             .rebind => sendDhcpLeaseRequest(manager, now, true),
+            .discover => sendDhcpDiscover(manager, now),
+            .request => {
+                if (network_dhcp_pending_config) |offered| {
+                    sendDhcpSelectRequest(manager, now, offered);
+                } else {
+                    manager.expire();
+                }
+            },
         }
     }
 }
