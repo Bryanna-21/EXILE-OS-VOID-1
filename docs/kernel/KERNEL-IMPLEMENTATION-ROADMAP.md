@@ -138,11 +138,22 @@ See K10-LIVE-TCP-NETWORK-SERVICE.md.
 - Keep the six-package cap aligned with NebulaFS v1's 32 file slots. NebulaFS individual files are limited to 2 KiB; larger package envelopes require FAT32. Uninstall, garbage collection, user-facing package-store UI and multi-user ownership remain open.
 - Retain DHCP lease seconds and server identity in the kernel network configuration. The resident Zig worker performs T1 unicast renewal, T2 broadcast rebinding, bounded retries, DHCPACK/NAK validation and expiry pause. ABI 38 updates the kernel configuration only for a process with network WRITE authority and the existing NIC identity.
 - Host tests cover package-catalog multi-app recovery/upgrades, interrupted staging, root-signed publisher bundles, DHCP packet validation and T1/T2/expiry transitions. QEMU NebulaFS/FAT32 persistence profiles require package recovery markers across reboot and architecture handoff; QEMU boot on both architectures requires the lease-manager readiness marker.
-- Remaining: configure the production root public key, full DHCP rediscovery after expiry, app launcher integration, anti-rollback hardware, larger packages on NebulaFS, long-duration soak and independent security review. The default long QEMU lease does not provide a live T1/T2 server exchange.
+- Remaining: configure the production root public key, app launcher integration, anti-rollback hardware, larger packages on NebulaFS, long-duration soak and independent security review. Full DHCP rediscovery after expiry is implemented in the pending K13 network-recovery branch, subject to exact-head CI.
 
 ## K12 — Filesystem reliability and release qualification
 
 One integrated branch should define the supported crash-consistency contract for NebulaFS and FAT32, add deterministic interruption/reboot tests around metadata and data writes, add long-duration process/memory/IPC/service/storage/network stress, capture reproducible performance baselines with thresholds, verify release-image contents and checksums, and produce a versioned QEMU release candidate with build metadata and rollback instructions. The active qualification work is tracked in docs/release/K12-RELIABILITY-QUALIFICATION.md. Independent security review and physical-board qualification remain separate gates; do not claim them complete from CI.
+
+## K13 — Network lease recovery
+
+**Current branch:** `network/k13-dhcp-rediscovery-2027-01-02`.
+
+- After lease expiry or DHCPNAK, the resident network worker pauses TCP traffic and enters a bounded rediscovery state.
+- Broadcast DHCPDISCOVER carries the client identity and a parameter request list. DHCPOFFER parsing validates the outstanding transaction and client identity, and extracts the offered address, server, lease, subnet, gateway and DNS values.
+- The worker sends a selecting DHCPREQUEST, retries it with the same transaction, and falls back to repeated discovery if no valid offer is received. A matching DHCPACK is applied through the existing network WRITE capability and ABI 38 configuration update.
+- Host regressions cover discovery and selection packet construction, offer validation, expiry transition and bounded discovery/request retries.
+
+This branch does not yet add QEMU-injected lease expiry, DHCP address-conflict detection, DNS cache/retry policy, established TCP streams or general socket syscalls. Those remain separate qualification and implementation tasks. The change is not complete until Host, Quality, Zig and both ARM QEMU workflows pass on the exact PR head.
 
 ## CI and branch policy
 
