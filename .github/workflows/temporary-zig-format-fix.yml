@@ -3,27 +3,25 @@ name: Temporary Zig format repair
 on:
   push:
     branches: [network/k13-dhcp-rediscovery-2027-01-02]
-  pull_request:
-    types: [synchronize]
 
 permissions:
   contents: write
 
 jobs:
   format:
-    if: github.event.pull_request.head.ref == 'network/k13-dhcp-rediscovery-2027-01-02'
+    if: github.ref_name == 'network/k13-dhcp-rediscovery-2027-01-02'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref }}
+          ref: ${{ github.ref_name }}
           fetch-depth: 0
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.13.0
       - name: Format DHCP source and push formatter output
         env:
-          BRANCH: ${{ github.event.pull_request.head.ref }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           zig fmt zig/network/dhcp.zig
           if git diff --quiet -- zig/network/dhcp.zig; then
