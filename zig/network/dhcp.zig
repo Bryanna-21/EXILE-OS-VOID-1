@@ -17,7 +17,7 @@ pub const Lease = struct {
 
 pub const ReplyError = error{ Truncated, InvalidPacket, Nak, MissingLease, WrongTransaction, WrongClient };
 
-pub const Action = enum { none, renew, rebind, expired, discover };
+pub const Action = enum { none, renew, rebind, expired, discover, request };
 pub const retry_interval_ticks: u64 = 1000;
 pub const ticks_per_second: u64 = 100;
 
@@ -218,6 +218,51 @@ pub fn parseReply(
     return parseMessage(frame, transaction_id, current, 5);
 }
 
+/// Build the broadcast DHCPREQUEST that selects one validated DHCPOFFER.
+pub fn buildSelectRequest(
+    offered: Configuration,
+    transaction_id: u32,
+    output: []u8,
+) ?usize {
+    const options = [_]u8{
+        53, 1, 3, // DHCPREQUEST
+        50, 4, offered.address[0], offered.address[1], offered.address[2], offered.address[3],
+        54, 4, offered.server[0], offered.server[1], offered.server[2], offered.server[3],
+        55, 4, 1, 3, 6, 51,
+        255,
+    };
+    const dhcp_bytes = bootp_len + 4 + options.len;
+    const frame_len = eth_len + ip_len + udp_len + dhcp_bytes;
+    if (output.len < frame_len) return null;
+    @memset(output[0..frame_len], 0);
+    @memset(output[0..6], 0xff);
+    @memcpy(output[6..12], &offered.mac);
+    write16(output, 12, 0x0800);
+    const ip = eth_len;
+    output[ip] = 0x45;
+    write16(output, ip + 2, @intCast(ip_len + udp_len + dhcp_bytes));
+    write16(output, ip + 4, @truncate(transaction_id));
+    write16(output, ip + 6, 0x4000);
+    output[ip + 8] = 64;
+    output[ip + 9] = 17;
+    @memset(output[ip + 12 .. ip + 20], 0);
+    write16(output, ip + 10, checksum(output[ip .. ip + ip_len]));
+    const udp = ip + ip_len;
+    write16(output, udp, 68);
+    write16(output, udp + 2, 67);
+    write16(output, udp + 4, @intCast(udp_len + dhcp_bytes));
+    const bootp = udp + udp_len;
+    output[bootp] = 1;
+    output[bootp + 1] = 1;
+    output[bootp + 2] = 6;
+    write32(output, bootp + 4, transaction_id);
+    write16(output, bootp + 10, 0x8000);
+    @memcpy(output[bootp + 28 .. bootp + 34], &offered.mac);
+    @memcpy(output[bootp + bootp_len .. bootp + bootp_len + 4], &cookie);
+    @memcpy(output[bootp + bootp_len + 4 .. bootp + bootp_len + 4 + options.len], &options);
+    return frame_len;
+}
+
 /// Build a broadcast DHCPDISCOVER frame with a bounded parameter request list.
 pub fn buildDiscover(mac: [6]u8, transaction_id: u32, output: []u8) ?usize {
     const options = [_]u8{
@@ -260,7 +305,7 @@ pub fn buildDiscover(mac: [6]u8, transaction_id: u32, output: []u8) ?usize {
 pub const LeaseManager = struct {
     lease: Lease,
     last_request: u64,
-    phase: enum { bound, renewing, rebinding, expired, discovering } = .bound,
+    phase: enum { bound, renewing, rebinding, expired, discovering, requesting } = .bound,
 
     pub fn init(configuration: Configuration, now: u64) LeaseManager {
         return .{ .lease = .{ .config = configuration, .acquired_at = now }, .last_request = now };
@@ -274,6 +319,10 @@ pub const LeaseManager = struct {
         }
         if (self.phase == .discovering) {
             if (now -| self.last_request >= retry_interval_ticks) return .discover;
+            return .none;
+        }
+        if (self.phase == .requesting) {
+            if (now -| self.last_request >= retry_interval_ticks) return .request;
             return .none;
         }
         const duration = @as(u64, self.lease.config.lease_seconds) * ticks_per_second;
@@ -301,6 +350,11 @@ pub const LeaseManager = struct {
     }
 
     pub fn requestSent(self: *LeaseManager, now: u64) void {
+        self.last_request = now;
+    }
+
+    pub fn beginRequest(self: *LeaseManager, now: u64) void {
+        self.phase = .requesting;
         self.last_request = now;
     }
 
@@ -454,6 +508,27 @@ test "expired DHCP lease enters bounded rediscovery retry state" {
     try testing.expectEqual(Action.none, manager.poll(3099));
     try testing.expectEqual(Action.discover, manager.poll(3100));
     manager.requestSent(3100);
-    manager.apply(config, 3200);
+    manager.beginRequest(3200);
+    try testing.expectEqual(Action.none, manager.poll(4199));
+    try testing.expectEqual(Action.request, manager.poll(4200));
+    manager.requestSent(4200);
+    manager.apply(config, 4300);
     try testing.expectEqual(Action.none, manager.poll(3201));
+}
+
+test "DHCP selecting request broadcasts requested address and server identifier" {
+    const testing = std.testing;
+    const offered = Configuration{
+        .address = .{ 10, 0, 2, 77 }, .prefix = 24,
+        .gateway = .{ 10, 0, 2, 2 }, .dns = .{ 10, 0, 2, 3 },
+        .mac = .{ 2, 0, 0, 0, 0, 1 }, .lease_seconds = 120,
+        .server = .{ 10, 0, 2, 2 },
+    };
+    var frame: [400]u8 = undefined;
+    const length = buildSelectRequest(offered, 0x12345678, &frame) orelse return error.TestUnexpectedResult;
+    try testing.expect(length <= frame.len);
+    try testing.expectEqualSlices(u8, &[_]u8{255} ** 6, frame[0..6]);
+    try testing.expectEqualSlices(u8, &offered.address, frame[42 + bootp_len + 4 + 3 .. 42 + bootp_len + 4 + 7]);
+    try testing.expectEqualSlices(u8, &offered.server, frame[42 + bootp_len + 4 + 9 .. 42 + bootp_len + 4 + 13]);
+    try testing.expectEqual(@as(u8, 3), frame[42 + bootp_len + 4 + 2]);
 }
