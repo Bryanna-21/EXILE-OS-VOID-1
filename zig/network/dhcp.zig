@@ -225,10 +225,13 @@ pub fn buildSelectRequest(
     output: []u8,
 ) ?usize {
     const options = [_]u8{
-        53, 1, 3, // DHCPREQUEST
-        50, 4, offered.address[0], offered.address[1], offered.address[2], offered.address[3],
-        54, 4, offered.server[0], offered.server[1], offered.server[2], offered.server[3],
-        55, 4, 1, 3, 6, 51,
+        53,                 1,                  3, // DHCPREQUEST
+        50,                 4,                  offered.address[0],
+        offered.address[1], offered.address[2], offered.address[3],
+        54,                 4,                  offered.server[0],
+        offered.server[1],  offered.server[2],  offered.server[3],
+        55,                 4,                  1,
+        3,                  6,                  51,
         255,
     };
     const dhcp_bytes = bootp_len + 4 + options.len;
@@ -267,7 +270,7 @@ pub fn buildSelectRequest(
 pub fn buildDiscover(mac: [6]u8, transaction_id: u32, output: []u8) ?usize {
     const options = [_]u8{
         53, 1, 1, // DHCP message type: DISCOVER
-        55, 4, 1, 3, 6, 51, // subnet, router, DNS, lease time
+        55,  4, 1, 3, 6, 51, // subnet, router, DNS, lease time
         255,
     };
     const dhcp_bytes = bootp_len + 4 + options.len;
@@ -495,9 +498,12 @@ test "DHCP rediscovery emits a broadcast DHCPDISCOVER with client identity" {
 test "expired DHCP lease enters bounded rediscovery retry state" {
     const testing = std.testing;
     const config = Configuration{
-        .address = .{ 10, 0, 2, 15 }, .prefix = 24,
-        .gateway = .{ 10, 0, 2, 2 }, .dns = .{ 10, 0, 2, 3 },
-        .mac = .{ 2, 0, 0, 0, 0, 1 }, .lease_seconds = 10,
+        .address = .{ 10, 0, 2, 15 },
+        .prefix = 24,
+        .gateway = .{ 10, 0, 2, 2 },
+        .dns = .{ 10, 0, 2, 3 },
+        .mac = .{ 2, 0, 0, 0, 0, 1 },
+        .lease_seconds = 10,
         .server = .{ 10, 0, 2, 2 },
     };
     var manager = LeaseManager.init(config, 100);
@@ -518,9 +524,12 @@ test "expired DHCP lease enters bounded rediscovery retry state" {
 test "DHCP selecting request broadcasts requested address and server identifier" {
     const testing = std.testing;
     const offered = Configuration{
-        .address = .{ 10, 0, 2, 77 }, .prefix = 24,
-        .gateway = .{ 10, 0, 2, 2 }, .dns = .{ 10, 0, 2, 3 },
-        .mac = .{ 2, 0, 0, 0, 0, 1 }, .lease_seconds = 120,
+        .address = .{ 10, 0, 2, 77 },
+        .prefix = 24,
+        .gateway = .{ 10, 0, 2, 2 },
+        .dns = .{ 10, 0, 2, 3 },
+        .mac = .{ 2, 0, 0, 0, 0, 1 },
+        .lease_seconds = 120,
         .server = .{ 10, 0, 2, 2 },
     };
     var frame: [400]u8 = undefined;
@@ -535,10 +544,13 @@ test "DHCP selecting request broadcasts requested address and server identifier"
 test "DHCP offer parser validates discovery transaction and extracts offered configuration" {
     const testing = std.testing;
     const client = Configuration{
-        .address = .{ 0, 0, 0, 0 }, .prefix = 0,
-        .gateway = .{ 0, 0, 0, 0 }, .dns = .{ 0, 0, 0, 0 },
+        .address = .{ 0, 0, 0, 0 },
+        .prefix = 0,
+        .gateway = .{ 0, 0, 0, 0 },
+        .dns = .{ 0, 0, 0, 0 },
         .mac = .{ 0x52, 0x54, 0, 0x12, 0x34, 0x56 },
-        .lease_seconds = 0, .server = .{ 0, 0, 0, 0 },
+        .lease_seconds = 0,
+        .server = .{ 0, 0, 0, 0 },
     };
     var frame: [400]u8 = [_]u8{0} ** 400;
     @memset(frame[0..6], 0xff);
@@ -563,9 +575,10 @@ test "DHCP offer parser validates discovery transaction and extracts offered con
     @memcpy(frame[bootp + 28 .. bootp + 34], &client.mac);
     @memcpy(frame[bootp + bootp_len .. bootp + bootp_len + 4], &cookie);
     const options = [_]u8{
-        53, 1, 2, 51, 4, 0, 0, 0, 120,
-        54, 4, 10, 0, 2, 2, 1, 4, 255, 255, 255, 0,
-        3, 4, 10, 0, 2, 2, 6, 4, 10, 0, 2, 3, 255,
+        53,  1,   2,  51, 4, 0,  0,   0, 120,
+        54,  4,   10, 0,  2, 2,  1,   4, 255,
+        255, 255, 0,  3,  4, 10, 0,   2, 2,
+        6,   4,   10, 0,  2, 3,  255,
     };
     const option_start = bootp + bootp_len + 4;
     @memcpy(frame[option_start .. option_start + options.len], &options);
