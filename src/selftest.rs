@@ -392,7 +392,7 @@ fn user_mode() {
     );
     let ipc_frames_after = with_frames(|pool| pool.free_frames());
     check(
-        "64 parent-child IPC process lifecycles reuse slots without frame leaks",
+        "64 parent-child IPC lifecycles each complete 16 sequenced syscall round trips without frame leaks",
         ipc_reuse && ipc_frames_before == ipc_frames_after,
     );
     run_user(

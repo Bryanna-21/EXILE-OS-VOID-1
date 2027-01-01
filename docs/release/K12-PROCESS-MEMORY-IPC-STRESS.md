@@ -36,3 +36,7 @@ A successful host stress test proves the tested state machines behave as expecte
 - Add guest-visible repeated process spawn/exit, IPC saturation and service crash/restart workload coverage where the existing self-test ABI can exercise the real syscall paths.
 - Retain raw logs and exact commit/environment metadata for soak and benchmark runs.
 - Keep FAT32 interruption testing, storage transaction design, image rollback and independent security review as separate release gates.
+
+## Guest-visible IPC round-trip pressure
+
+The AArch64 and ARMv7-A user-mode fixture now performs 64 complete parent/child process lifecycles. Each child pair completes 16 sequenced request/reply round trips through the real `SYS_SEND` and `SYS_RECV` ABI, validates payload order and response markers, then waits and reaps the child. The complete run checks that managed-frame usage returns to its baseline. This is target-side QEMU evidence for repeated IPC exchanges and process cleanup; it does not claim SMP concurrency or arbitrary queue fairness.
