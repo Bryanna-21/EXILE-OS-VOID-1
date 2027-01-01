@@ -1,6 +1,8 @@
 name: Temporary Zig format repair
 
 on:
+  push:
+    branches: [network/k13-dhcp-rediscovery-2027-01-02]
   pull_request:
     types: [synchronize]
 
