@@ -1,0 +1,78 @@
+name: Release artifact qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release label recorded in the artifact inventory"
+        required: true
+        default: "development"
+        type: string
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-artifact-qualification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    name: Build, reproduce and verify ARM release bundles
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      NEBULA_SERVICE_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          components: rust-src, llvm-tools-preview
+      - name: Install QEMU and LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-system-arm llvm
+      - name: Build both architectures
+        run: |
+          chmod +x build.sh run.sh
+          ./build.sh all
+      - name: Build and verify deterministic NBI bundles
+        run: |
+          set -euo pipefail
+          for arch in aarch64 armv7; do
+            if [[ "$arch" == aarch64 ]]; then raw=Image; else raw=zImage; fi
+            python3 scripts/mk-system-image.py build --arch "$arch" \
+              --kernel-elf "dist/$arch/nebula-mobile.elf" \
+              --kernel-image "dist/$arch/$raw" \
+              --init-elf "dist/$arch/nebula-init.elf" \
+              --output "dist/$arch/nebula-mobile.nbi"
+            cp "dist/$arch/nebula-mobile.nbi" "/tmp/$arch-first.nbi"
+            python3 scripts/mk-system-image.py build --arch "$arch" \
+              --kernel-elf "dist/$arch/nebula-mobile.elf" \
+              --kernel-image "dist/$arch/$raw" \
+              --init-elf "dist/$arch/nebula-init.elf" \
+              --output "/tmp/$arch-second.nbi"
+            cmp "/tmp/$arch-first.nbi" "/tmp/$arch-second.nbi"
+            python3 scripts/mk-system-image.py verify --image "dist/$arch/nebula-mobile.nbi"
+          done
+      - name: Run release inventory regression tests
+        run: python3 scripts/test-qualify-release-artifacts.py
+      - name: Create and verify versioned artifact inventory
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version || github.ref_name }}
+        run: |
+          python3 scripts/qualify-release-artifacts.py create \
+            --root dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION"
+          python3 scripts/qualify-release-artifacts.py verify --root dist
+      - name: Upload qualified release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nebula-release-${{ github.ref_name }}-${{ github.run_id }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
