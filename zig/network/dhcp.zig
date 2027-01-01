@@ -532,3 +532,53 @@ test "DHCP selecting request broadcasts requested address and server identifier"
     try testing.expectEqualSlices(u8, &offered.server, frame[42 + bootp_len + 4 + 9 .. 42 + bootp_len + 4 + 13]);
     try testing.expectEqual(@as(u8, 3), frame[42 + bootp_len + 4 + 2]);
 }
+
+test "DHCP offer parser validates discovery transaction and extracts offered configuration" {
+    const testing = std.testing;
+    const client = Configuration{
+        .address = .{ 0, 0, 0, 0 }, .prefix = 0,
+        .gateway = .{ 0, 0, 0, 0 }, .dns = .{ 0, 0, 0, 0 },
+        .mac = .{ 0x52, 0x54, 0, 0x12, 0x34, 0x56 },
+        .lease_seconds = 0, .server = .{ 0, 0, 0, 0 },
+    };
+    var frame: [400]u8 = [_]u8{0} ** 400;
+    @memset(frame[0..6], 0xff);
+    @memcpy(frame[6..12], &client.mac);
+    write16(&frame, 12, 0x0800);
+    const ip: usize = 14;
+    frame[ip] = 0x45;
+    frame[ip + 8] = 64;
+    frame[ip + 9] = 17;
+    const server = [_]u8{ 10, 0, 2, 2 };
+    @memcpy(frame[ip + 12 .. ip + 16], &server);
+    @memcpy(frame[ip + 16 .. ip + 20], &[_]u8{ 255, 255, 255, 255 });
+    const udp: usize = ip + 20;
+    write16(&frame, udp, 67);
+    write16(&frame, udp + 2, 68);
+    const bootp: usize = udp + 8;
+    frame[bootp] = 2;
+    frame[bootp + 1] = 1;
+    frame[bootp + 2] = 6;
+    write32(&frame, bootp + 4, 0x11223344);
+    @memcpy(frame[bootp + 16 .. bootp + 20], &[_]u8{ 10, 0, 2, 77 });
+    @memcpy(frame[bootp + 28 .. bootp + 34], &client.mac);
+    @memcpy(frame[bootp + bootp_len .. bootp + bootp_len + 4], &cookie);
+    const options = [_]u8{
+        53, 1, 2, 51, 4, 0, 0, 0, 120,
+        54, 4, 10, 0, 2, 2, 1, 4, 255, 255, 255, 0,
+        3, 4, 10, 0, 2, 2, 6, 4, 10, 0, 2, 3, 255,
+    };
+    const option_start = bootp + bootp_len + 4;
+    @memcpy(frame[option_start .. option_start + options.len], &options);
+    const udp_bytes = 8 + bootp_len + 4 + options.len;
+    const ip_bytes = 20 + udp_bytes;
+    write16(&frame, udp + 4, @intCast(udp_bytes));
+    write16(&frame, ip + 2, @intCast(ip_bytes));
+    write16(&frame, ip + 10, checksum(frame[ip .. ip + 20]));
+    const offered = try parseOffer(frame[0 .. 14 + ip_bytes], 0x11223344, client);
+    try testing.expectEqualSlices(u8, &[_]u8{ 10, 0, 2, 77 }, &offered.address);
+    try testing.expectEqualSlices(u8, &server, &offered.server);
+    try testing.expectEqual(@as(u32, 120), offered.lease_seconds);
+    try testing.expectEqual(@as(u8, 24), offered.prefix);
+    try testing.expectError(error.WrongTransaction, parseOffer(frame[0 .. 14 + ip_bytes], 0x11223345, client));
+}
