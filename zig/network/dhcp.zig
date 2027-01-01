@@ -502,18 +502,17 @@ test "expired DHCP lease enters bounded rediscovery retry state" {
     };
     var manager = LeaseManager.init(config, 100);
     try testing.expectEqual(Action.expired, manager.poll(1100));
-    try testing.expectEqual(Action.none, manager.poll(1101));
-    try testing.expectEqual(Action.discover, manager.poll(2100));
-    manager.requestSent(2100);
-    try testing.expectEqual(Action.none, manager.poll(3099));
-    try testing.expectEqual(Action.discover, manager.poll(3100));
-    manager.requestSent(3100);
-    manager.beginRequest(3200);
-    try testing.expectEqual(Action.none, manager.poll(4199));
-    try testing.expectEqual(Action.request, manager.poll(4200));
-    manager.requestSent(4200);
-    manager.apply(config, 4300);
-    try testing.expectEqual(Action.none, manager.poll(3201));
+    try testing.expectEqual(Action.discover, manager.poll(1101));
+    manager.requestSent(1101);
+    try testing.expectEqual(Action.none, manager.poll(2100));
+    try testing.expectEqual(Action.discover, manager.poll(2101));
+    manager.requestSent(2101);
+    manager.beginRequest(2200);
+    try testing.expectEqual(Action.none, manager.poll(3199));
+    try testing.expectEqual(Action.request, manager.poll(3200));
+    manager.requestSent(3200);
+    manager.apply(config, 3300);
+    try testing.expectEqual(Action.none, manager.poll(3301));
 }
 
 test "DHCP selecting request broadcasts requested address and server identifier" {
