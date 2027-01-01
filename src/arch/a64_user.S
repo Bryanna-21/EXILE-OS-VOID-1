@@ -57,31 +57,35 @@ u_ipc_parent:
     SYS     6
     cbz     x0, 8f
     mov     x19, x0
-    mov     w9, #2
+    mov     x20, #0
+1:  mov     w9, #2
     str     w9, [sp]
-    mov     w9, #104
-    strb    w9, [sp, #4]
-    mov     w9, #105
+    strb    w20, [sp, #4]
+    mov     w9, #0x5a
     strb    w9, [sp, #5]
     mov     x0, x19
     mov     x1, sp
     SYS     8
     cmp     x0, #2
     b.ne    8f
-1:  mov     x0, sp
+2:  mov     x0, sp
     SYS     9
-    cbz     x0, 1b
+    cbz     x0, 2b
     cmp     x0, #2
     b.ne    8f
     ldrb    w9, [sp, #4]
-    cmp     w9, #111
+    add     w10, w20, #1
+    cmp     w9, w10
     b.ne    8f
     ldrb    w9, [sp, #5]
-    cmp     w9, #107
+    cmp     w9, #0xa5
     b.ne    8f
-2:  mov     x0, x19
+    add     x20, x20, #1
+    cmp     x20, #16
+    b.lo    1b
+3:  mov     x0, x19
     SYS     7
-    cbz     x0, 2b
+    cbz     x0, 3b
     lsr     x9, x0, #32
     cmp     x9, #1
     b.ne    8f
@@ -95,35 +99,38 @@ u_ipc_parent:
 u_ipc_child:
     mov     x19, x0
     sub     sp, sp, #80
-1:  mov     x0, sp
+    mov     x20, #0
+4:  mov     x0, sp
     SYS     9
-    cbz     x0, 1b
+    cbz     x0, 4b
     cmp     x0, #2
     b.ne    8f
     ldrb    w9, [sp, #4]
-    cmp     w9, #104
+    cmp     w9, w20
     b.ne    8f
     ldrb    w9, [sp, #5]
-    cmp     w9, #105
+    cmp     w9, #0x5a
     b.ne    8f
     mov     w9, #2
     str     w9, [sp]
-    mov     w9, #111
+    add     w9, w20, #1
     strb    w9, [sp, #4]
-    mov     w9, #107
+    mov     w9, #0xa5
     strb    w9, [sp, #5]
     mov     x0, x19
     mov     x1, sp
     SYS     8
     cmp     x0, #2
     b.ne    8f
+    add     x20, x20, #1
+    cmp     x20, #16
+    b.lo    4b
     mov     x0, #0
     SYS     3
     b       .
 8:  mov     x0, #1
     SYS     3
     b       .
-
 .global u_mmap_parent
 u_mmap_parent:
     SYS     11
