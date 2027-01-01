@@ -499,6 +499,7 @@ fn ingestDhcpReply(frame: []const u8, now: u64) void {
             (network_dhcp_pending_config orelse return)
         else
             current;
+        const was_selecting = manager.phase == .requesting;
         const renewed = dhcp.parseReply(frame, network_dhcp_xid, request_config) catch |err| {
             if (err == error.Nak) {
                 if (!network_lease_expired) _ = syscall.write("NEBULA-NET: DHCP lease NAK; network paused\n") catch {};
@@ -508,6 +509,14 @@ fn ingestDhcpReply(frame: []const u8, now: u64) void {
             }
             return;
         };
+        // A selecting ACK must come from the server that made the offer and
+        // must confirm the exact offered address; do not accept a competing ACK.
+        if (was_selecting and
+            (!std.mem.eql(u8, &renewed.server, &request_config.server) or
+            !std.mem.eql(u8, &renewed.address, &request_config.address)))
+        {
+            return;
+        }
         const updated = fromDhcpConfiguration(renewed);
         syscall.networkConfigUpdate(&updated) catch return;
         const route_changed = !std.mem.eql(u8, &renewed.address, &current.address) or
