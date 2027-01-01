@@ -68,3 +68,7 @@ The FAT32 host suite now injects permanent write loss across representative mult
 - **FSInfo interruption and stale-hint recovery:** allocation is interrupted at every successful sector-write boundary, including the advisory FSInfo update. After remount, the audit compares FSInfo with the primary FAT. When the primary FAT records a cluster as allocated but FSInfo still points at it, a subsequent allocation must consult the FAT and skip that cluster. FSInfo remains advisory; its counters can be stale after interruption.
 
 These tests qualify only software-visible sector-write ordering against the in-memory BlockDevice simulator. They do not model torn sectors, volatile controller caches, reordering, real media, or physical power behavior. No journal, repair, or crash-atomicity guarantee is introduced.
+
+## Guest-visible IPC round-trip increment
+
+The AArch64 and ARMv7-A self-test now performs 64 parent/child process lifecycles, each with 16 sequenced request/reply exchanges through the real `SYS_SEND`/`SYS_RECV` ABI before wait/reap. It validates request ordering, response markers and final managed-frame accounting. The workload is bounded and single-CPU; it is not a concurrent IPC or SMP qualification.
