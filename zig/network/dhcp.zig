@@ -528,8 +528,8 @@ test "DHCP selecting request broadcasts requested address and server identifier"
     const length = buildSelectRequest(offered, 0x12345678, &frame) orelse return error.TestUnexpectedResult;
     try testing.expect(length <= frame.len);
     try testing.expectEqualSlices(u8, &[_]u8{255} ** 6, frame[0..6]);
-    try testing.expectEqualSlices(u8, &offered.address, frame[42 + bootp_len + 4 + 3 .. 42 + bootp_len + 4 + 7]);
-    try testing.expectEqualSlices(u8, &offered.server, frame[42 + bootp_len + 4 + 9 .. 42 + bootp_len + 4 + 13]);
+    try testing.expectEqualSlices(u8, &offered.address, frame[42 + bootp_len + 4 + 5 .. 42 + bootp_len + 4 + 9]);
+    try testing.expectEqualSlices(u8, &offered.server, frame[42 + bootp_len + 4 + 11 .. 42 + bootp_len + 4 + 15]);
     try testing.expectEqual(@as(u8, 3), frame[42 + bootp_len + 4 + 2]);
 }
 
